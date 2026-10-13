@@ -52,7 +52,8 @@ const OPERATION_TIMEOUT: Duration = Duration::from_secs(180);
 const CONTROL_SOCKET: &str = "/private/var/lib/os-asb/run/control.sock";
 const INSTALL_ROOT: &str = "/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox";
 const HELPER_CONFIG_VERSION: u32 = 2;
-// Version 2 added `launch_epoch`. Version 1 leases still load with epoch zero.
+// Version 2 added `launch_epoch` and `attached`. Version 1 leases still load,
+// with epoch zero and not attached.
 const LEASE_VERSION: u32 = 2;
 // Darwin's sockaddr_un.sun_path includes the terminating NUL in 104 bytes.
 const DARWIN_SOCKET_PATH_BYTES: usize = 104;
@@ -89,6 +90,9 @@ pub struct HostInstance {
     pub generation_id: String,
     pub pid: u32,
     pub running: bool,
+    /// The current generation's supervisor passed the helper's cleanup
+    /// assurance challenge. It stays true after that supervisor exits.
+    pub attached: bool,
     pub resolved_identity: ResolvedWorkloadIdentity,
     pub fence_evidence: Option<DriverFenceEvidence>,
 }
@@ -525,6 +529,9 @@ struct Snapshot {
     generation_id: String,
     pid: u32,
     running: bool,
+    // Absent from older helpers, which never report attachment.
+    #[serde(default)]
+    attached: bool,
     identity: Vec<u8>,
     fence: Option<Vec<u8>>,
 }
@@ -535,6 +542,7 @@ impl From<HostInstance> for Snapshot {
             generation_id: value.generation_id,
             pid: value.pid,
             running: value.running,
+            attached: value.attached,
             identity: value.resolved_identity.encode_to_vec(),
             fence: value.fence_evidence.map(|fence| fence.encode_to_vec()),
         }
@@ -548,6 +556,7 @@ impl TryFrom<Snapshot> for HostInstance {
             generation_id: value.generation_id,
             pid: value.pid,
             running: value.running,
+            attached: value.attached,
             resolved_identity: ResolvedWorkloadIdentity::decode(value.identity.as_slice())
                 .map_err(|_| Status::data_loss("invalid helper identity"))?,
             fence_evidence: value
@@ -990,6 +999,9 @@ struct Lease {
     // epoch. Zero in leases written before epochs were tracked.
     #[serde(default)]
     launch_epoch: u64,
+    // The supervisor of `generation` passed the cleanup assurance challenge.
+    #[serde(default)]
+    attached: bool,
     // This fingerprint excludes bearer bytes, which are never persisted.
     request_digest: String,
     descriptor: Option<NativeDescriptor>,
@@ -3159,6 +3171,7 @@ impl Engine {
             generation_id: lease.generation.clone(),
             pid,
             running: lease.phase == Phase::Running && pid > 0,
+            attached: lease.attached,
             resolved_identity: ResolvedWorkloadIdentity {
                 uid: identity.uid,
                 gid: identity.gid,
@@ -3340,6 +3353,7 @@ impl Engine {
                     generation: request.generation_id.clone(),
                     generations: BTreeSet::new(),
                     launch_epoch: 0,
+                    attached: false,
                     request_digest: request_digest.clone(),
                     descriptor: None,
                     test_nonce: None,
@@ -3400,6 +3414,7 @@ impl Engine {
         lease.generation = request.generation_id.clone();
         lease.generations.insert(request.generation_id.clone());
         lease.launch_epoch = epoch;
+        lease.attached = false;
         lease.request_digest = request_digest;
         lease.phase = Phase::Launching;
         persist(&self.config, &lease)?;
@@ -3785,7 +3800,7 @@ impl Engine {
             .helper_audit_token
             .validate_peer(current_audit_token()?)?;
         process.nonces.insert(request.nonce.clone());
-        Ok(crate::backend::NativeCleanupEvidence {
+        let evidence = crate::backend::NativeCleanupEvidence {
             receipt: receipt.clone(),
             watcher: WatcherProof {
                 version: 1,
@@ -3797,7 +3812,30 @@ impl Engine {
                 generation: generation.to_owned(),
                 session_id: descriptor.session_id,
             },
-        })
+        };
+        self.record_attachment(sandbox_id, persist)?;
+        Ok(evidence)
+    }
+
+    /// Persist the first passed assurance challenge of the current generation.
+    /// This is the helper's only signal that its supervisor got past startup.
+    fn record_attachment(
+        &mut self,
+        sandbox_id: &str,
+        persist: impl FnOnce(&HelperConfig, &Lease) -> Result<(), Status>,
+    ) -> Result<(), Status> {
+        let mut lease = self
+            .leases
+            .get(sandbox_id)
+            .ok_or_else(|| Status::permission_denied("assurance lease is absent"))?
+            .clone();
+        if lease.attached {
+            return Ok(());
+        }
+        lease.attached = true;
+        persist(&self.config, &lease)?;
+        self.leases.insert(lease.sandbox_id.clone(), lease);
+        Ok(())
     }
 
     fn reap(&mut self) -> Result<(), Status> {
@@ -5549,6 +5587,7 @@ mod tests {
             generation: "current".to_owned(),
             generations: BTreeSet::from(["old".to_owned(), "current".to_owned()]),
             launch_epoch: 1,
+            attached: false,
             request_digest: "digest".to_owned(),
             descriptor: None,
             test_nonce: None,
@@ -5566,8 +5605,14 @@ mod tests {
         v1.as_object_mut()
             .ok_or("lease is not an object")?
             .remove("launch_epoch");
+        v1.as_object_mut()
+            .ok_or("lease is not an object")?
+            .remove("attached");
         let decoded = decode_lease(path, &serde_json::to_vec(&v1)?)?;
-        assert_eq!((decoded.version, decoded.launch_epoch), (LEASE_VERSION, 0));
+        assert_eq!(
+            (decoded.version, decoded.launch_epoch, decoded.attached),
+            (LEASE_VERSION, 0, false)
+        );
         let decoded = decode_lease(path, &serde_json::to_vec(&current)?)?;
         assert_eq!((decoded.version, decoded.launch_epoch), (LEASE_VERSION, 1));
 
@@ -5596,6 +5641,56 @@ mod tests {
             assert_eq!(error.code(), tonic::Code::DataLoss);
             assert!(error.message().starts_with(expected), "{}", error.message());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn attachment_is_persisted_once_and_reported_on_the_wire()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (descriptor, _) = cleanup_fixture()?;
+        let mut lease = lease(Phase::Running);
+        lease.descriptor = Some(descriptor);
+        let mut engine = Engine {
+            config: installed_config(),
+            leases: BTreeMap::from([(lease.sandbox_id.clone(), lease.clone())]),
+            live: BTreeMap::new(),
+            last_recovery_attempt: std::time::Instant::now(),
+            _ownership: Arc::new(tempfile::tempfile()?),
+            reserved_uids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
+            operation_fence: None,
+        };
+        assert!(!engine.snapshot(&lease)?.attached);
+
+        assert!(
+            engine
+                .record_attachment(&lease.sandbox_id, |_, _| Err(Status::internal("disk")))
+                .is_err()
+        );
+        assert!(!engine.leases[&lease.sandbox_id].attached);
+        let mut writes = Vec::new();
+        for _ in 0..2 {
+            engine.record_attachment(&lease.sandbox_id, |_, written| {
+                writes.push(written.attached);
+                Ok(())
+            })?;
+        }
+        assert_eq!(writes, [true]);
+        let attached = engine.leases[&lease.sandbox_id].clone();
+        let instance = engine.snapshot(&attached)?;
+        assert!(instance.attached);
+
+        let wire = serde_json::to_value(Snapshot::from(instance))?;
+        assert_eq!(wire["attached"], true);
+        assert!(
+            HostInstance::try_from(serde_json::from_value::<Snapshot>(wire.clone())?)?.attached
+        );
+        // A frame from an older helper has no attached field.
+        let mut older = wire;
+        older
+            .as_object_mut()
+            .ok_or("snapshot is not an object")?
+            .remove("attached");
+        assert!(!HostInstance::try_from(serde_json::from_value::<Snapshot>(older)?)?.attached);
         Ok(())
     }
 

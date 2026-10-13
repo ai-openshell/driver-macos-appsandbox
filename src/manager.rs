@@ -620,6 +620,14 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                 return record.launch_result();
             }
             if record.lifecycle == Lifecycle::Starting {
+                // Match the helper fence: only the pending start's own epoch
+                // retries it. A stale or newer epoch waits until reconciliation
+                // observes the pending start as running or stopped.
+                if epoch != record.launch_epoch {
+                    return Err(Status::failed_precondition(
+                        "start credential epoch does not match the pending start",
+                    ));
+                }
                 self.persist(record).await?;
                 let instance = self
                     .host
@@ -2472,6 +2480,46 @@ mod tests {
         let launched = manager.create(sandbox("one")?).await?;
         assert_eq!(ready_reason(&launched.sandbox), Some("SupervisorExited"));
         assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Failed));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pending_start_retries_only_with_its_own_epoch() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        manager.create(sandbox("one")?).await?;
+        manager
+            .stop(StopSandboxRequest {
+                sandbox_id: "one".into(),
+                name: String::new(),
+            })
+            .await?;
+        host.fail_start.store(true, Ordering::Relaxed);
+        assert!(
+            manager
+                .start(start_request_at("generation-one", 3)?)
+                .await
+                .is_err()
+        );
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Starting));
+        host.fail_start.store(false, Ordering::Relaxed);
+        for epoch in [2, 4] {
+            assert_eq!(
+                manager
+                    .start(start_request_at("generation-one", epoch)?)
+                    .await
+                    .err()
+                    .map(|error| error.code()),
+                Some(tonic::Code::FailedPrecondition)
+            );
+        }
+        assert_eq!(host.starts.load(Ordering::Relaxed), 1);
+        manager
+            .start(start_request_at("generation-one", 3)?)
+            .await?;
+        assert_eq!(host.starts.load(Ordering::Relaxed), 2);
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Running));
         Ok(())
     }
 

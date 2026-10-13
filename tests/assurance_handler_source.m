@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /* Exercise real callback validation without AppKit startup, registration,
  * socket operations, or LaunchServices scheduling. Delivery is intercepted. */
 #define main assurance_handler_product_main

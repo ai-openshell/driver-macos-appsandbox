@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /* Installed LaunchServices request probe. The trusted collector verifies the
  * fixed handler bundle before invocation. This sender resolves that exact
  * bundle and contacts only the collector's synthetic loopback endpoint. */

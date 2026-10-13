@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 //! Root-authenticated, secret-free authority for one native supervisor launch.
 //!
 //! The launch document commits this record's digest. The record commits the

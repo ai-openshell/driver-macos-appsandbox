@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /* These source tests exercise the installed parser and receive-right guard
  * with simulated attribute replies. The coordinator separately runs the
  * signed dedicated-UID probe to obtain OS assurance receipts. */

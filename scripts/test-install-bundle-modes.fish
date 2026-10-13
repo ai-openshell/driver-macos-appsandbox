@@ -1,5 +1,8 @@
 #!/usr/bin/env fish
 
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Model restrictive assembly and protected installation without root, product
 # execution or service changes. The fixture contains only inert file bytes.
 # Mode normalization and manifest checks come from the root-run helper-admin.sh.

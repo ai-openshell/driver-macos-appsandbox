@@ -1,5 +1,8 @@
 #!/usr/bin/env fish
 
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # These are inert file fixtures. The test never invokes an installer, product,
 # codesign, a root command, or any application registration API. The root-run
 # helper-admin.sh and artifact-guard.fish must agree on every fixture.

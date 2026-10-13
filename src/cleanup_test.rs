@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 //! Exercise account cleanup by killing disposable supervision processes.
 //!
 //! A fresh installed helper re-reads the protected testing lease, adopts its UID

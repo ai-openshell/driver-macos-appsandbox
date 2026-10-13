@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 //! Dedicated macOS account admission, complete process inspection, and cleanup.
 //!
 //! The caller authenticates the account lease and disables every source of new

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 //! Authenticated local control of dedicated macOS sandbox accounts.
 //!
 //! The operator supplies logical sandbox identifiers and workload arguments.

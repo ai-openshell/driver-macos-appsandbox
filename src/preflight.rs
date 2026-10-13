@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 //! Measures the signed runner against an unconstrained control process.
 //!
 //! Direct socket tests run locally. Confirming the complete OpenShell boundary

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 //! Runs the upstream supervisor under a dedicated macOS account.
 //!
 //! The privileged helper passes a protected launch document, an immutable root

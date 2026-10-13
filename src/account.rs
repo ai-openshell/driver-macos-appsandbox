@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 //! Lease-bound creation and removal of dedicated macOS directory accounts.
 //!
 //! The root helper serializes every operation and persists the lease before

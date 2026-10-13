@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /* Installed, nonprivileged observations for the trusted assurance collector.
  * Each operation reports its actual return value. An unavailable endpoint,
  * unattempted operation, or timeout is never converted into a policy denial.

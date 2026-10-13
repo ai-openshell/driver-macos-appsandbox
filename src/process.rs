@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 //! Process ownership for commands launched through the signed App Sandbox app.
 //!
 //! The backend verifies the app signature and reserves a dedicated UID before

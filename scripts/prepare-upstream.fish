@@ -1,5 +1,8 @@
 #!/usr/bin/env fish
 
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Rebuild the dependency tree from a commit, then compare it before accepting an
 # existing snapshot. A patch edit never silently blesses an already edited tree.
 function usage

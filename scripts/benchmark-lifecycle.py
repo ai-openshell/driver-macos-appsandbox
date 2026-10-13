@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Measure matched OpenShell lifecycle commands against explicitly owned gateways.
 
 The plan operation is local and never invokes OpenShell. Execution needs

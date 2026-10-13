@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 //! OpenShell compute RPCs backed by a native macOS runtime manager.
 //!
 //! The adapter checks operator admission before invoking the manager. The

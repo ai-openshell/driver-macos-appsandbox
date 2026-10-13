@@ -1,5 +1,8 @@
 #!/usr/bin/env fish
 
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Assembly signs copied artifacts but never executes them. All input paths are
 # explicit so the coordinator can bind a candidate to its recorded build inputs.
 source (status dirname)/artifact-guard.fish

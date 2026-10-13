@@ -1,5 +1,8 @@
 #!/usr/bin/env fish
 
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Run Cargo outside the parent workspace and use one target per checkout. This
 # keeps Cargo configuration and path-dependency fingerprints checkout-specific.
 function usage

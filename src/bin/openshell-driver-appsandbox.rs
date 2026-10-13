@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 //! Private local ComputeDriver service for the native macOS runtime.
 //!
 //! Only the operator's UID can reach this service. Privileged account and

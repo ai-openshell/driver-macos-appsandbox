@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /* The installed qualifier uses the launcher's actual sanitizer and spawn/wait
  * implementation. A second copy of those functions would let this probe pass
  * while the workload launch followed a different handoff. The outer launcher

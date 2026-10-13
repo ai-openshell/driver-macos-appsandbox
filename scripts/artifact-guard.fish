@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Operator-side artifact checks for building and assembling a candidate. The
 # root-run installer never sources this file; helper-admin.sh carries its own
 # copies of these checks. Source checks never modify the input bundles.

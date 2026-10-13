@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /* Owned, deliberately unsandboxed observer helper. During its bounded lifetime
  * it sends only valid synthetic nonces to numeric loopback. */
 #import <AppKit/AppKit.h>

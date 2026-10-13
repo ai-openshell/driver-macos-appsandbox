@@ -1,5 +1,8 @@
 #!/usr/bin/env fish
 
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Build artifacts only. Installation, outer-bundle signing, handler registration,
 # execution, and qualification belong to the reviewed installer/collector.
 argparse h/help 'output-dir=' 'signing-identity=' -- $argv

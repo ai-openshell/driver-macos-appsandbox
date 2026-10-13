@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 //! Native macOS compute-driver and isolation integration for OpenShell.
 //!
 //! Policy admission and runtime enforcement remain separate checks: accepting

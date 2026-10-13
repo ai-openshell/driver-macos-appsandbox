@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 //! Protected launch inputs and the policy supported by the native backend.
 //!
 //! This descriptor binds a gateway generation to one dedicated account and one

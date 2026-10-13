@@ -1,5 +1,8 @@
 #!/usr/bin/env fish
 
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Exercise the exact pre-execution manifest gate with inert file contents. No
 # installer, executable fixture, codesign, or root operation is invoked. The
 # root-run helper-admin.sh and the assembly-side artifact-guard.fish each carry

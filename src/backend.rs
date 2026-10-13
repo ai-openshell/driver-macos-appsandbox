@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 //! Native App Sandbox lifecycle behind OpenShell's isolation interfaces.
 //!
 //! The helper owns account allocation and the supervisor's lifetime. This
@@ -465,7 +468,8 @@ impl NativePreflightEvidence {
             || !is_digest(&self.signature.entitlements_sha256)
             || self.signature.entitlements.sbpl_digest()? != self.profile.sbpl_sha256
             || self.signature.inherit_helper.sha256 != descriptor.inherit_helper_sha256
-            || self.signature.inherit_helper.identifier != "com.nvidia.openshell.appsandbox.runner.helper"
+            || self.signature.inherit_helper.identifier
+                != "com.nvidia.openshell.appsandbox.runner.helper"
             || self.signature.inherit_helper.verification_exit_code != 0
             || !is_digest(&self.signature.inherit_helper.entitlements_sha256)
             || self.signature.preflight_control_sha256 != descriptor.preflight_control_sha256

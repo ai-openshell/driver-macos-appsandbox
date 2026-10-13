@@ -1,5 +1,8 @@
 #!/usr/bin/env fish
 
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Build native inputs in a fresh sibling directory, then assemble every helper
 # before signing the outer runner. Compiled products are never executed here.
 argparse h/help 'runtime-dir=' 'output-dir=' 'signing-identity=' -- $argv

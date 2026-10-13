@@ -2,6 +2,6 @@
 /results/
 __pycache__/
 *.pyc
-/.upstream/
+/.upstream
 /target/
 /runtime/

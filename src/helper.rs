@@ -1473,6 +1473,21 @@ fn generation_is_retry(
     }
     Ok(false)
 }
+/// Fail Provision clearly once every dedicated UID has been used. Retired UIDs
+/// are never reused, so this is a lifetime limit of the installation.
+fn provision_capacity(reserved: &BTreeSet<u32>) -> Result<(), Status> {
+    let capacity = (uid::MIN_DEDICATED_ID..=uid::MAX_DEDICATED_ID).count();
+    if reserved.len() >= capacity {
+        return Err(Status::resource_exhausted(format!(
+            "all {capacity} dedicated accounts (UIDs {}-{}) are leased or retired; retired \
+             accounts are never reused, see the README on the account lifetime limit",
+            uid::MIN_DEDICATED_ID,
+            uid::MAX_DEDICATED_ID
+        )));
+    }
+    Ok(())
+}
+
 fn require_root() -> Result<(), Status> {
     // SAFETY: getuid/geteuid have no pointer arguments or side effects.
     if unsafe { libc::getuid() } != 0 || unsafe { libc::geteuid() } != 0 {
@@ -3335,6 +3350,7 @@ impl Engine {
                     .reserved_uids
                     .lock()
                     .map_err(|_| Status::internal("reserved UID registry poisoned"))?;
+                provision_capacity(&reserved)?;
                 let account = crate::account::allocate(
                     &self.config.home_root,
                     self.config.operator_uid,
@@ -5692,6 +5708,20 @@ mod tests {
             .remove("attached");
         assert!(!HostInstance::try_from(serde_json::from_value::<Snapshot>(older)?)?.attached);
         Ok(())
+    }
+
+    #[test]
+    fn provision_fails_clearly_once_every_dedicated_uid_is_used() {
+        let mut reserved: BTreeSet<u32> = (uid::MIN_DEDICATED_ID..uid::MAX_DEDICATED_ID).collect();
+        assert!(provision_capacity(&reserved).is_ok());
+        reserved.insert(uid::MAX_DEDICATED_ID);
+        let error = provision_capacity(&reserved).err();
+        assert!(
+            error.is_some_and(|error| error.code() == tonic::Code::ResourceExhausted
+                && error.message().starts_with(
+                    "all 1000 dedicated accounts (UIDs 62000-62999) are leased or retired"
+                ))
+        );
     }
 
     #[test]

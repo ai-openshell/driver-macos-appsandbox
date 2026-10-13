@@ -110,9 +110,10 @@ pub fn allocate(
             home,
         });
     }
-    Err(Status::resource_exhausted(
-        "dedicated account range is exhausted",
-    ))
+    Err(Status::resource_exhausted(format!(
+        "dedicated account range {MIN_DEDICATED_ID}-{MAX_DEDICATED_ID} has no free UID: each \
+         one is retired, leased, the operator, or still has a directory record, home or process"
+    )))
 }
 
 /// Create the already persisted lease as a hidden, password-locked account.

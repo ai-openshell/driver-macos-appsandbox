@@ -67,5 +67,53 @@ expect_exit 2 install --artifacts-dir /nonexistent --expected-manifest-sha256 $s
 expect_exit 1 install $install_args --operator-uid 501
 /bin/sh $helper_admin install $install_args --operator-uid 501 2>&1 | string match -q '*requires root*'
 or fail 'install did not report the root requirement'
+expect_exit 1 install $install_args --operator-uid 501 --bootstrap
+expect_exit 2 upgrade --artifacts-dir /nonexistent --expected-manifest-sha256 $sha --operator-uid 501
+expect_exit 1 upgrade --artifacts-dir /nonexistent --expected-manifest-sha256 $sha --operator-uid 501 --gateway-endpoint https://localhost:18780
+expect_exit 2 uninstall --keep
+expect_exit 1 uninstall
+expect_exit 1 uninstall --force --remove-state
+/bin/sh $helper_admin uninstall 2>&1 | string match -q '*requires root*'
+or fail 'uninstall did not report the root requirement'
 
-printf '%s\n' 'helper-admin.sh source, location and argument checks passed.'
+# Uninstall refuses while any lease is not retired; unreadable leases count.
+set -g leases $admin_fixture/leases
+/bin/mkdir $leases
+or exit 1
+function expect_leases --argument-names expected
+    set -l actual (admin appsandbox_active_leases $leases)
+    test "$actual" = "$expected"
+    or fail "expected $expected active leases, got $actual"
+end
+expect_leases 0
+printf '%s\n' '{"version":1,"sandbox_id":"a","phase":"retired"}' >$leases/a.json
+printf '%s\n' 'not a lease' >$leases/notes.txt
+expect_leases 0
+printf '%s\n' '{"version":1,"sandbox_id":"b","phase":"running"}' >$leases/b.json
+expect_leases 1
+printf '%s\n' '{"version":1,"sandbox_id":"c","phase":"quarantined"}' >$leases/c.json
+printf '%s\n' 'truncated {' >$leases/d.json
+expect_leases 3
+
+# The generated LaunchDaemon is valid, and its wrapper appends to the log,
+# rotates an oversized log once at start, and execs the program in place.
+set -l service $admin_fixture/service.plist
+admin write_service_definition_to $service
+or fail 'service definition failed'
+/usr/bin/plutil -lint $service >/dev/null
+or fail 'service definition is not a valid plist'
+test (/usr/bin/plutil -extract ThrottleInterval raw -o - $service) = 30
+or fail 'service definition has no ThrottleInterval'
+set -l wrapper (/usr/bin/plutil -extract ProgramArguments.2 raw -o - $service | string collect)
+set -l log $admin_fixture/helper.log
+/bin/sh -c $wrapper /bin/echo $log
+and /bin/sh -c $wrapper /bin/echo $log
+or fail 'service wrapper failed'
+test (count (string match serve <$log)) = 2
+or fail 'service wrapper did not append program output'
+/usr/bin/head -c 10485761 /dev/zero >$log
+/bin/sh -c $wrapper /bin/echo $log
+or fail 'service wrapper failed'
+test -f $log.1; and test (string collect <$log) = serve
+or fail 'service wrapper did not rotate an oversized log'
+printf '%s\n' 'helper-admin.sh source, location, argument, lease and service checks passed.'

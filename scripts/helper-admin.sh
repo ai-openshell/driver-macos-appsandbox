@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Root-run installation of the App Sandbox helper.
+# Root-run install, upgrade and uninstall of the App Sandbox helper service.
 #
 # Root must not execute anything the operator account can change. This script
 # runs under the SIP-protected /bin/sh, sources no other file, calls only system
@@ -43,9 +43,15 @@ die() {
 
 usage() {
     printf '%s\n' \
-        'Usage: sudo /bin/sh helper-admin.sh install --artifacts-dir PATH --expected-manifest-sha256 SHA256 --credentials-dir PATH --operator-uid UID --gateway-endpoint URL' \
+        'Usage: sudo /bin/sh helper-admin.sh install --artifacts-dir PATH --expected-manifest-sha256 SHA256 --credentials-dir PATH --operator-uid UID --gateway-endpoint URL [--bootstrap]' \
+        '       sudo /bin/sh helper-admin.sh upgrade --artifacts-dir PATH --expected-manifest-sha256 SHA256 --operator-uid UID --gateway-endpoint URL' \
+        '       sudo /bin/sh helper-admin.sh uninstall [--force] [--remove-state]' \
         'Run only a root-owned copy from a root-owned directory; see the header of this file.' \
-        'install refuses an existing installation and starts no service.' >&2
+        'install refuses an existing installation; --bootstrap also starts the LaunchDaemon.' \
+        'upgrade refuses while supervisors run, archives the old tree and helper.json, then restarts the service.' \
+        'uninstall refuses while leases are not retired or supervisors run, unless --force, which leaves any' \
+        'accounts and their processes for manual recovery. It keeps state unless --remove-state, which still' \
+        'refuses while any account in UID 62000..62999 exists.' >&2
     exit "$1"
 }
 
@@ -324,6 +330,26 @@ EOF
     done
 }
 
+# Prints how many leases the helper still owns. Unreadable leases count.
+appsandbox_active_leases() {
+    local active lease phase
+    active=0
+    for lease in "$1"/*.json; do
+        [ -e "$lease" ] || [ -L "$lease" ] || continue
+        phase=$(plutil -extract phase raw -o - "$lease" 2>/dev/null) || phase=unreadable
+        [ "$phase" = retired ] || active=$((active + 1))
+    done
+    printf '%s\n' "$active"
+}
+
+appsandbox_dedicated_accounts() {
+    dscl . -list /Users UniqueID | awk '$2 >= 62000 && $2 <= 62999 { n++ } END { print n + 0 }'
+}
+
+appsandbox_running() {
+    pgrep -f "$installation/$1" >/dev/null
+}
+
 require_root() {
     [ "$(id -u)" = 0 ] || die 'This operation requires root. Review the inputs before running it with sudo.'
     appsandbox_require_protected_script "$0" ||
@@ -376,32 +402,66 @@ install_tree() {
     chmod 0755 "$installation" || exit 1
 }
 
-# Keep the service definition outside LaunchDaemons even on interruption. A
-# separate deployment procedure owns service startup and never needs a move
-# through an auto-loaded directory during installation.
-write_service_definition() {
+# The definition lives only in this root-run script, never in an operator file.
+# The prepared copy stays outside LaunchDaemons until start_service copies it
+# in, so an interrupted install never leaves a job for launchd to boot.
+# launchd keeps the log open, and newsyslog cannot copy-and-truncate, so the
+# wrapper rotates a log over 10 MiB when the service starts, then execs the
+# helper in place. ThrottleInterval spaces out restarts after a crash.
+write_service_definition_to() {
     printf '%s\n' \
         '<?xml version="1.0" encoding="UTF-8"?>' \
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
         '<plist version="1.0"><dict>' \
         "  <key>Label</key><string>$label</string>" \
         '  <key>ProgramArguments</key><array>' \
+        '    <string>/bin/sh</string>' \
+        '    <string>-c</string>' \
+        '    <string>log=$1; if [ -f "$log" ] &amp;&amp; [ "$(/usr/bin/stat -f %z "$log")" -gt 10485760 ]; then /bin/mv -f "$log" "$log.1"; fi; exec "$0" serve &gt;&gt;"$log" 2&gt;&amp;1</string>' \
         "    <string>$installation/appsandbox-helper</string>" \
-        '    <string>serve</string>' \
+        "    <string>$helper_log</string>" \
         '  </array>' \
         '  <key>UserName</key><string>root</string>' \
         '  <key>GroupName</key><string>wheel</string>' \
         '  <key>RunAtLoad</key><true/>' \
         '  <key>KeepAlive</key><true/>' \
+        '  <key>ThrottleInterval</key><integer>30</integer>' \
         '  <key>Umask</key><integer>63</integer>' \
-        "  <key>StandardOutPath</key><string>$helper_log</string>" \
-        "  <key>StandardErrorPath</key><string>$helper_log</string>" \
-        '</dict></plist>' >"$prepared_service" || exit 1
+        '</dict></plist>' >"$1"
+}
+
+write_service_definition() {
+    write_service_definition_to "$prepared_service" || exit 1
     chown root:wheel "$prepared_service" && chmod 0644 "$prepared_service" && plutil -lint "$prepared_service" || exit 1
 }
 
+start_service() {
+    "$installation/appsandbox-helper" check-config || exit 1
+    "$installation/appsandbox-helper" check-signing-service || exit 1
+    if launchctl print "system/$label" >/dev/null 2>&1; then
+        die "A launchd job $label is already loaded."
+    fi
+    install -o root -g wheel -m 0644 "$prepared_service" "$active_service" || exit 1
+    launchctl bootstrap system "$active_service" || exit 1
+    printf 'Started LaunchDaemon %s; log: %s\n' "$label" "$helper_log"
+}
+
+stop_service() {
+    local wait
+    if launchctl print "system/$label" >/dev/null 2>&1; then
+        launchctl bootout "system/$label" || exit 1
+    fi
+    wait=0
+    while appsandbox_running appsandbox-helper; do
+        [ $wait -lt 40 ] || die 'An appsandbox-helper from the installed tree is still running; stop it first.'
+        sleep 0.5
+        wait=$((wait + 1))
+    done
+}
+
 cmd_install() {
-    local artifacts sha credentials uid endpoint destination name
+    local artifacts sha credentials uid endpoint bootstrap destination name
+    bootstrap=0
     while [ $# -gt 0 ]; do
         case $1 in
             --artifacts-dir) [ $# -ge 2 ] || usage 2; artifacts=$2; shift 2 ;;
@@ -409,6 +469,7 @@ cmd_install() {
             --credentials-dir) [ $# -ge 2 ] || usage 2; credentials=$2; shift 2 ;;
             --operator-uid) [ $# -ge 2 ] || usage 2; uid=$2; shift 2 ;;
             --gateway-endpoint) [ $# -ge 2 ] || usage 2; endpoint=$2; shift 2 ;;
+            --bootstrap) bootstrap=1; shift ;;
             *) usage 2 ;;
         esac
     done
@@ -419,11 +480,11 @@ cmd_install() {
     artifacts=$(cd -P "$artifacts" && pwd) || exit 1
     credentials=$(cd -P "$credentials" && pwd) || exit 1
 
-    # A second install needs an explicit maintenance procedure. Never
+    # A second install needs the upgrade or uninstall procedure. Never
     # overwrite a live helper or remove its account leases during a retry.
     for destination in "$installation" "$configuration" "$runtime_root" "$homes_root" "$active_service"; do
         if [ -e "$destination" ] || [ -L "$destination" ]; then
-            die "Destination already exists; inspect the installation before updating: $destination"
+            die "Destination already exists; use upgrade or uninstall: $destination"
         fi
     done
     verify_candidate "$artifacts" "$sha"
@@ -442,13 +503,95 @@ cmd_install() {
     done
     "$installation/appsandbox-helper" configure --operator-uid "$uid" --gateway-endpoint "$endpoint" || exit 1
     write_service_definition
-    printf '%s\n' 'Helper installed and configuration validated. No service was started and no account was created.'
-    printf 'Prepared service: %s\n' "$prepared_service"
+    if [ "$bootstrap" = 1 ]; then
+        start_service
+    else
+        printf '%s\n' 'Helper installed and configuration validated. No service was started and no account was created.'
+        printf 'Prepared service: %s\n' "$prepared_service"
+    fi
+}
+
+cmd_upgrade() {
+    local artifacts sha uid endpoint stamp archive
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --artifacts-dir) [ $# -ge 2 ] || usage 2; artifacts=$2; shift 2 ;;
+            --expected-manifest-sha256) [ $# -ge 2 ] || usage 2; sha=$2; shift 2 ;;
+            --operator-uid) [ $# -ge 2 ] || usage 2; uid=$2; shift 2 ;;
+            --gateway-endpoint) [ $# -ge 2 ] || usage 2; endpoint=$2; shift 2 ;;
+            *) usage 2 ;;
+        esac
+    done
+    [ -n "${artifacts:-}" ] && [ -n "${sha:-}" ] && [ -n "${uid:-}" ] && [ -n "${endpoint:-}" ] || usage 2
+    check_operator_uid "$uid"
+    check_gateway_endpoint "$endpoint"
+    require_root
+    artifacts=$(cd -P "$artifacts" && pwd) || exit 1
+    [ -d "$configuration" ] && [ ! -L "$configuration" ] || die "No existing installation at $configuration"
+    # Supervisors die with their helper. Stop every sandbox before upgrading.
+    if appsandbox_running appsandbox-supervisor; then
+        die 'Supervisors from the installed tree are running; stop every sandbox first.'
+    fi
+    verify_candidate "$artifacts" "$sha"
+    stop_service
+
+    # Archive, never delete, the previous installation and its configuration.
+    # Either may be missing after an interrupted upgrade.
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    archive=/Library/PrivilegedHelperTools/.$label-archive-$stamp
+    if [ -e "$installation" ] || [ -L "$installation" ]; then
+        mv "$installation" "$archive" && chmod 0700 "$archive" || exit 1
+        printf 'Archived previous installation: %s\n' "$archive"
+    fi
+    if [ -f "$configuration/helper.json" ]; then
+        mv "$configuration/helper.json" "$configuration/helper.json.archive-$stamp" || exit 1
+    fi
+    install_tree "$artifacts" "$sha"
+    "$installation/appsandbox-helper" configure --operator-uid "$uid" --gateway-endpoint "$endpoint" || exit 1
+    write_service_definition
+    start_service
+}
+
+cmd_uninstall() {
+    local force remove_state leases supervisors
+    force=0
+    remove_state=0
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --force) force=1; shift ;;
+            --remove-state) remove_state=1; shift ;;
+            *) usage 2 ;;
+        esac
+    done
+    require_root
+    leases=$(appsandbox_active_leases "$configuration/state/leases")
+    supervisors=$(pgrep -f "$installation/appsandbox-supervisor" | wc -l | tr -d ' ')
+    if [ "$force" = 0 ] && { [ "$leases" != 0 ] || [ "$supervisors" != 0 ]; }; then
+        die "$leases leases are not retired and $supervisors supervisors run; delete every sandbox first, or pass --force."
+    fi
+    # Leases are the only record of dedicated accounts. Never drop them while
+    # an account in the reserved range exists, even with --force.
+    if [ "$remove_state" = 1 ] && [ "$(appsandbox_dedicated_accounts)" != 0 ]; then
+        die 'Accounts in UID 62000..62999 still exist; removing state would orphan them.'
+    fi
+    stop_service
+    rm -f "$active_service" "$prepared_service" || exit 1
+    rm -rf "$installation" || exit 1
+    if [ "$remove_state" = 1 ]; then
+        rm -rf "$configuration" "$runtime_root" "$homes_root" || exit 1
+        printf '%s\n' 'Removed the helper, its service, configuration, leases, credentials and homes.'
+    else
+        printf '%s\n' 'Removed the helper and its service. Kept configuration, leases, credentials and homes:' \
+            "  $configuration" "  $runtime_root" "  $homes_root" \
+            'A new install refuses while they exist; rerun uninstall with --remove-state to delete them.'
+    fi
 }
 
 main() {
     case ${1:-} in
         install) shift; cmd_install "$@" ;;
+        upgrade) shift; cmd_upgrade "$@" ;;
+        uninstall) shift; cmd_uninstall "$@" ;;
         -h | --help) usage 0 ;;
         *) usage 2 ;;
     esac

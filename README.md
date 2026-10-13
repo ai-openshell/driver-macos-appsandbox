@@ -1,159 +1,235 @@
 <!-- rumdl-disable MD013 -->
 
-# OpenShell native macOS App Sandbox driver
+# OpenShell App Sandbox driver for macOS
 
-This project implements an out-of-tree OpenShell `ComputeDriver`, a privileged account helper, and a native isolation backend composed with OpenShell's supervisor. It runs macOS executables through a signed App Sandbox runner without a Linux guest kernel.
+An out-of-tree [OpenShell](https://github.com/NVIDIA/OpenShell) compute driver that runs native macOS workloads in App Sandbox. Each sandbox runs under its own dedicated macOS account. You use it through the stock `openshell` CLI and `openshell-gateway` from OpenShell v0.1.3.
 
-**Native readiness remains unverified.** The supervisor requires measured platform-broker enforcement and authenticated helper cleanup evidence before confirmation. The implementation has passed focused Rust and C checks and independent source review. Separate diagnostics have qualified its Taskgated protocol and local debug-queue handling; the installed dedicated-account launch still needs verification. The complete create → Ready → exec → stop → start → delete lifecycle remains unverified. Use the current build for development and controlled diagnostics.
+There is no VM and no Linux guest. Workloads are Mach-O processes on the host's Darwin kernel, so they can use Darwin APIs and Apple toolchains. App Sandbox shares that kernel and the platform services, so it is not a VM's kernel boundary.
 
-## Runtime design
+## How it works
 
-The compute driver runs as the operator and serves OpenShell lifecycle RPCs over a private Unix socket. It persists launch intent and reconciles helper observations after cancellation or restart. Public observations omit provisioning credentials. A separate root helper authenticates the operator, assigns a dedicated noninteractive macOS account, and selects the installed executables and protected filesystem paths.
+- **Driver** (`openshell-driver-appsandbox`): runs as you, the operator, from a LaunchAgent. The gateway reaches it over a private Unix socket.
+- **Helper** (`appsandbox-helper`): a root LaunchDaemon. For each sandbox it creates a hidden account `_osasbNNNNN` with a UID in 62000..62999 and starts the supervisor under that account.
+- **Supervisor** (`appsandbox-supervisor`): OpenShell's v0.1.3 supervisor with the two patches in `patches/`. They let an out-of-tree isolation backend compose with the supervisor and add an explicit network-disabled mode. The patches are being proposed upstream; until they land, the driver needs this patched build.
+- **Runner** (`AppSandboxRunner.app`): every workload command starts through this signed App Sandbox app.
 
-Each sandbox receives a separate UID and private account home. Its supervisor runs outside App Sandbox under that UID, while every workload command starts through the signed App Sandbox executable and its inheriting helper. The supervisor reuses OpenShell's authenticated gateway connection, policy loading and reload handling, exec relay, and OCSF logging. It checks the launch generation and session before attempting confirmation.
+## Status and support
 
-The helper owns the account lease and monitors its supervisor. Cleanup uses the dedicated UID because a descendant can escape a POSIX process group with `setsid`. The implementation checks real, effective, and saved credentials before a non-root UID-wide signal; it does not turn a stale PID observation into permission for root to signal that PID. Privileged launch, account cleanup, and failure recovery still need live validation under the installed service.
+- **macOS:** 14, 15 and 26 on Apple silicon. The driver admits any build of those majors that passes [host qualification](#host-qualification). Only 26.7.1 (25G241) has been qualified live so far; 14 and 15 are pending CI qualification. Intel Macs are not supported.
+- **Network:** offline only. Workload networking is disabled.
+- **Filesystem:** one fixed profile; see [Admitted request profile](#admitted-request-profile).
+- **Terminal:** no PTY and no SFTP.
+- **Accounts:** at most 1,000 sandboxes over the life of an installation; see [Account lifetime limit](#account-lifetime-limit).
 
-The native preflight collector compares signed and unrestricted control programs under the same dedicated UID. It measures container access, denial of external file access, inherited-FD closure, and direct IPv4/IPv6 TCP/UDP access against nonce-echo listeners. The strict collector adds Unix-socket and platform-broker probes, inherited-capability checks, and authenticated cleanup evidence. It verifies installed signatures and entitlements, and preserves raw probe results before rejecting ordinary probe failures. Missing programs, failed controls, or unresolved capabilities must fail setup or confirmation.
+### Account lifetime limit
 
-## Build
+Every create takes a new UID from 62000..62999, and the helper never reuses one, even after delete, so one sandbox's leftover files cannot pass to the next. Failed creates also use a UID, and the host-qualification account holds one. Account homes stay on disk after delete. Once all 1,000 are used, every create fails with `all 1000 dedicated accounts ... are leased or retired`. To reset the range, delete every sandbox, [uninstall](#uninstall) with `--remove-state`, and install again.
 
-Use macOS with Apple Command Line Tools installed. The scripts require fish and uv. Install Rust 1.95.0 through rustup before running the build wrapper; the wrapper checks the selected compiler and never installs or updates it. A local OpenShell Git repository must contain release v0.1.3, commit `e1f3c82caa3ed3b65de22889ae7ef32a774878ef`.
+## Quick start
 
-Run from this repository in fish, replacing the source-repository placeholder:
+### Prerequisites
 
-```fish
-set upstream /path/to/OpenShell
-set build_target (pwd)/target
-set installation (pwd)/build/installation-candidate
+- An Apple silicon Mac on macOS 14, 15 or 26 with SIP on and a sealed system volume. Qualification checks both.
+- Command Line Tools (`xcode-select --install`), fish and uv.
+- Rust 1.95.0 through rustup, as pinned in `rust-toolchain.toml`: `rustup toolchain install 1.95.0`. The build scripts never install a toolchain.
+- For a source build, a Git clone of OpenShell that contains v0.1.3 (commit `e1f3c82`, see `UPSTREAM_REVISION`).
+- The OpenShell v0.1.3 `openshell` and `openshell-gateway` binaries on `PATH`, from the `openshell-aarch64-apple-darwin.tar.gz` and `openshell-gateway-aarch64-apple-darwin.tar.gz` release assets.
+- An administrator with `sudo`. Reserve the Directory Services names `_osasb*` and UIDs and GIDs 62000..62999 for the helper. No administrator, MDM or other root program may change them while the helper or its leases exist. A collision fails without repair.
 
-fish scripts/prepare-upstream.fish --local-repo "$upstream"
-fish scripts/build-driver.fish --local-repo "$upstream" --target-dir "$build_target"
-fish build-runner.fish \
-    --runtime-dir "$build_target/debug" \
-    --output-dir "$installation"
+Run every step from a checkout of this repository, as the operator, unless it uses `sudo`.
 
-$installation/openshell-driver-appsandbox --help
-$installation/appsandbox-helper --help
-$installation/appsandbox-supervisor --help
-```
+### 1. Get an installation candidate
 
-`prepare-upstream.fish` reconstructs the pinned dependency snapshot, checks its archive digest, and applies the explicitly ordered patches in `patches/`. It verifies an existing snapshot instead of overwriting local changes. The patches add native backend composition and explicit offline-network policy handling to the pinned supervisor. Using this backend requires those maintained patches; the unchanged released supervisor cannot compose it.
-
-`build-driver.fish` uses the reviewed `Cargo.lock`, runs Cargo outside the enclosing workspace, and keeps its target directory specific to this checkout. Pass `--check-only` for compilation checks or `--toolchain NAME` to select another installed toolchain that reports Rust 1.95.0. `build-runner.fish` compiles fresh native controls and assurance fixtures, then assembles them with the Rust executables into a new absolute output directory. It retains raw inputs in the sibling `<output-dir>.inputs` directory and signs the nested programs before the outer runner bundle. The output includes the operator driver and `artifacts-sha256.txt` covering bundle resources. Its ad hoc signatures support local development; Developer ID distribution and notarization remain separate work.
-
-To assemble already-built inputs, call `scripts/assemble-installation.fish` with `--runtime-dir` for Rust executables, `--native-dir` for native C executables, `--assurance-dir` for signed assurance fixtures, and `--output-dir` for a new absolute directory. Pass `--signing-identity` when using a configured signing identity. Keep input provenance and signatures with the resulting candidate; assembly does not establish enforcement or native readiness.
-
-## Installation and diagnostics
-
-The installer requires the complete output from `build-runner.fish` or `scripts/assemble-installation.fish`, including the helper, supervisor, native controls, signed runner, and assurance assets. The operator runs `openshell-driver-appsandbox` separately. The credential directory must contain `ca.crt`, `client.crt`, and `client.key.fixture` for the helper's gateway mTLS connection. Despite its suffix, `client.key.fixture` contains the private client key and belongs outside the repository.
-
-Before privileged installation, reserve Directory Services names `_osasb*` and UID/GID `62000..62999` exclusively for this helper. Administrators, MDM, and other root programs must not modify that namespace while the helper or retained leases exist. The helper's lock coordinates helper instances; it cannot lock out unrelated Directory Services administrators. Collisions fail without automatic repair. Manual quarantine recovery requires stopping the helper and every owned workload while preserving leases and retired IDs.
-
-For a reviewed diagnostic installation, prepare credentials for the fixed local gateway configuration in `src/helper.rs`, then run:
+**From source:**
 
 ```fish
-set helper_credentials /path/to/helper-credentials
-set operator_uid (id -u)
-set expected_manifest_sha256 REVIEWED_CANDIDATE_MANIFEST_SHA256
-
-sudo fish scripts/install-helper.fish \
-    --artifacts-dir "$installation" \
-    --expected-manifest-sha256 "$expected_manifest_sha256" \
-    --credentials-dir "$helper_credentials" \
-    --operator-uid "$operator_uid"
-
-sudo /Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper check-config
+git clone --branch v0.1.3 https://github.com/NVIDIA/OpenShell ../OpenShell
+fish scripts/build-driver.fish --local-repo ../OpenShell --target-dir (pwd)/target --release
+fish build-runner.fish --runtime-dir (pwd)/target/release --output-dir (pwd)/build/candidate
 ```
 
-Take `expected_manifest_sha256` from the reviewed candidate evidence. Do not derive it from the current artifact directory at installation time. The installer checks the complete manifest against that expected hash, copies all listed files into the protected installation tree, and verifies the copies before configuring the helper.
+`build-driver.fish` first runs `prepare-upstream.fish`. That script extracts the pinned commit into `.upstream/OpenShell`, checks its snapshot digest, and applies `patches/` in a fixed order. It never fetches, and it refuses to overwrite a snapshot that differs. `build-runner.fish` compiles the runner and assurance probes, signs everything ad hoc, and prints the candidate's manifest SHA-256. Keep that value for step 3.
 
-Installation writes root-owned configuration and puts the unused plist directly at `/Library/Application Support/OpenShellAppSandbox/com.nvidia.openshell.appsandbox.plist.disabled`, outside launchd's boot scan. It creates no sandbox account and starts no service. It refuses an existing installation, an active plist, or unsafe system-parent permissions. `check-config` validates installed inputs; it does not prove that a sandbox can run.
+**From a signed release:** download the release tarball, its `.sha256` file and `helper-admin.sh`. The release notes list the manifest SHA-256 and the `helper-admin.sh` SHA-256.
 
-Service startup requires a separate deployment procedure with a matching OpenShell gateway, gateway TLS/JWT configuration, and CLI registration. The local experiment runs the helper and operator services in dedicated tmux sessions and does not bootstrap the inactive plist. The gateway selects the external compute driver through `--compute-driver appsandbox --compute-driver-socket PATH`. The operator's driver uses `--bind-socket PATH`, `--helper-socket /private/var/lib/os-asb/run/control.sock`, and an operator-private `--state-dir`. Its `--resource-admission-config` argument is a JSON value and must match the gateway's admission configuration. A listening compute socket or a running supervisor is not evidence of sandbox readiness.
+```fish
+shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz.sha256
+tar -xzf openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz
+```
 
-When the installed supervisor reaches preflight, it saves paired and raw probe JSON in its private generation runtime directory before requesting confirmation. Every required probe and cleanup check must pass for that generation. The helper verifies that the inherited `TASK_ACCESS_PORT` names the system Taskgated service, then passes a root-owned launch proof through the trusted launch stages. The collector binds its reported capability inventory to that proof and rejects unexpected external rights. The runner separately removes the pinned macOS tracing runtime's local debug send reference and requires the remaining receive queue to be empty and have no senders. These checks still need verification through the installed dedicated-account launch.
+The extracted directory is the candidate. Check out this repository at the same tag for the scripts and `deploy/` templates. No release has been notarized yet; see [Releases](#releases).
 
-Strict native mode is experimental and pinned to the measured macOS build and runtime identities. It combines App Sandbox with deny rules supplied through Apple's private sandbox-profile interface. A macOS update requires requalification before changing those pins. No configuration option bypasses missing enforcement evidence.
+### 2. Prepare the operator configuration
+
+```fish
+fish scripts/setup-operator.fish prepare
+```
+
+This generates gateway TLS with `openshell-gateway generate-certs`. It issues the helper its own supervisor client certificate, separate from your CLI certificate. It writes `gateway.toml`, `native-policy.yaml` and two LaunchAgent definitions under `~/Library/Application Support/OpenShellAppSandbox`. It also registers the gateway `appsandbox` at `https://localhost:18780` with the CLI. Options: `--port`, `--gateway-bin`, `--cli-bin`, and `--tls-dir` to reuse existing `generate-certs` output. It refuses if the state directory already exists. It ends by printing the step 3 commands with your paths filled in.
+
+### 3. Install the root helper
+
+The administrator runs a root-owned copy of `scripts/helper-admin.sh` from a root-owned directory; the script refuses to run otherwise. Compare its SHA-256 with the release notes, or, for a source build, with the hash of the copy you reviewed.
+
+```fish
+set stage /private/var/root/openshell-appsandbox
+sudo /usr/bin/install -d -o root -g wheel -m 0700 $stage
+sudo /usr/bin/install -o root -g wheel -m 0500 scripts/helper-admin.sh $stage/
+echo "HELPER_ADMIN_SHA256  $stage/helper-admin.sh" | sudo /usr/bin/shasum -a 256 -c
+sudo /bin/sh $stage/helper-admin.sh install \
+    --artifacts-dir CANDIDATE_DIR \
+    --expected-manifest-sha256 MANIFEST_SHA256 \
+    --credentials-dir "$HOME/Library/Application Support/OpenShellAppSandbox/helper-credentials" \
+    --operator-uid (id -u) \
+    --gateway-endpoint https://localhost:18780 \
+    --bootstrap
+```
+
+Before writing anything, `install` checks the candidate against the manifest SHA-256 and verifies its signatures. It then copies the candidate to `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox` and writes the root configuration. `--bootstrap` also starts the LaunchDaemon. `install` refuses an existing installation.
+
+### 4. Qualify the host and start the services
+
+```fish
+fish scripts/setup-operator.fish start
+```
+
+This runs `appsandbox-helper qualify` and then loads the driver and gateway LaunchAgents. If qualification fails, it names the failed stage; fix it and run `start` again.
+
+### 5. Create a sandbox
+
+```fish
+openshell --gateway appsandbox sandbox create --name demo \
+    --from appsandbox:offline --policy deploy/native-policy.yaml \
+    --detach --no-tty --no-auto-providers \
+    --label openshell.ai/sandbox-attachable=true \
+    --label openshell.ai/sandbox-attachable-workspace=default \
+    -- /bin/sleep 3600
+openshell --gateway appsandbox sandbox exec demo --no-tty --no-login-shell -- /usr/bin/id
+```
+
+`id` reports a UID in 62000..62999. The two labels are required by the resource admission settings in `gateway.toml`. `sandbox stop`, `start` and `delete` work as usual.
 
 ## Admitted request profile
 
-The native image selector is `appsandbox:offline`; it does not pull an OCI image. Creation requires an explicit command vector that runs detached without a terminal or an initial attachment wait. The helper assigns the workload identity and container directory.
+The driver admits one request shape:
 
-The accepted policy document is:
+- The image is `appsandbox:offline`. No OCI image is pulled.
+- An explicit command runs detached, without a TTY.
+- The policy is exactly `deploy/native-policy.yaml`. Writes are allowed only under `/private` and `/dev`, mounts are denied, and there is no network. App Sandbox and file permissions restrict access further. Omitting `landlock` is accepted; requiring Linux Landlock is rejected.
 
-```yaml
-version: 1
-filesystem_policy:
-  include_workdir: true
-  read_only:
-    - /
-  read_write:
-    - /private
-    - /dev
-landlock:
-  compatibility: best_effort
-network_policies: {}
-network_middlewares: {}
-```
+The driver rejects caller-supplied environment variables, workload identity overrides, driver or platform configuration, CPU, memory and GPU requests, network policies and middleware, provider credentials, PTYs, SFTP and host loopback forwarding.
 
-The signed profile denies pathname writes outside `/private` and `/dev` and denies filesystem mounting and unmounting. App Sandbox and normal file permissions still restrict access within the listed roots. The assigned container is under `/private`, so `include_workdir` adds no writable root. Admission requires exactly these path lists in the shown order; the backend does not translate arbitrary allowlists into profile rules. The former root-write request is rejected. Omitting `landlock` is also accepted; requiring Linux Landlock is rejected.
+## Operations
 
-Path restrictions do not revoke an already-open file descriptor or make an inode immutable through another allowed hardlink name. The runner therefore removes inherited file descriptors and requires pipe-only standard streams before starting the workload. Ordinary-user probes verified the added pathname denial through real App Sandbox initialization, including symlink resolution and a consumed read-write sandbox extension. They also checked mount-policy denial, without creating a mount. The updated signed profile still requires installed dedicated-account qualification.
+### Logs and state
 
-Current admission also rejects caller-supplied creation environments, workload identity overrides, custom platform namespaces, Linux user namespaces, custom agent sockets, and populated driver or platform configuration. Portable CPU or memory resource requests and limits, GPU requests, network rules or middleware, and provider credentials are unsupported. The process backend rejects PTYs and runtime helpers such as SFTP; the boundary rejects host loopback forwarding. Effective policy and provider state are checked again during supervisor startup and reload. Accepting this profile does not waive the missing confirmation evidence.
+| What | Where |
+|---|---|
+| Helper log | `/Library/Application Support/OpenShellAppSandbox/state/helper.log` |
+| Qualification record (root, mode 0600) | `/Library/Application Support/OpenShellAppSandbox/state/qualification.json` |
+| Driver and gateway logs | `~/Library/Logs/OpenShellAppSandbox/driver.log` and `gateway.log` |
+| Operator state, gateway TLS and driver records | `~/Library/Application Support/OpenShellAppSandbox` |
 
-## Benefits and tradeoffs
+When a service starts, its log moves to `.1` if it exceeds 10 MiB. The helper logs one `launch step` line with `elapsed_ms` for each step of a launch.
 
-The main benefit beyond possible performance changes is native macOS execution. A workload can use Darwin APIs, Mach-O binaries, and Apple toolchains that a Linux container or Linux MicroVM cannot execute directly, subject to App Sandbox permissions. macOS SDK and developer-tool workflows still need compatibility tests. GUI and device access remain unverified; the current adapter exposes no GPU allocation or general host-resource access.
+### Host qualification
 
-There is no guest kernel to boot or patch and no Linux guest image to maintain. The operator still maintains macOS, the privileged helper, signed app assets, and the pinned OpenShell patch set. Dedicated UIDs also separate each sandbox's app container: launching several instances of the same app under one user would share that container.
+The helper runs the full assurance suite once per host in a reserved account, `host-qualification`, and writes the record. The suite covers signatures, Unix socket, Mach and LaunchServices trials, and a root cleanup rehearsal. The helper qualifies at these events:
 
-App Sandbox shares the host's Darwin kernel and platform services. It does not provide a MicroVM's separate guest memory and kernel boundary. Its filesystem rules differ from Linux container policies, and delegated platform services complicate complete egress enforcement. The current measurements do not establish stronger isolation, better density, or broader compatibility than Docker or a MicroVM.
+- when it starts, including after a reboot or an upgrade;
+- when a create finds that the OS build, boot session, helper configuration or sandbox profile differs from the record;
+- when the operator runs `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper qualify`, which waits for the result and prints it.
 
-## Matched lifecycle benchmarks
+Creates wait up to 180 s for a running qualification. After a failed qualification, every create fails and names the failed stage; fix the cause and run `qualify`. Qualification requires SIP, a sealed system volume, the helper running as the LaunchDaemon, and a supported macOS major on arm64. There is no override.
 
-`scripts/benchmark-lifecycle.py` measures create through Ready, an exec command, stop, restart, a second exec, and deletion through gateway disappearance. Every target uses one pinned OpenShell CLI binary and the same command vectors. Targets supply explicit gateway names and endpoints, isolated CLI state, policy hashes, and qualification evidence. The `plan` operation writes local command vectors and lists missing execution inputs without invoking OpenShell:
+### Restarts and reboots
+
+Supervisors exit with the helper. A helper restart, an upgrade or a reboot stops every sandbox, and each one comes back as Stopped. Recover it with `openshell --gateway appsandbox sandbox start NAME`.
+
+A supervisor that exits before it attaches to the gateway is reported as Error with reason `SupervisorExited`, so the CLI fails at once instead of waiting for its timeout. Gateway v0.1.3 refuses to start a sandbox in Error, so delete and recreate it.
+
+The driver and gateway are LaunchAgents, so after a reboot they start when the operator logs in.
+
+### Upgrade
+
+1. Stop every sandbox. `upgrade` refuses while supervisors run.
+2. Install the new `helper-admin.sh` into the stage directory and check its hash, as in [step 3](#3-install-the-root-helper).
+3. Run the upgrade:
+
+   ```fish
+   sudo /bin/sh $stage/helper-admin.sh upgrade \
+       --artifacts-dir NEW_CANDIDATE_DIR \
+       --expected-manifest-sha256 NEW_MANIFEST_SHA256 \
+       --operator-uid (id -u) \
+       --gateway-endpoint https://localhost:18780
+   ```
+
+   It archives the previous tree to `/Library/PrivilegedHelperTools/.com.nvidia.openshell.appsandbox-archive-<time>` and the previous `helper.json`. It then installs and configures the new candidate and restarts the LaunchDaemon, which qualifies again.
+4. Restart the driver so it runs the new binary: `launchctl kickstart -k gui/(id -u)/com.nvidia.openshell.appsandbox.driver`.
+5. Start the sandboxes again.
+
+A driver must not be older than its helper. This release writes helper leases and driver records in format v2. A binary that finds a newer format than it reads refuses to start and names the file.
+
+### Uninstall
+
+1. Delete every sandbox. `uninstall` refuses while leases are not retired or supervisors run. `--force` overrides that and leaves any accounts and their processes for manual recovery.
+2. Stop the services and remove their definitions:
+
+   ```fish
+   launchctl bootout gui/(id -u)/com.nvidia.openshell.appsandbox.gateway
+   launchctl bootout gui/(id -u)/com.nvidia.openshell.appsandbox.driver
+   rm ~/Library/LaunchAgents/com.nvidia.openshell.appsandbox.{gateway,driver}.plist
+   ```
+
+3. Run `sudo /bin/sh $stage/helper-admin.sh uninstall`. It removes the helper and its LaunchDaemon. It keeps the configuration, leases, credentials and account homes, and a new install refuses while they exist. Add `--remove-state` to retire the host-qualification account and delete them too. `--remove-state` refuses while any account in UID 62000..62999 still exists.
+4. On the operator side, remove `~/Library/Application Support/OpenShellAppSandbox` and run `openshell gateway remove appsandbox`.
+
+## Security model
+
+- **The operator account controls every sandbox.** The root helper listens on `/private/var/lib/os-asb/run/control.sock` and authenticates callers only by UID. Any process running as the operator UID can create, start, stop and delete all sandboxes.
+- **Per-sandbox accounts.** Each sandbox gets a hidden account with login disabled. Its supervisor runs as that UID outside App Sandbox. Every workload command runs inside the signed App Sandbox runner with no bootstrap port, so the workload cannot look up any XPC service. Stop and delete clean up by UID and verify that no process remains.
+- **Native assurance.** The full suite runs once per host at [qualification](#host-qualification). A sandbox becomes Ready only after its own launch evidence passes and binds to that record. Each launch checks:
+  - the launch proof;
+  - the hashes of the runner, inherit helper, supervisor and preflight control;
+  - a probe pair that compares an unsandboxed control with the sandboxed runner for file, network and container access and inherited file descriptors;
+  - the capability inventory: a null bootstrap port, a single authenticated taskgated right, exactly one clock and one semaphore kernel right, and denied process control;
+  - a watcher challenge that proves the helper watches this supervisor;
+  - the live OS build and boot session against the record.
+- **LaunchServices: unreachable, not measured.** A dedicated account has no GUI domain, so launchd refuses the unsandboxed control with error 125, and the sandbox's LaunchServices rule is not measured. The claim rests on the mandatory null bootstrap port. If a future macOS lets the account launch apps, qualification measures the rule and records `measured_denied`.
+- **Gateway credential.** Each supervisor gets a copy of the helper's client certificate and key, which are deleted after the sandbox stops. Without OIDC on the gateway, any CA-signed client certificate authenticates as a full user, so code that escapes into a supervisor account gets user access to the gateway.
+- **Root install.** `helper-admin.sh` runs under `/bin/sh` from a root-owned copy. It installs only a candidate that matches the reviewed manifest SHA-256.
+
+Report vulnerabilities as described in [SECURITY.md](SECURITY.md), not in public issues.
+
+## Performance
+
+Measured on macOS 26.7.1 on Apple silicon: a release build hashes the installed artifact set (42.1 MB) in 0.15 s, against 1.6 s for a debug build. The helper hashes it once per create, and the cleanup rehearsal runs only at qualification.
+
+Live create timing on a release build is pending. The target is 15 s per create. To measure it on your Mac, run `fish scripts/e2e-lifecycle.fish --output-dir NEW_DIR --budget-create-seconds 15` and read the `launch step` lines in the helper log.
+
+## Development
+
+Run the checks that need no root, installed helper or network:
 
 ```fish
-uv --no-cache run --no-project python scripts/benchmark-lifecycle.py plan \
-    --config /path/to/benchmark-config.json \
-    --output /path/to/new-plan-directory
+fish scripts/test.fish --local-repo ../OpenShell
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
 ```
 
-Start from [benchmark-config.example.json](scripts/benchmark-config.example.json). Replace its paths and input pins, and add existing gateway names, endpoints, and listener ports to the protected lists. Protected ports reject every hostname representation; IP literals also use canonical address comparison, including expanded IPv6 and IPv4-mapped loopback. An unfilled example can generate a local plan, but execution rejects its missing pins.
+`test.fish` runs the Rust tests, the C and Objective-C source tests, the installer tests and the Python tests. `scripts/e2e-lifecycle.fish` runs create, exec, stop, start, exec and delete against an installed helper and checks the dedicated UID and cleanup. `scripts/benchmark-lifecycle.py` compares lifecycle timings across gateways; start from `scripts/benchmark-config.example.json`. Every create in a run, warmups included, uses one of the 1,000 accounts.
 
-After each runtime has passed its confinement and lifecycle controls, freeze its artifact and qualification hashes in the configuration. Use only dedicated benchmark gateways, exclude every other lifecycle writer for the entire run, and then set `exclusive_gateway_writers` to `true`. This is an operator attestation; the program cannot exclude other API clients. All local benchmark invocations must share `writer_lock_directory`. The runner holds a lock for each canonical gateway endpoint before making any CLI call, so cooperating instances cannot run against the same gateway concurrently. Keep the lock files in place after a run.
+### CI
 
-Use `run` with a new output directory for execution. It creates unique labelled sandboxes and checks the current name, object ID, and run label immediately before exec, stop, start, and delete. These checks reject an observed replacement. OpenShell v0.1.3 still sends name-based commands: another writer could replace an object after the check and cause the command to affect that replacement. The exclusive-writer requirement applies to every name-based command, including cleanup. An upstream mutation API with an expected immutable object ID would be needed for atomic rejection of a replacement. Protected gateway names, endpoints, and ports are rejected before any CLI invocation.
+- `ci.yml` runs on pushes to `main` and on pull requests, on `macos-15`. It runs formatting, Clippy, `test.fish` and a release build with ad hoc signing.
+- `macos-e2e.yml` runs nightly and on demand, on `macos-14`, `macos-15` and `macos-26` (allowed to fail). It installs the helper with `sudo`, qualifies the host, runs the lifecycle twice, warns about creates and starts above 15 s, uninstalls, and uploads the logs and the qualification record.
 
-The benchmark program interleaves target order using a recorded random seed. It retains warmups, every command's exact arguments and raw output, operation errors, and complete per-cycle timings. Summaries exclude warmups and failed cycles and report median, nearest-rank p95, and median absolute deviation. Create/start/stop CLI timings include the release's built-in state wait; separately reported verified-state timings include a confirming get. Ownership checks before operations are retained as raw commands and excluded from operation timings. Delete can return before cleanup, so a separate metric includes paginated list calls until the object disappears. Gateway disappearance does not independently prove host-process or UID cleanup.
+The strict deny rules layer onto Apple's base profile, `/System/Library/Sandbox/Profiles/application.sb`. The e2e job fails on a host whose major version and profile hash are not in `ci/reviewed-application-sb.txt`. To add one, take `application.sb` from the failing job's evidence artifact and diff it against the reviewed profile for new grants. Then add its `major build sha256` line, keeping the file sorted. Adding a macOS major also means adding it to `SUPPORTED_MACOS_MAJORS` in `src/descriptor.rs`.
 
-These are CLI and gateway lifecycle measurements. They include host scheduling and runtime behavior, and do not isolate guest-kernel overhead. The program reports no speedup ratio and collects no memory or process-CPU metric. Record hardware, power state, image preparation, runtime resource settings, and competing work with each run. CPU workloads need matching source and separately recorded toolchain/binary hashes; whole-runtime memory needs ownership-verified process accounting plus a separate system-memory measurement.
+### Releases
 
-## Standalone benchmarks
+Pushing a tag `v<version>` that matches `Cargo.toml` runs `release.yml`. It builds the candidate and signs it with `scripts/sign-and-notarize.fish` (Developer ID, hardened runtime, secure timestamp). It then notarizes the candidate and uploads a draft release with the tarball, its SHA-256, the manifest SHA-256, and `helper-admin.sh` with its SHA-256. The notes list both SHA-256 values. The workflow needs the secrets `DEVELOPER_ID_P12_BASE64`, `DEVELOPER_ID_P12_PASSWORD`, `NOTARY_KEY_P8_BASE64`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`.
 
-The original fixed-workload diagnostics remain runnable independently of the privileged service. They verify signatures and synthetic denial controls before recording timing samples:
+It is unverified whether notarization accepts the private `com.apple.security.temporary-exception.sbpl` entitlement in `strict-runner-entitlements.plist`. It is also unverified whether the hardened runtime changes the probe results. Until both are checked, build from source.
 
-```fish
-fish build.fish
-set -lx UV_CACHE_DIR /private/tmp/uv-appsandbox
-uv run --offline --no-project python3 driver.py \
-    --output results/native-benchmark.json --repetitions 30
-```
-
-Run these from an ordinary terminal that permits App Sandbox initialization. An agent's enclosing sandbox can cause the main app to abort before `main`. The standalone diagnostic intentionally measures one app identity under the current user, including shared-container behavior and access through deliberately passed descriptors. It exercises fixed synthetic workloads and does not establish isolation for arbitrary commands or the dedicated-account runtime.
-
-To compare an arithmetic workload with an existing OpenShell MicroVM, select its gateway using the normal CLI configuration. The sandbox must already provide `cc`, `sha256sum`, and a writable workspace:
-
-```fish
-fish build-cpu.fish
-uv run --offline --no-project python3 compare_vm.py \
-    --openshell (command -v openshell) \
-    --sandbox benchmark-vm --remote-workdir /sandbox \
-    --output results/cpu-comparison.json --repetitions 20
-```
-
-The comparison creates a unique remote directory, uploads and hashes the C source, compiles it with `-O2`, and checks its result. A completed run removes only those fixtures and the empty directory. An interruption can require inspecting and cleaning the recorded fixture path.
-
-Internal arithmetic timings include compiler, power-state, and scheduling differences. Parent-observed MicroVM timings also include the CLI, gateway, and exec relay, while local paths launch directly. Neither ratio isolates virtualization overhead or measures a completed App Sandbox driver's speedup. Record compiler versions, host power mode, and background load with results. Startup, memory use, resource density, and the complete OpenShell lifecycle need matched runtime benchmarks after native confirmation passes.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for commit and sign-off rules. Licensed under [Apache-2.0](LICENSE).

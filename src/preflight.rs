@@ -804,8 +804,13 @@ fn task_read_denied(result: i32, errno: i32) -> bool {
 /// XNU ipc_kobject types libSystem creates for the process itself on 26.7.1.
 const IKOT_SEMAPHORE: i32 = 23;
 const IKOT_CLOCK: i32 = 25;
-/// A plain process holds one of each; allow no growth beyond that.
-const MAX_KERNEL_LOCAL_OBJECTS: u32 = 2;
+
+/// A plain process holds exactly one clock and one semaphore. Any other set,
+/// including a missing one, fails closed as unrecognised.
+fn kernel_local_objects_recognised(kinds: &[i32]) -> bool {
+    let count = |kind| kinds.iter().filter(|value| **value == kind).count();
+    kinds.len() == 2 && count(IKOT_SEMAPHORE) == 1 && count(IKOT_CLOCK) == 1
+}
 
 fn host_reply_valid(child: &CapabilityChild) -> bool {
     // HOST_BASIC_INFO is a real kernel RPC; cached host_page_size cannot prove
@@ -945,7 +950,7 @@ fn parse_capabilities(
     let mut kernel_rights = 0u32;
     let mut taskgated_rights = 0u32;
     let mut normalized_debug_queues = 0u32;
-    let mut kernel_local_objects = 0u32;
+    let mut kernel_local_objects = Vec::new();
     while records.next_event()?.as_deref() == Some("capability_right") {
         let right: CapabilityRight = records.next("capability_right", child_pid, output.pid)?;
         if right.name == 0 || !names.insert(right.name) || names.len() > 4096 {
@@ -970,7 +975,7 @@ fn parse_capabilities(
                 if right.no_receive_attributes()
                     && matches!(right.kobject_type, IKOT_SEMAPHORE | IKOT_CLOCK) =>
             {
-                kernel_local_objects += 1
+                kernel_local_objects.push(right.kobject_type)
             }
             (false, false, false, true, false, 0x10000) if right.no_receive_attributes() => {
                 taskgated_rights += 1
@@ -990,14 +995,15 @@ fn parse_capabilities(
     }
     // The producer measures these through current task/thread/host getters;
     // none of their numeric names is trusted across the fork.
-    if kernel_rights != 3
-        || taskgated_rights != 1
-        || normalized_debug_queues != 1
-        || kernel_local_objects > MAX_KERNEL_LOCAL_OBJECTS
-    {
+    if kernel_rights != 3 || taskgated_rights != 1 || normalized_debug_queues != 1 {
         return Err(denied(
             "capability child did not identify its exact kernel, taskgated and normalized debug rights",
         ));
+    }
+    if !kernel_local_objects_recognised(&kernel_local_objects) {
+        return Err(denied(format!(
+            "kernel-local rights not recognised: expected exactly one clock ({IKOT_CLOCK}) and one semaphore ({IKOT_SEMAPHORE}), measured kobject types {kernel_local_objects:?}"
+        )));
     }
     let child: CapabilityChild = records.next("capability_child", child_pid, output.pid)?;
     if child.runner_parent_pid != output.pid
@@ -3375,6 +3381,10 @@ mod tests {
             "port_set": 0, "no_senders_request": 0, "port_destroyed_request": 0,
             "sequence_number": 0, "queue_limit": 0, "flags": 0,
         })));
+        records.extend(
+            [(108, IKOT_SEMAPHORE), (109, IKOT_CLOCK)]
+                .map(|(name, kind)| kernel_local_right(name, kind)),
+        );
         records.push(capability_event("capability_right", true, json!({
             "name": 105, "type": 0x20000, "kernel_self_or_host": false, "local_empty_receive": false,
             "kernel_local_object": false, "kobject_type": -1,
@@ -3565,32 +3575,59 @@ mod tests {
         assert!(parse_capability_fixture(&missing).is_err());
     }
 
+    fn kernel_local_right(name: u32, kind: i32) -> serde_json::Value {
+        capability_event(
+            "capability_right",
+            true,
+            serde_json::json!({
+                "name": name, "type": 0x10000, "kernel_self_or_host": false,
+                "local_empty_receive": false, "kernel_local_object": true, "kobject_type": kind,
+                "authenticated_taskgated": false, "normalized_debug_queue": false,
+                "attributes_queried": false, "attributes_result": 0, "attributes_count": 0,
+                "queued_messages": 0, "senders": 0, "send_once_rights": 0, "make_send_count": 0,
+                "port_set": 0, "no_senders_request": 0, "port_destroyed_request": 0,
+                "sequence_number": 0, "queue_limit": 0, "flags": 0,
+            }),
+        )
+    }
+
     #[test]
-    fn capability_kernel_local_objects_accept_only_clock_and_semaphore() {
+    fn capability_kernel_local_objects_require_exactly_one_clock_and_one_semaphore() {
         let with_objects = |kinds: &[i32]| {
             let mut records = capability_fixture();
+            records.retain(|record| record["kernel_local_object"] != true);
             let position = records
                 .iter()
-                .position(|record| record["normalized_debug_queue"] == true)
-                .expect("debug queue row")
-                + 1;
+                .position(|record| record["event"] == "capability_child")
+                .expect("child row");
             for (offset, kind) in kinds.iter().enumerate() {
-                records.insert(position + offset, capability_event("capability_right", true, serde_json::json!({
-                    "name": 200 + offset as u32, "type": 0x10000, "kernel_self_or_host": false,
-                    "local_empty_receive": false, "kernel_local_object": true, "kobject_type": kind,
-                    "authenticated_taskgated": false, "normalized_debug_queue": false,
-                    "attributes_queried": false, "attributes_result": 0, "attributes_count": 0,
-                    "queued_messages": 0, "senders": 0, "send_once_rights": 0, "make_send_count": 0,
-                    "port_set": 0, "no_senders_request": 0, "port_destroyed_request": 0,
-                    "sequence_number": 0, "queue_limit": 0, "flags": 0,
-                })));
+                records.insert(
+                    position + offset,
+                    kernel_local_right(200 + offset as u32, *kind),
+                );
             }
             records
         };
-        assert!(parse_capability_fixture(&with_objects(&[IKOT_CLOCK, IKOT_SEMAPHORE])).is_ok());
-        assert!(parse_capability_fixture(&with_objects(&[24])).is_err());
-        assert!(parse_capability_fixture(&with_objects(&[2])).is_err());
-        assert!(parse_capability_fixture(&with_objects(&[23, 23, 25])).is_err());
+        for (kinds, accepted) in [
+            (&[23, 25][..], true),
+            (&[25, 23], true),
+            (&[23, 23], false),
+            (&[25, 25], false),
+            (&[23], false),
+            (&[25], false),
+            (&[], false),
+            (&[23, 25, 25], false),
+            (&[23, 23, 25], false),
+            (&[23, 24], false),
+            (&[2, 25], false),
+            (&[-1, 23, 25], false),
+        ] {
+            assert_eq!(
+                parse_capability_fixture(&with_objects(kinds)).is_ok(),
+                accepted,
+                "kobject types {kinds:?}"
+            );
+        }
     }
 
     #[test]

@@ -1,5 +1,6 @@
-# Shared artifact checks and mode normalization for protected installation
-# copies. Input bundles may be operator-owned; source checks never modify them.
+# Operator-side artifact checks for building and assembling a candidate. The
+# root-run installer never sources this file; helper-admin.sh carries its own
+# copies of these checks. Source checks never modify the input bundles.
 
 function appsandbox_require_executable --argument-names executable
     if not test -f "$executable"; or test -L "$executable"; or not test -x "$executable"
@@ -41,6 +42,7 @@ end
 
 # This closed list is both the assembly format and the installation contract.
 # Names are canonical relative paths: no leading ./, escapes, aliases or globs.
+# It must equal appsandbox_artifact_files in helper-admin.sh.
 function appsandbox_artifact_files
     printf '%s\n' \
         AppSandboxRunner.app/Contents/Info.plist \
@@ -60,94 +62,6 @@ function appsandbox_artifact_files
         assurance-ls \
         assurance-probe \
         openshell-driver-appsandbox
-end
-
-# Dedicated accounts read and execute these bundles after the helper drops
-# root. Apply only beneath a private parent owned by the caller, after copying
-# and ownership changes; that parent keeps unchecked bytes inaccessible.
-function appsandbox_public_bundle_modes --argument-names action bundle
-    if test (count $argv) -ne 2; or not contains -- "$action" check apply
-        printf '%s\n' 'Bundle mode operation must be check or apply with one bundle path.' >&2
-        return 1
-    end
-    set -l name (path basename "$bundle")
-    if not contains -- "$name" AppSandboxRunner.app AssuranceHandler.app
-        printf '%s\n' 'Bundle mode operation requires a fixed installation bundle.' >&2
-        return 1
-    end
-    set -l owner (/usr/bin/id -u)
-    or return 1
-    if test "$action" = apply
-        set -l parent (path dirname "$bundle")
-        if not test -d "$parent"; or test -L "$parent"; or test (/usr/bin/stat -f '%u:%Lp' "$parent") != "$owner:700"
-            printf '%s\n' 'Bundle mode changes require a private parent owned by the caller.' >&2
-            return 1
-        end
-    end
-
-    set -l directories "$bundle" "$bundle/Contents" "$bundle/Contents/MacOS" "$bundle/Contents/_CodeSignature"
-    set -l files
-    set -l modes
-    for file in (appsandbox_artifact_files)
-        if string match -q "$name/*" -- "$file"
-            set -a files "$bundle/"(string sub -s (math (string length -- "$name") + 2) -- "$file")
-            if string match -q "$name/Contents/MacOS/*" -- "$file"
-                set -a modes 755
-            else
-                set -a modes 644
-            end
-        end
-    end
-    # Check the complete closed tree before chmod: a link or extra member must
-    # not let mode changes reach anything outside the public artifact set.
-    for directory in $directories
-        if not test -d "$directory"; or test -L "$directory"
-            printf 'Invalid public bundle directory: %s\n' "$directory" >&2
-            return 1
-        end
-    end
-    for file in $files
-        if not test -f "$file"; or test -L "$file"; or test (/usr/bin/stat -f '%l' "$file") != 1
-            printf 'Public bundle file must be regular and have one link: %s\n' "$file" >&2
-            return 1
-        end
-    end
-    set -l allowed $directories $files
-    set -l present (/usr/bin/find "$bundle" -print0 | string split0)
-    if test (count $present) -ne (count $allowed)
-        printf '%s\n' 'Public bundle has extra or missing members.' >&2
-        return 1
-    end
-    for member in $present
-        if not contains -- "$member" $allowed
-            printf '%s\n' 'Public bundle has an unlisted member.' >&2
-            return 1
-        end
-        if test "$action" = apply; and test (/usr/bin/stat -f '%u' "$member") != "$owner"
-            printf '%s\n' 'Bundle mode changes require every member to be owned by the caller.' >&2
-            return 1
-        end
-    end
-    if test "$action" = apply
-        /bin/chmod 0755 $directories
-        or return 1
-        for index in (/usr/bin/seq (count $files))
-            /bin/chmod "$modes[$index]" "$files[$index]"
-            or return 1
-        end
-    end
-    for directory in $directories
-        if test (/usr/bin/stat -f '%Lp' "$directory") != 755
-            printf 'Public bundle directory must have mode 0755: %s\n' "$directory" >&2
-            return 1
-        end
-    end
-    for index in (/usr/bin/seq (count $files))
-        if test (/usr/bin/stat -f '%Lp' "$files[$index]") != "$modes[$index]"
-            printf 'Public bundle file has an incorrect mode: %s\n' "$files[$index]" >&2
-            return 1
-        end
-    end
 end
 
 function appsandbox_verify_artifact_manifest --argument-names artifact_root expected_digest

@@ -2,8 +2,13 @@
 
 # Model restrictive assembly and protected installation without root, product
 # execution or service changes. The fixture contains only inert file bytes.
+# Mode normalization and manifest checks come from the root-run helper-admin.sh.
 source (status dirname)/artifact-guard.fish
 or exit 1
+set -g helper_admin (path resolve (status dirname))/helper-admin.sh
+function admin
+    /usr/bin/env APPSANDBOX_HELPER_ADMIN_LIBRARY=1 /bin/sh -c '. "$0" && "$@"' $helper_admin $argv
+end
 if test (/usr/bin/id -u) -eq 0
     printf '%s\n' 'Run bundle mode tests as an ordinary user.' >&2
     exit 1
@@ -58,10 +63,10 @@ make_bundle_fixture "$source"
 or exit 1
 /bin/mkdir "$staging" "$tls"
 or exit 1
-printf '%s\n' 'private credential fixture' >"$tls/client.key.fixture"
+printf '%s\n' 'private credential fixture' >"$tls/client.key"
 or exit 1
 set -l reviewed (/usr/bin/shasum -a 256 "$source/artifacts-sha256.txt" | string sub -l 64)
-appsandbox_verify_artifact_manifest "$source" "$reviewed"
+admin appsandbox_verify_artifact_manifest "$source" "$reviewed"
 or exit 1
 /usr/bin/ditto --noacl --norsrc --noextattr "$source" "$staging"
 or exit 1
@@ -74,18 +79,18 @@ for bundle in AppSandboxRunner.app AssuranceHandler.app
     require_mode 700 "$staging/$bundle"
     and require_mode 600 "$staging/$bundle/Contents/Info.plist"
     or exit 1
-    if appsandbox_public_bundle_modes check "$staging/$bundle" 2>/dev/null
+    if admin appsandbox_public_bundle_modes check "$staging/$bundle" 2>/dev/null
         printf '%s\n' 'Restrictive copied bundle incorrectly passed public mode checks.' >&2
         exit 1
     end
-    appsandbox_public_bundle_modes apply "$staging/$bundle"
-    and appsandbox_public_bundle_modes check "$staging/$bundle"
+    admin appsandbox_public_bundle_modes apply "$staging/$bundle"
+    and admin appsandbox_public_bundle_modes check "$staging/$bundle"
     or exit 1
 end
-appsandbox_verify_artifact_manifest "$staging" "$reviewed"
+admin appsandbox_verify_artifact_manifest "$staging" "$reviewed"
 and require_mode 700 "$staging"
 and require_mode 700 "$tls"
-and require_mode 600 "$tls/client.key.fixture"
+and require_mode 600 "$tls/client.key"
 and require_mode 700 "$source/AppSandboxRunner.app"
 or exit 1
 printf '%s\n' 'Restrictive copy reproduced; public modes corrected with manifest, source and private modes preserved.'
@@ -134,7 +139,7 @@ member"
     end
     set -l before (bundle_metadata "$root" | /usr/bin/shasum -a 256)
     or exit 1
-    if appsandbox_public_bundle_modes apply "$bundle" 2>/dev/null
+    if admin appsandbox_public_bundle_modes apply "$bundle" 2>/dev/null
         printf 'Accepted unsafe bundle fixture: %s\n' "$mutation" >&2
         exit 1
     end
@@ -152,13 +157,13 @@ printf '%s\n' 'Extra, missing, linked, special and mistyped members and a public
 # Exact modes remove excess permissions as well as supplying missing ones.
 /bin/chmod -R 0777 "$staging/AppSandboxRunner.app"
 or exit 1
-appsandbox_public_bundle_modes apply "$staging/AppSandboxRunner.app"
-and appsandbox_public_bundle_modes check "$staging/AppSandboxRunner.app"
-and appsandbox_verify_artifact_manifest "$staging" "$reviewed"
+admin appsandbox_public_bundle_modes apply "$staging/AppSandboxRunner.app"
+and admin appsandbox_public_bundle_modes check "$staging/AppSandboxRunner.app"
+and admin appsandbox_verify_artifact_manifest "$staging" "$reviewed"
 or exit 1
 set -l before (bundle_metadata "$staging" | /usr/bin/shasum -a 256)
 or exit 1
-appsandbox_public_bundle_modes apply "$staging/AppSandboxRunner.app"
+admin appsandbox_public_bundle_modes apply "$staging/AppSandboxRunner.app"
 or exit 1
 set -l after (bundle_metadata "$staging" | /usr/bin/shasum -a 256)
 or exit 1

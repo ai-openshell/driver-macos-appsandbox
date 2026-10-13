@@ -1,0 +1,458 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Root-run installation of the App Sandbox helper.
+#
+# Root must not execute anything the operator account can change. This script
+# runs under the SIP-protected /bin/sh, sources no other file, calls only system
+# programs and hash-verified installed copies, and refuses to run unless it and
+# every parent directory are root-owned and not group- or world-writable. Copy
+# it out of the checkout and compare it with the reviewed hash before each use:
+#
+#   sudo /usr/bin/install -d -o root -g wheel -m 0700 /private/var/root/openshell-appsandbox
+#   sudo /usr/bin/install -o root -g wheel -m 0500 scripts/helper-admin.sh /private/var/root/openshell-appsandbox/
+#   echo 'REVIEWED_SCRIPT_SHA256  /private/var/root/openshell-appsandbox/helper-admin.sh' | sudo /usr/bin/shasum -a 256 -c
+#   sudo /bin/sh /private/var/root/openshell-appsandbox/helper-admin.sh install ...
+#
+# Reserve Directory Services names _osasb* and UID/GID 62000..62999 exclusively
+# for this helper while its service or retained leases exist. Its ownership lock
+# serializes helper instances, not administrators, MDM, or other root programs.
+# Account collisions fail without repair. Before manual quarantine recovery,
+# stop the helper and every owned workload; preserve leases and retired IDs.
+
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+LC_ALL=C
+export PATH LC_ALL
+unset CDPATH
+umask 077
+
+label=com.nvidia.openshell.appsandbox
+installation=/Library/PrivilegedHelperTools/$label
+configuration='/Library/Application Support/OpenShellAppSandbox'
+runtime_root=/private/var/lib/os-asb
+homes_root=/private/var/lib/openshell-appsandbox
+active_service=/Library/LaunchDaemons/$label.plist
+prepared_service="$configuration/$label.plist.disabled"
+helper_log="$configuration/state/helper.log"
+
+die() {
+    printf 'helper-admin: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    printf '%s\n' \
+        'Usage: sudo /bin/sh helper-admin.sh install --artifacts-dir PATH --expected-manifest-sha256 SHA256 --credentials-dir PATH --operator-uid UID --gateway-endpoint URL' \
+        'Run only a root-owned copy from a root-owned directory; see the header of this file.' \
+        'install refuses an existing installation and starts no service.' >&2
+    exit "$1"
+}
+
+# This closed list is both the assembly format and the installation contract.
+# It must equal appsandbox_artifact_files in artifact-guard.fish.
+appsandbox_artifact_files() {
+    printf '%s\n' \
+        AppSandboxRunner.app/Contents/Info.plist \
+        AppSandboxRunner.app/Contents/MacOS/AssuranceCapabilities \
+        AppSandboxRunner.app/Contents/MacOS/AssuranceLS \
+        AppSandboxRunner.app/Contents/MacOS/AssuranceProbe \
+        AppSandboxRunner.app/Contents/MacOS/helper \
+        AppSandboxRunner.app/Contents/MacOS/runner \
+        AppSandboxRunner.app/Contents/_CodeSignature/CodeResources \
+        AssuranceHandler.app/Contents/Info.plist \
+        AssuranceHandler.app/Contents/MacOS/AssuranceHandler \
+        AssuranceHandler.app/Contents/_CodeSignature/CodeResources \
+        appsandbox-helper \
+        appsandbox-preflight-control \
+        appsandbox-supervisor \
+        assurance-capabilities \
+        assurance-ls \
+        assurance-probe \
+        openshell-driver-appsandbox
+}
+
+# Arguments: owner UID, octal mode, and optional `ls -lde` output. Accept ACL
+# deny entries; reject allow entries and any unrecognized indexed form.
+appsandbox_parent_metadata_safe() {
+    local mode acl
+    [ "$1" = 0 ] || return 1
+    case $2 in '' | *[!0-7]*) return 1 ;; esac
+    [ ${#2} -ge 3 ] && [ ${#2} -le 4 ] || return 1
+    mode=${2#"${2%??}"}
+    case $mode in *[2367]*) return 1 ;; esac
+    acl=$(printf '%s\n' "${3:-}" | grep -E '^[[:space:]]*[0-9]+:')
+    [ -n "$acl" ] || return 0
+    if printf '%s\n' "$acl" | grep -Evq '^[[:space:]]*[0-9]+:.*[[:space:]]deny[[:space:]]'; then
+        return 1
+    fi
+    if printf '%s\n' "$acl" | grep -Eq '[[:space:]]allow[[:space:]]'; then
+        return 1
+    fi
+    return 0
+}
+
+appsandbox_check_install_parent() {
+    local metadata listing
+    if [ ! -d "$1" ] || [ -L "$1" ]; then
+        printf 'Unsafe or missing system parent: %s\n' "$1" >&2
+        return 1
+    fi
+    metadata=$(stat -f '%u %Lp' "$1") || return 1
+    listing=$(ls -lde "$1") || return 1
+    if ! appsandbox_parent_metadata_safe "${metadata%% *}" "${metadata#* }" "$listing"; then
+        printf 'System parent permits untrusted writes or has an unsupported ACL: %s\n' "$1" >&2
+        return 1
+    fi
+}
+
+# The running script and every directory above it must be immutable to the
+# operator; otherwise an operator process could have replaced the code root runs.
+appsandbox_require_protected_script() {
+    local directory script metadata listing
+    directory=$(cd -P "$(dirname "$1")" && pwd) || return 1
+    script=$directory/$(basename "$1")
+    if [ ! -f "$script" ] || [ -L "$script" ]; then
+        printf 'Script is not a regular file: %s\n' "$script" >&2
+        return 1
+    fi
+    metadata=$(stat -f '%u %Lp' "$script") || return 1
+    listing=$(ls -le "$script") || return 1
+    if ! appsandbox_parent_metadata_safe "${metadata%% *}" "${metadata#* }" "$listing"; then
+        printf 'Script must be root-owned and not group- or world-writable: %s\n' "$script" >&2
+        return 1
+    fi
+    while :; do
+        appsandbox_check_install_parent "$directory" || return 1
+        [ "$directory" = / ] && return 0
+        directory=$(dirname "$directory")
+    done
+}
+
+appsandbox_check_install_parents() {
+    for parent in / /Library /Library/PrivilegedHelperTools '/Library/Application Support' /Library/LaunchDaemons /private /private/var /private/var/lib; do
+        appsandbox_check_install_parent "$parent" || return 1
+    done
+}
+
+appsandbox_require_executable() {
+    if [ ! -f "$1" ] || [ -L "$1" ] || [ ! -x "$1" ]; then
+        printf 'Missing regular executable: %s\n' "$1" >&2
+        return 1
+    fi
+}
+
+appsandbox_require_bundle() {
+    if [ ! -d "$1" ] || [ -L "$1" ]; then
+        printf 'Missing regular bundle directory: %s\n' "$1" >&2
+        return 1
+    fi
+    if [ -n "$(find "$1" ! -type d ! -type f -print -quit)" ]; then
+        printf 'Bundle contains a symlink or special file: %s\n' "$1" >&2
+        return 1
+    fi
+    if [ ! -f "$1/Contents/Info.plist" ]; then
+        printf 'Bundle has no regular Info.plist: %s\n' "$1" >&2
+        return 1
+    fi
+}
+
+appsandbox_require_installation_artifacts() {
+    local name
+    for name in appsandbox-helper appsandbox-supervisor appsandbox-preflight-control assurance-probe assurance-ls assurance-capabilities openshell-driver-appsandbox \
+        AppSandboxRunner.app/Contents/MacOS/runner AppSandboxRunner.app/Contents/MacOS/helper \
+        AppSandboxRunner.app/Contents/MacOS/AssuranceProbe AppSandboxRunner.app/Contents/MacOS/AssuranceLS \
+        AppSandboxRunner.app/Contents/MacOS/AssuranceCapabilities AssuranceHandler.app/Contents/MacOS/AssuranceHandler; do
+        appsandbox_require_executable "$1/$name" || return 1
+    done
+    appsandbox_require_bundle "$1/AppSandboxRunner.app" || return 1
+    appsandbox_require_bundle "$1/AssuranceHandler.app"
+}
+
+# Hash one bounded snapshot of the manifest and parse only that snapshot, so
+# every record check is bound to the reviewed digest even if the file changes.
+appsandbox_verify_artifact_manifest() {
+    local root expected manifest size content digest line path actual directory members
+    root=$1
+    expected=$2
+    case $expected in '' | *[!0-9a-f]*) expected=invalid ;; esac
+    if [ ${#expected} -ne 64 ]; then
+        printf '%s\n' 'Expected artifact manifest digest must be lowercase SHA-256.' >&2
+        return 1
+    fi
+    manifest=$root/artifacts-sha256.txt
+    if [ ! -d "$root" ] || [ -L "$root" ] || [ ! -f "$manifest" ] || [ -L "$manifest" ]; then
+        printf '%s\n' 'Artifact root or manifest has an invalid file type.' >&2
+        return 1
+    fi
+    size=$(stat -f '%z' "$manifest") || return 1
+    content=$(head -c 4097 "$manifest" && printf x) || return 1
+    content=${content%x}
+    if [ "$size" -gt 4096 ] || [ ${#content} -gt 4096 ]; then
+        printf '%s\n' 'Artifact manifest exceeds its fixed-format size limit.' >&2
+        return 1
+    fi
+    digest=$(printf '%s' "$content" | shasum -a 256) || return 1
+    if [ "${digest%% *}" != "$expected" ]; then
+        printf '%s\n' 'Artifact manifest does not match the reviewed digest.' >&2
+        return 1
+    fi
+    case $content in *'
+') ;; *)
+        printf '%s\n' 'Artifact manifest bytes are noncanonical.' >&2
+        return 1
+        ;;
+    esac
+    if printf '%s' "$content" | grep -Evq '^[0-9a-f]{64}  [A-Za-z0-9._/-]+$' ||
+        [ "$(printf '%s' "$content" | cut -c 67-)" != "$(appsandbox_artifact_files)" ]; then
+        printf '%s\n' 'Artifact manifest has an unexpected, duplicate or noncanonical path.' >&2
+        return 1
+    fi
+    appsandbox_require_installation_artifacts "$root" || return 1
+    for directory in AppSandboxRunner.app AppSandboxRunner.app/Contents \
+        AppSandboxRunner.app/Contents/MacOS AppSandboxRunner.app/Contents/_CodeSignature \
+        AssuranceHandler.app AssuranceHandler.app/Contents \
+        AssuranceHandler.app/Contents/MacOS AssuranceHandler.app/Contents/_CodeSignature; do
+        if [ ! -d "$root/$directory" ] || [ -L "$root/$directory" ]; then
+            printf 'Missing regular artifact directory: %s\n' "$directory" >&2
+            return 1
+        fi
+    done
+    while IFS= read -r line; do
+        path=$root/${line#*  }
+        if [ ! -f "$path" ] || [ -L "$path" ]; then
+            printf 'Artifact is not a regular file: %s\n' "${line#*  }" >&2
+            return 1
+        fi
+        actual=$(shasum -a 256 "$path") || return 1
+        if [ "${actual%% *}" != "${line%%  *}" ]; then
+            printf 'Artifact differs from the reviewed manifest: %s\n' "${line#*  }" >&2
+            return 1
+        fi
+    done <<EOF
+${content%?}
+EOF
+    # 17 files, 8 directories and the manifest. Every listed member exists, so
+    # any extra member, including a newline-containing name, raises the count.
+    members=$(find "$root" -mindepth 1 | wc -l | tr -d ' ')
+    if [ "$members" != 26 ]; then
+        printf '%s\n' 'Artifact tree has extra or missing members.' >&2
+        return 1
+    fi
+}
+
+# Dedicated accounts read and execute these bundles after the helper drops
+# root. Apply only beneath a private parent owned by the caller, after copying
+# and ownership changes; that parent keeps unchecked bytes inaccessible.
+appsandbox_public_bundle_modes() {
+    local action bundle name owner parent directory file path count mode pass
+    if [ $# -ne 2 ] || { [ "$1" != check ] && [ "$1" != apply ]; }; then
+        printf '%s\n' 'Bundle mode operation must be check or apply with one bundle path.' >&2
+        return 1
+    fi
+    action=$1
+    bundle=$2
+    name=$(basename "$bundle")
+    case $name in
+        AppSandboxRunner.app | AssuranceHandler.app) ;;
+        *)
+            printf '%s\n' 'Bundle mode operation requires a fixed installation bundle.' >&2
+            return 1
+            ;;
+    esac
+    owner=$(id -u) || return 1
+    if [ "$action" = apply ]; then
+        parent=$(dirname "$bundle")
+        if [ ! -d "$parent" ] || [ -L "$parent" ] || [ "$(stat -f '%u:%Lp' "$parent")" != "$owner:700" ]; then
+            printf '%s\n' 'Bundle mode changes require a private parent owned by the caller.' >&2
+            return 1
+        fi
+    fi
+    # Check the complete closed tree before chmod: a link or extra member must
+    # not let mode changes reach anything outside the public artifact set.
+    for directory in "$bundle" "$bundle/Contents" "$bundle/Contents/MacOS" "$bundle/Contents/_CodeSignature"; do
+        if [ ! -d "$directory" ] || [ -L "$directory" ]; then
+            printf 'Invalid public bundle directory: %s\n' "$directory" >&2
+            return 1
+        fi
+    done
+    count=4
+    for pass in check apply verify; do
+        [ "$pass" = apply ] && [ "$action" != apply ] && continue
+        if [ "$pass" = apply ]; then
+            chmod 0755 "$bundle" "$bundle/Contents" "$bundle/Contents/MacOS" "$bundle/Contents/_CodeSignature" || return 1
+        fi
+        while IFS= read -r file; do
+            case $file in "$name"/*) ;; *) continue ;; esac
+            path=$bundle/${file#"$name"/}
+            case $file in */Contents/MacOS/*) mode=755 ;; *) mode=644 ;; esac
+            case $pass in
+                check)
+                    if [ ! -f "$path" ] || [ -L "$path" ] || [ "$(stat -f '%l' "$path")" != 1 ]; then
+                        printf 'Public bundle file must be regular and have one link: %s\n' "$path" >&2
+                        return 1
+                    fi
+                    count=$((count + 1))
+                    ;;
+                apply) chmod "$mode" "$path" || return 1 ;;
+                verify)
+                    if [ "$(stat -f '%Lp' "$path")" != "$mode" ]; then
+                        printf 'Public bundle file has an incorrect mode: %s\n' "$path" >&2
+                        return 1
+                    fi
+                    ;;
+            esac
+        done <<EOF
+$(appsandbox_artifact_files)
+EOF
+        if [ "$pass" = check ]; then
+            if [ "$(find "$bundle" | wc -l | tr -d ' ')" != "$count" ]; then
+                printf '%s\n' 'Public bundle has extra or missing members.' >&2
+                return 1
+            fi
+            if [ "$action" = apply ] && [ -n "$(find "$bundle" ! -user "$owner" -print -quit)" ]; then
+                printf '%s\n' 'Bundle mode changes require every member to be owned by the caller.' >&2
+                return 1
+            fi
+        fi
+    done
+    for directory in "$bundle" "$bundle/Contents" "$bundle/Contents/MacOS" "$bundle/Contents/_CodeSignature"; do
+        if [ "$(stat -f '%Lp' "$directory")" != 755 ]; then
+            printf 'Public bundle directory must have mode 0755: %s\n' "$directory" >&2
+            return 1
+        fi
+    done
+}
+
+require_root() {
+    [ "$(id -u)" = 0 ] || die 'This operation requires root. Review the inputs before running it with sudo.'
+    appsandbox_require_protected_script "$0" ||
+        die 'Run a root-owned copy of this script from a root-owned directory; see its header.'
+}
+
+check_operator_uid() {
+    case $1 in '' | 0* | *[!0-9]*) usage 2 ;; esac
+    [ ${#1} -le 9 ] || usage 2
+    if [ "$1" -ge 62000 ] && [ "$1" -le 62999 ]; then
+        die 'Operator UID falls inside the reserved account range.'
+    fi
+}
+
+check_gateway_endpoint() {
+    case $1 in https://*) ;; *) usage 2 ;; esac
+}
+
+# Verify the candidate completely before the first destination write.
+verify_candidate() {
+    local name
+    appsandbox_verify_artifact_manifest "$1" "$2" || exit 1
+    for name in AppSandboxRunner.app AssuranceHandler.app; do
+        codesign --verify --deep --strict "$1/$name" || exit 1
+    done
+    for name in appsandbox-preflight-control assurance-probe assurance-ls assurance-capabilities; do
+        codesign --verify --strict "$1/$name" || exit 1
+    done
+    appsandbox_check_install_parents || exit 1
+}
+
+# Keep copied source bytes inaccessible until the root-owned copies have been
+# checked. A copy-time source swap cannot expose unverified bytes or reach the
+# privileged configure invocation; failure leaves private files for inspection.
+install_tree() {
+    local name
+    install -d -o root -g wheel -m 0700 "$installation" || exit 1
+    for name in appsandbox-helper appsandbox-supervisor appsandbox-preflight-control assurance-probe assurance-ls assurance-capabilities openshell-driver-appsandbox; do
+        install -o root -g wheel -m 0755 "$1/$name" "$installation/$name" || exit 1
+    done
+    install -o root -g wheel -m 0644 "$1/artifacts-sha256.txt" "$installation/artifacts-sha256.txt" || exit 1
+    for name in AppSandboxRunner.app AssuranceHandler.app; do
+        ditto --noacl --norsrc --noextattr "$1/$name" "$installation/$name" || exit 1
+        appsandbox_require_bundle "$installation/$name" || exit 1
+        chown -RP root:wheel "$installation/$name" || exit 1
+        appsandbox_public_bundle_modes apply "$installation/$name" || exit 1
+        codesign --verify --deep --strict "$installation/$name" || exit 1
+    done
+    appsandbox_verify_artifact_manifest "$installation" "$2" || exit 1
+    chmod 0755 "$installation" || exit 1
+}
+
+# Keep the service definition outside LaunchDaemons even on interruption. A
+# separate deployment procedure owns service startup and never needs a move
+# through an auto-loaded directory during installation.
+write_service_definition() {
+    printf '%s\n' \
+        '<?xml version="1.0" encoding="UTF-8"?>' \
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+        '<plist version="1.0"><dict>' \
+        "  <key>Label</key><string>$label</string>" \
+        '  <key>ProgramArguments</key><array>' \
+        "    <string>$installation/appsandbox-helper</string>" \
+        '    <string>serve</string>' \
+        '  </array>' \
+        '  <key>UserName</key><string>root</string>' \
+        '  <key>GroupName</key><string>wheel</string>' \
+        '  <key>RunAtLoad</key><true/>' \
+        '  <key>KeepAlive</key><true/>' \
+        '  <key>Umask</key><integer>63</integer>' \
+        "  <key>StandardOutPath</key><string>$helper_log</string>" \
+        "  <key>StandardErrorPath</key><string>$helper_log</string>" \
+        '</dict></plist>' >"$prepared_service" || exit 1
+    chown root:wheel "$prepared_service" && chmod 0644 "$prepared_service" && plutil -lint "$prepared_service" || exit 1
+}
+
+cmd_install() {
+    local artifacts sha credentials uid endpoint destination name
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --artifacts-dir) [ $# -ge 2 ] || usage 2; artifacts=$2; shift 2 ;;
+            --expected-manifest-sha256) [ $# -ge 2 ] || usage 2; sha=$2; shift 2 ;;
+            --credentials-dir) [ $# -ge 2 ] || usage 2; credentials=$2; shift 2 ;;
+            --operator-uid) [ $# -ge 2 ] || usage 2; uid=$2; shift 2 ;;
+            --gateway-endpoint) [ $# -ge 2 ] || usage 2; endpoint=$2; shift 2 ;;
+            *) usage 2 ;;
+        esac
+    done
+    [ -n "${artifacts:-}" ] && [ -n "${sha:-}" ] && [ -n "${credentials:-}" ] && [ -n "${uid:-}" ] && [ -n "${endpoint:-}" ] || usage 2
+    check_operator_uid "$uid"
+    check_gateway_endpoint "$endpoint"
+    require_root
+    artifacts=$(cd -P "$artifacts" && pwd) || exit 1
+    credentials=$(cd -P "$credentials" && pwd) || exit 1
+
+    # A second install needs an explicit maintenance procedure. Never
+    # overwrite a live helper or remove its account leases during a retry.
+    for destination in "$installation" "$configuration" "$runtime_root" "$homes_root" "$active_service"; do
+        if [ -e "$destination" ] || [ -L "$destination" ]; then
+            die "Destination already exists; inspect the installation before updating: $destination"
+        fi
+    done
+    verify_candidate "$artifacts" "$sha"
+    for name in ca.crt client.crt client.key; do
+        if [ ! -f "$credentials/$name" ] || [ -L "$credentials/$name" ]; then
+            die "Missing regular credential: $credentials/$name"
+        fi
+    done
+
+    install -d -o root -g wheel -m 0755 "$configuration" || exit 1
+    install -d -o root -g wheel -m 0711 "$configuration/state" "$configuration/state/leases" "$runtime_root" "$runtime_root/run" "$runtime_root/run/leases" "$homes_root" "$homes_root/homes" || exit 1
+    install -d -o root -g wheel -m 0700 "$configuration/tls" || exit 1
+    install_tree "$artifacts" "$sha"
+    for name in ca.crt client.crt client.key; do
+        install -o root -g wheel -m 0600 "$credentials/$name" "$configuration/tls/$name" || exit 1
+    done
+    "$installation/appsandbox-helper" configure --operator-uid "$uid" --gateway-endpoint "$endpoint" || exit 1
+    write_service_definition
+    printf '%s\n' 'Helper installed and configuration validated. No service was started and no account was created.'
+    printf 'Prepared service: %s\n' "$prepared_service"
+}
+
+main() {
+    case ${1:-} in
+        install) shift; cmd_install "$@" ;;
+        -h | --help) usage 0 ;;
+        *) usage 2 ;;
+    esac
+}
+
+# Tests source the functions without running a command.
+[ "${APPSANDBOX_HELPER_ADMIN_LIBRARY:-}" = 1 ] || main "$@"

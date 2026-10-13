@@ -1,10 +1,17 @@
 #!/usr/bin/env fish
 
-source (status dirname)/install-parent-guard.fish
-or exit 1
+# Exercise the root installer's parent guard from helper-admin.sh without root.
+set -g helper_admin (path resolve (status dirname))/helper-admin.sh
+function admin
+    /usr/bin/env APPSANDBOX_HELPER_ADMIN_LIBRARY=1 /bin/sh -c '. "$0" && "$@"' $helper_admin $argv
+end
+
+function metadata_safe --argument-names owner permissions
+    admin appsandbox_parent_metadata_safe "$owner" "$permissions" (string join \n -- $argv[3..-1] | string collect)
+end
 
 function assert_rejected --argument-names owner permissions
-    if appsandbox_parent_metadata_safe $argv
+    if metadata_safe $argv
         printf 'Unsafe parent fixture was accepted: uid=%s mode=%s\n' "$owner" "$permissions" >&2
         exit 1
     end
@@ -15,7 +22,7 @@ end
 set -l allow_acl ' 0: user:other allow add_subdirectory,delete_child'
 set -l deny_acl ' 0: group:everyone deny delete'
 set -l mutation_reached false
-if appsandbox_parent_metadata_safe 0 755 'drwxr-xr-x+ 2 root wheel 64 Oct 1 parent' "$allow_acl"
+if metadata_safe 0 755 'drwxr-xr-x+ 2 root wheel 64 Oct 1 parent' "$allow_acl"
     set mutation_reached true
 end
 if test "$mutation_reached" != false
@@ -26,16 +33,20 @@ assert_rejected 0 755 "$allow_acl"
 assert_rejected 0 755 "$deny_acl" "$allow_acl"
 assert_rejected 0 755 ' 0: user:other unknown add_subdirectory'
 assert_rejected 0 775
+assert_rejected 0 757
+assert_rejected 0 1777
 assert_rejected 501 755
-appsandbox_parent_metadata_safe 0 755
+assert_rejected 0 ''
+assert_rejected 0 75x
+metadata_safe 0 755
 or exit 1
-appsandbox_parent_metadata_safe 0 755 "$deny_acl"
+metadata_safe 0 750 'drwxr-x---  14 root  wheel  448 Mar 25  2026 /private/var/root'
+or exit 1
+metadata_safe 0 755 "$deny_acl"
 or exit 1
 
 # Exercise the same read-only checks against all actual installation ancestors.
 # A failure changes no metadata and prevents installation on this host.
-for parent in / /Library /Library/PrivilegedHelperTools '/Library/Application Support' /Library/LaunchDaemons /private /private/var /private/var/lib
-    appsandbox_check_install_parent "$parent"
-    or exit 1
-end
+admin appsandbox_check_install_parents
+or exit 1
 printf '%s\n' 'Installer parent guard fixtures and read-only host checks passed.'

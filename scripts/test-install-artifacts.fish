@@ -1,9 +1,23 @@
 #!/usr/bin/env fish
 
 # These are inert file fixtures. The test never invokes an installer, product,
-# codesign, a root command, or any application registration API.
+# codesign, a root command, or any application registration API. The root-run
+# helper-admin.sh and artifact-guard.fish must agree on every fixture.
 source (status dirname)/artifact-guard.fish
 or exit 1
+set -g helper_admin (path resolve (status dirname))/helper-admin.sh
+function require_both --argument-names root
+    appsandbox_require_installation_artifacts "$root"
+    set -l fish_status $status
+    /usr/bin/env APPSANDBOX_HELPER_ADMIN_LIBRARY=1 /bin/sh -c '. "$0" && "$@"' $helper_admin \
+        appsandbox_require_installation_artifacts "$root"
+    set -l sh_status $status
+    if test "$fish_status" != "$sh_status"
+        printf 'Artifact checks disagree: fish=%s sh=%s\n' "$fish_status" "$sh_status" >&2
+        exit 1
+    end
+    return $sh_status
+end
 set -g appsandbox_artifact_fixture (/usr/bin/mktemp -d /private/tmp/appsandbox-artifact-guard.XXXXXX)
 or exit 1
 function remove_appsandbox_artifact_fixture --on-event fish_exit
@@ -29,7 +43,7 @@ end
 printf '%s\n' 'inert executable fixture' > "$fixture/AssuranceHandler.app/Contents/MacOS/AssuranceHandler"
 and /bin/chmod 0755 "$fixture/AssuranceHandler.app/Contents/MacOS/AssuranceHandler"
 or exit 1
-appsandbox_require_installation_artifacts "$fixture"
+require_both "$fixture"
 or exit 1
 
 # Every assurance artifact is required before installation reaches its first
@@ -41,7 +55,7 @@ for name in assurance-probe assurance-ls assurance-capabilities \
         AssuranceHandler.app/Contents/MacOS/AssuranceHandler
     /bin/mv "$fixture/$name" "$fixture/missing-artifact"
     or exit 1
-    if appsandbox_require_installation_artifacts "$fixture" 2>/dev/null
+    if require_both "$fixture" 2>/dev/null
         printf 'Accepted incomplete assurance installation: %s\n' "$name" >&2
         exit 1
     end
@@ -51,7 +65,7 @@ end
 
 /bin/ln -s /bin/sh "$fixture/AppSandboxRunner.app/Contents/MacOS/unexpected"
 or exit 1
-if appsandbox_require_installation_artifacts "$fixture" 2>/dev/null
+if require_both "$fixture" 2>/dev/null
     printf '%s\n' 'Accepted symlink inside runner bundle.' >&2
     exit 1
 end
@@ -59,12 +73,12 @@ end
 or exit 1
 /usr/bin/mkfifo "$fixture/AssuranceHandler.app/Contents/unexpected"
 or exit 1
-if appsandbox_require_installation_artifacts "$fixture" 2>/dev/null
+if require_both "$fixture" 2>/dev/null
     printf '%s\n' 'Accepted special file inside handler bundle.' >&2
     exit 1
 end
 /bin/rm "$fixture/AssuranceHandler.app/Contents/unexpected"
 or exit 1
-appsandbox_require_installation_artifacts "$fixture"
+require_both "$fixture"
 or exit 1
 printf '%s\n' 'Complete artifacts, missing assurance members, symlink and special-file checks passed.'

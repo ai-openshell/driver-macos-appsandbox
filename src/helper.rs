@@ -3264,6 +3264,18 @@ fn launch_descriptor(
     })
 }
 
+/// Quarantine a lease the restarted helper recovers, and return its phase.
+/// The restart killed any supervisor, so its exit is a stop that `start`
+/// recovers, never a startup failure.
+fn quarantine_after_restart(lease: &mut Lease) -> Phase {
+    let previous = lease.phase;
+    if matches!(previous, Phase::Running | Phase::Launching) {
+        lease.attached = true;
+    }
+    lease.phase = Phase::Quarantined;
+    previous
+}
+
 fn log_step(sandbox_id: &str, step: &'static str, started: std::time::Instant) {
     tracing::info!(
         sandbox_id,
@@ -3366,8 +3378,7 @@ impl Engine {
                 continue;
             };
             engine.operation_fence = Some(fence);
-            let previous = lease.phase;
-            lease.phase = Phase::Quarantined;
+            let previous = quarantine_after_restart(&mut lease);
             persist(&engine.config, &lease)?;
             let stopped_and_empty = previous == Phase::Stopped
                 && crate::account::verify(&lease.account).is_ok()
@@ -6543,6 +6554,21 @@ mod tests {
             .remove("attached");
         assert!(!HostInstance::try_from(serde_json::from_value::<Snapshot>(older)?)?.attached);
         Ok(())
+    }
+
+    #[test]
+    fn restart_recovery_reports_a_killed_supervisor_as_attached() {
+        for (phase, attached) in [
+            (Phase::Running, true),
+            (Phase::Launching, true),
+            (Phase::Stopped, false),
+            (Phase::Quarantined, false),
+        ] {
+            let mut lease = lease(phase);
+            assert_eq!(quarantine_after_restart(&mut lease), phase);
+            assert_eq!(lease.phase, Phase::Quarantined);
+            assert_eq!(lease.attached, attached, "{phase:?}");
+        }
     }
 
     #[test]

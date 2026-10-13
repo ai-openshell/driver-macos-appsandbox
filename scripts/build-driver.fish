@@ -5,18 +5,20 @@
 function usage
     printf '%s\n' \
         'Usage: build-driver.fish --local-repo PATH [--target-dir PATH]' \
-        '                         [--toolchain NAME] [--release] [--check-only]' \
+        '                         [--toolchain NAME] [--release] [--check-only | --test]' \
         'Requires an existing Cargo.lock and an installed Rust 1.95.0 toolchain.' \
         'Default toolchain: 1.95.0. No toolchain is installed or updated.'
 end
 
-argparse h/help 'local-repo=' 'target-dir=' 'toolchain=' release check-only -- $argv
+argparse h/help 'local-repo=' 'target-dir=' 'toolchain=' release check-only test -- $argv
 or exit 2
 if set -q _flag_help
     usage
     exit 0
 end
-if not set -q _flag_local_repo; or test (count $argv) -ne 0
+if not set -q _flag_local_repo; or test (count $argv) -ne 0; or begin
+        set -q _flag_check_only; and set -q _flag_test
+    end
     usage >&2
     exit 2
 end
@@ -77,6 +79,8 @@ printf 'lock_sha256=%s\n' (shasum -a 256 "$repo_root/Cargo.lock" | string split 
 set -l cargo_action build
 if set -q _flag_check_only
     set cargo_action check
+else if set -q _flag_test
+    set cargo_action test
 end
 set -l cargo_args "$cargo_action" --locked --manifest-path "$repo_root/Cargo.toml" \
     --package openshell-driver-appsandbox

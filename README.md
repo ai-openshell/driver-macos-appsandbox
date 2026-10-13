@@ -15,7 +15,7 @@ There is no VM and no Linux guest. Workloads are Mach-O processes on the host's 
 
 ## Status and support
 
-- **macOS:** 14, 15 and 26 on Apple silicon. The driver admits any build of those majors that passes [host qualification](#host-qualification). Only 26.7.1 (25G241) has been qualified live so far; 14 and 15 are pending CI qualification. Intel Macs are not supported.
+- **macOS:** 26 on Apple silicon. The driver admits any build of macOS 26 that passes [host qualification](#host-qualification). Only 26.7.1 (25G241) has run the lifecycle live so far. macOS 14 and 15 are not admitted until CI qualifies them; see [CI](#ci). Intel Macs are not supported.
 - **Network:** offline only. Workload networking is disabled.
 - **Filesystem:** one fixed profile; see [Admitted request profile](#admitted-request-profile).
 - **Terminal:** no PTY and no SFTP.
@@ -29,7 +29,7 @@ Every create takes a new UID from 62000..62999, and the helper never reuses one,
 
 ### Prerequisites
 
-- An Apple silicon Mac on macOS 14, 15 or 26 with SIP on and a sealed system volume. Qualification checks both.
+- An Apple silicon Mac on macOS 26 with SIP on and a sealed system volume. Qualification checks both.
 - Command Line Tools (`xcode-select --install`), fish and uv.
 - Rust 1.95.0 through rustup, as pinned in `rust-toolchain.toml`: `rustup toolchain install 1.95.0`. The build scripts never install a toolchain.
 - For a source build, a Git clone of OpenShell that contains v0.1.3 (commit `e1f3c82`, see `UPSTREAM_REVISION`).
@@ -222,9 +222,11 @@ cargo clippy --locked --all-targets -- -D warnings
 ### CI
 
 - `ci.yml` runs on pushes to `main` and on pull requests, on `macos-15`. It runs formatting, Clippy, `test.fish` and a release build with ad hoc signing.
-- `macos-e2e.yml` runs nightly and on demand, on `macos-14`, `macos-15` and `macos-26` (allowed to fail). It installs the helper with `sudo`, qualifies the host, runs the lifecycle twice, warns about creates and starts above 15 s, uninstalls, and uploads the logs and the qualification record.
+- `macos-e2e.yml` runs nightly and on demand, on `macos-14`, `macos-15` and `macos-26` (allowed to fail). The 14 and 15 jobs build with the `unqualified-macos-majors` Cargo feature, which also admits those majors. It installs the helper with `sudo`, qualifies the host, runs the lifecycle twice, warns about creates and starts above 15 s, uninstalls, and uploads the logs and the qualification record.
 
-The strict deny rules layer onto Apple's base profile, `/System/Library/Sandbox/Profiles/application.sb`. The e2e job fails on a host whose major version and profile hash are not in `ci/reviewed-application-sb.txt`. To add one, take `application.sb` from the failing job's evidence artifact and diff it against the reviewed profile for new grants. Then add its `major build sha256` line, keeping the file sorted. Adding a macOS major also means adding it to `SUPPORTED_MACOS_MAJORS` in `src/descriptor.rs`.
+The strict deny rules layer onto Apple's base profile, `/System/Library/Sandbox/Profiles/application.sb`. The e2e job fails on a host whose major version and profile hash are not in `ci/reviewed-application-sb.txt`. To add one, take `application.sb` from the failing job's evidence artifact and diff it against the reviewed profile for new grants. Then add its `major build sha256` line, keeping the file sorted.
+
+A release admits only the majors in `SUPPORTED_MACOS_MAJORS` in `src/descriptor.rs`, now 26. A major moves into that default list only after both a recorded passing e2e run on it and a reviewed line for it in `ci/reviewed-application-sb.txt`. Until then it stays behind the `unqualified-macos-majors` feature, which only the e2e workflow enables.
 
 ### Releases
 

@@ -9,11 +9,12 @@ function usage
     printf '%s\n' \
         'Usage: build-driver.fish --local-repo PATH [--target-dir PATH]' \
         '                         [--toolchain NAME] [--release] [--check-only | --test]' \
+        '                         [--features LIST]' \
         'Requires an existing Cargo.lock and an installed Rust 1.95.0 toolchain.' \
         'Default toolchain: 1.95.0. No toolchain is installed or updated.'
 end
 
-argparse h/help 'local-repo=' 'target-dir=' 'toolchain=' release check-only test -- $argv
+argparse h/help 'local-repo=' 'target-dir=' 'toolchain=' 'features=' release check-only test -- $argv
 or exit 2
 if set -q _flag_help
     usage
@@ -89,6 +90,9 @@ set -l cargo_args "$cargo_action" --locked --manifest-path "$repo_root/Cargo.tom
     --package openshell-driver-appsandbox
 if set -q _flag_release
     set -a cargo_args --release
+end
+if set -q _flag_features
+    set -a cargo_args --features "$_flag_features"
 end
 
 # The upstream rust-toolchain.toml stays intact as source evidence. An explicit

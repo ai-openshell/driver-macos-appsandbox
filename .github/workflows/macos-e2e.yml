@@ -26,9 +26,13 @@ jobs:
       matrix:
         runner: [macos-14, macos-15]
         experimental: [false]
+        # Releases admit only macOS 26. This build also admits 14 and 15 so
+        # CI can qualify them; see the README's CI section.
+        features: [unqualified-macos-majors]
         include:
           - runner: macos-26
             experimental: true
+            features: ""
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       OPENSHELL_RELEASE: https://github.com/NVIDIA/OpenShell/releases/download/v0.1.3
@@ -78,8 +82,10 @@ jobs:
           git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/NVIDIA/OpenShell "$(cat UPSTREAM_REVISION)"
 
       - name: Build the release installation with ad hoc signing
+        env:
+          FEATURES: ${{ matrix.features }}
         run: |
-          fish scripts/build-driver.fish --local-repo "$RUNNER_TEMP/OpenShell" --target-dir "$CARGO_TARGET_DIR" --release
+          fish scripts/build-driver.fish --local-repo "$RUNNER_TEMP/OpenShell" --target-dir "$CARGO_TARGET_DIR" --release ${FEATURES:+--features "$FEATURES"}
           fish build-runner.fish --runtime-dir "$CARGO_TARGET_DIR/release" --output-dir "$RUNNER_TEMP/candidate"
           echo "MANIFEST_SHA256=$(shasum -a 256 "$RUNNER_TEMP/candidate/artifacts-sha256.txt" | cut -c 1-64)" >> "$GITHUB_ENV"
 

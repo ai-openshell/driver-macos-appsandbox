@@ -30,8 +30,13 @@ pub const BACKEND_NAME: &str = "macos-appsandbox";
 /// Native descriptor format accepted by this release.
 pub const DESCRIPTOR_VERSION: u32 = 5;
 /// macOS major versions whose `application.sb` was reviewed against the strict
-/// forms. Adding one takes a reviewed profile diff and a passing CI qualification.
-pub const SUPPORTED_MACOS_MAJORS: [u32; 3] = [14, 15, 26];
+/// forms. Adding one takes a reviewed profile diff and a recorded passing e2e run.
+#[cfg(not(feature = "unqualified-macos-majors"))]
+pub const SUPPORTED_MACOS_MAJORS: &[u32] = &[26];
+/// The default majors plus 14 and 15, which the e2e workflow builds with so CI
+/// can qualify them. Releases never enable this feature.
+#[cfg(feature = "unqualified-macos-majors")]
+pub const SUPPORTED_MACOS_MAJORS: &[u32] = &[14, 15, 26];
 /// Reserved sandbox ID of the helper's host-qualification lease, the one
 /// descriptor ID that is not a gateway UUID.
 pub const QUALIFICATION_ID: &str = "host-qualification";
@@ -1076,9 +1081,17 @@ network_middlewares: {}
             build_version: "25G241".to_owned(),
             architecture: architecture.to_owned(),
         };
-        for version in ["14.0", "14.7.6", "15.6.1", "26", "26.7.1"] {
+        for version in ["26", "26.7.1"] {
             assert!(platform(version, "aarch64").validate().is_ok(), "{version}");
         }
+        for version in ["14.0", "14.7.6", "15.6.1"] {
+            assert_eq!(
+                platform(version, "aarch64").validate().is_ok(),
+                cfg!(feature = "unqualified-macos-majors"),
+                "{version}"
+            );
+        }
+        let expected = format!("arm64 macOS majors {SUPPORTED_MACOS_MAJORS:?}");
         for (version, architecture) in [
             ("13.7.1", "aarch64"),
             ("16.0", "aarch64"),
@@ -1096,7 +1109,7 @@ network_middlewares: {}
             assert!(
                 error
                     .as_deref()
-                    .is_some_and(|message| message.contains("arm64 macOS majors [14, 15, 26]")),
+                    .is_some_and(|message| message.contains(&expected)),
                 "{version} {architecture}: {error:?}"
             );
         }

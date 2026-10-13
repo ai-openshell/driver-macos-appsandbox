@@ -67,9 +67,9 @@ const DARWIN_SOCKET_PATH_BYTES: usize = 104;
 pub const CONFIG_PATH: &str = "/Library/Application Support/OpenShellAppSandbox/helper.json";
 /// Launch document format; version 3 added `mode`.
 pub const LAUNCH_VERSION: u32 = 3;
-/// Reserved sandbox ID of the persistent host-qualification lease. Control
-/// socket requests never name it; its lease file is `leases/host-qualification.json`.
-pub const QUALIFICATION_ID: &str = "host-qualification";
+/// Control socket requests never name it; its lease file is
+/// `leases/host-qualification.json`.
+pub use crate::descriptor::QUALIFICATION_ID;
 /// Root-owned host-qualification record, relative to the state root.
 pub const QUALIFICATION_RECORD: &str = "qualification.json";
 
@@ -3174,6 +3174,73 @@ fn qualification_policy() -> Result<String, Status> {
         .map_err(|_| Status::internal("serialize qualification policy"))
 }
 
+/// The launch descriptor `start_process` validates and hands to the supervisor.
+fn launch_descriptor(
+    config: &HelperConfig,
+    lease: &Lease,
+    bundle: &SupervisorAuthBundle,
+    policy_path: PathBuf,
+    policy: &[u8],
+    qualification: LaunchQualification<'_>,
+) -> Result<NativeDescriptor, Status> {
+    let inputs = match qualification {
+        LaunchQualification::Measure(inputs) => inputs,
+        LaunchQualification::Passed(qualified, _) => &qualified.record.inputs,
+    };
+    let container = container_path(&lease.account);
+    let environment = BTreeMap::from([
+        ("HOME".to_owned(), container.to_string_lossy().into_owned()),
+        (
+            "PATH".to_owned(),
+            "/usr/bin:/bin:/usr/sbin:/sbin".to_owned(),
+        ),
+        ("USER".to_owned(), lease.account.name.clone()),
+        ("LOGNAME".to_owned(), lease.account.name.clone()),
+        ("LANG".to_owned(), "en_US.UTF-8".to_owned()),
+    ]);
+    let reference = match qualification {
+        LaunchQualification::Measure(inputs) => crate::descriptor::HostQualificationRef {
+            sha256: inputs.sha256()?,
+            os_build: inputs.os_build.clone(),
+            boot_session_uuid: inputs.boot_session_uuid.clone(),
+            cleanup_receipt_sha256: crate::descriptor::RECEIPT_MEASURED_BY_THIS_LAUNCH.to_owned(),
+        },
+        LaunchQualification::Passed(qualified, receipt) => {
+            crate::descriptor::HostQualificationRef {
+                sha256: qualified.sha256.clone(),
+                os_build: inputs.os_build.clone(),
+                boot_session_uuid: inputs.boot_session_uuid.clone(),
+                cleanup_receipt_sha256: receipt.digest()?,
+            }
+        }
+    };
+    Ok(NativeDescriptor {
+        version: crate::descriptor::DESCRIPTOR_VERSION,
+        sandbox_id: lease.sandbox_id.clone(),
+        generation: bundle.runtime_generation.clone(),
+        session_id: bundle.session_id,
+        uid: lease.account.uid,
+        gid: lease.account.gid,
+        runner: config.runner.path.clone(),
+        runner_sha256: config.runner.sha256.clone(),
+        container_dir: container,
+        policy_path,
+        policy_sha256: sha256(policy),
+        environment,
+        profile: crate::descriptor::NativeProfileIdentity::strict(
+            inputs.platform(),
+            inputs.application_profile_sha256.clone(),
+        )
+        .map_err(|_| Status::failed_precondition("unsupported strict profile"))?,
+        qualification: reference,
+        inherit_helper_sha256: config.inherit_helper.sha256.clone(),
+        helper_sha256: config.helper.sha256.clone(),
+        supervisor_sha256: config.supervisor.sha256.clone(),
+        preflight_control_sha256: config.preflight_control.sha256.clone(),
+        assurance: config.assurance.clone(),
+    })
+}
+
 fn log_step(sandbox_id: &str, step: &'static str, started: std::time::Instant) {
     tracing::info!(
         sandbox_id,
@@ -3775,11 +3842,9 @@ impl Engine {
         qualification: LaunchQualification<'_>,
     ) -> Result<LiveProcess, Status> {
         let sandbox_id = lease.sandbox_id.clone();
-        let (inputs, mode) = match qualification {
-            LaunchQualification::Measure(inputs) => (inputs, LaunchMode::Qualify),
-            LaunchQualification::Passed(qualified, _) => {
-                (&qualified.record.inputs, LaunchMode::Sandbox)
-            }
+        let mode = match qualification {
+            LaunchQualification::Measure(_) => LaunchMode::Qualify,
+            LaunchQualification::Passed(..) => LaunchMode::Sandbox,
         };
         let step = std::time::Instant::now();
         self.config.verify_installed_programs()?;
@@ -3823,58 +3888,14 @@ impl Engine {
             }
         }
         let container = container_path(&lease.account);
-        let environment = BTreeMap::from([
-            ("HOME".to_owned(), container.to_string_lossy().into_owned()),
-            (
-                "PATH".to_owned(),
-                "/usr/bin:/bin:/usr/sbin:/sbin".to_owned(),
-            ),
-            ("USER".to_owned(), lease.account.name.clone()),
-            ("LOGNAME".to_owned(), lease.account.name.clone()),
-            ("LANG".to_owned(), "en_US.UTF-8".to_owned()),
-        ]);
-        let reference = match qualification {
-            LaunchQualification::Measure(inputs) => crate::descriptor::HostQualificationRef {
-                sha256: inputs.sha256()?,
-                os_build: inputs.os_build.clone(),
-                boot_session_uuid: inputs.boot_session_uuid.clone(),
-                cleanup_receipt_sha256: crate::descriptor::RECEIPT_MEASURED_BY_THIS_LAUNCH
-                    .to_owned(),
-            },
-            LaunchQualification::Passed(qualified, receipt) => {
-                crate::descriptor::HostQualificationRef {
-                    sha256: qualified.sha256.clone(),
-                    os_build: inputs.os_build.clone(),
-                    boot_session_uuid: inputs.boot_session_uuid.clone(),
-                    cleanup_receipt_sha256: receipt.digest()?,
-                }
-            }
-        };
-        let descriptor = NativeDescriptor {
-            version: crate::descriptor::DESCRIPTOR_VERSION,
-            sandbox_id: lease.sandbox_id.clone(),
-            generation: bundle.runtime_generation.clone(),
-            session_id: bundle.session_id,
-            uid: lease.account.uid,
-            gid: lease.account.gid,
-            runner: self.config.runner.path.clone(),
-            runner_sha256: self.config.runner.sha256.clone(),
-            container_dir: container.clone(),
+        let descriptor = launch_descriptor(
+            &self.config,
+            lease,
+            &bundle,
             policy_path,
-            policy_sha256: sha256(policy),
-            environment,
-            profile: crate::descriptor::NativeProfileIdentity::strict(
-                inputs.platform(),
-                inputs.application_profile_sha256.clone(),
-            )
-            .map_err(|_| Status::failed_precondition("unsupported strict profile"))?,
-            qualification: reference,
-            inherit_helper_sha256: self.config.inherit_helper.sha256.clone(),
-            helper_sha256: self.config.helper.sha256.clone(),
-            supervisor_sha256: self.config.supervisor.sha256.clone(),
-            preflight_control_sha256: self.config.preflight_control.sha256.clone(),
-            assurance: self.config.assurance.clone(),
-        };
+            policy,
+            qualification,
+        )?;
         descriptor
             .validate(self.config.operator_uid)
             .map_err(|error| {
@@ -7464,6 +7485,47 @@ mod tests {
             serde_json::to_value(Request::Qualify).map_err(|_| Status::internal("encode"))?,
             serde_json::json!({"operation": "qualify"})
         );
+        Ok(())
+    }
+
+    #[test]
+    fn qualification_descriptor_passes_the_sandbox_id_check()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // Root-only checks follow, so compare with an ordinary launch: the
+        // reserved ID must fail exactly where a gateway UUID fails.
+        let config = installed_config();
+        let inputs = QualificationInputs {
+            os_product_version: "26.7.1".to_owned(),
+            os_build: "25G241".to_owned(),
+            architecture: "aarch64".to_owned(),
+            boot_session_uuid: "6B2D7E57-58E0-4A43-8A43-0E3C2F1D7F21".to_owned(),
+            helper_config_sha256: "a".repeat(64),
+            application_profile_sha256: "9".repeat(64),
+            sbpl_sha256: "b".repeat(64),
+        };
+        let bundle = qualification_bundle(&format!("q{}", Uuid::new_v4().simple()))?;
+        let policy = qualification_policy()?;
+        let validate = |sandbox_id: &str| -> Result<String, Status> {
+            let mut lease = lease(Phase::Stopped);
+            lease.sandbox_id = sandbox_id.to_owned();
+            let descriptor = launch_descriptor(
+                &config,
+                &lease,
+                &bundle,
+                PathBuf::from("/install/policy.yaml"),
+                policy.as_bytes(),
+                LaunchQualification::Measure(&inputs),
+            )?;
+            Ok(descriptor
+                .validate(config.operator_uid)
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default())
+        };
+        let reserved = validate(QUALIFICATION_ID)?;
+        assert!(!reserved.contains("sandbox ID"), "{reserved}");
+        assert_eq!(reserved, validate(&Uuid::new_v4().to_string())?);
+        assert!(validate("HOST-QUALIFICATION")?.contains("sandbox ID"));
         Ok(())
     }
 

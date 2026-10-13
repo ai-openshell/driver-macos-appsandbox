@@ -32,6 +32,9 @@ pub const DESCRIPTOR_VERSION: u32 = 5;
 /// macOS major versions whose `application.sb` was reviewed against the strict
 /// forms. Adding one takes a reviewed profile diff and a passing CI qualification.
 pub const SUPPORTED_MACOS_MAJORS: [u32; 3] = [14, 15, 26];
+/// Reserved sandbox ID of the helper's host-qualification lease, the one
+/// descriptor ID that is not a gateway UUID.
+pub const QUALIFICATION_ID: &str = "host-qualification";
 /// Runner location beneath the protected installation directory.
 pub const RUNNER_RELATIVE_PATH: &str = "AppSandboxRunner.app/Contents/MacOS/runner";
 /// Apple's base profile, measured at host qualification.
@@ -610,9 +613,7 @@ impl NativeDescriptor {
         if self.version != DESCRIPTOR_VERSION {
             return Err(invalid("unsupported native descriptor version"));
         }
-        let parsed_id = uuid::Uuid::parse_str(&self.sandbox_id)
-            .map_err(|_| invalid("sandbox ID must be a canonical non-nil UUID"))?;
-        if parsed_id.is_nil() || parsed_id.hyphenated().to_string() != self.sandbox_id {
+        if self.sandbox_id != QUALIFICATION_ID && !canonical_sandbox_id(&self.sandbox_id) {
             return Err(invalid("sandbox ID must be a canonical non-nil UUID"));
         }
         // SandboxGenerationId's serde wrapper does not run its parser.
@@ -777,6 +778,12 @@ fn validate_digest(value: &str) -> Result<(), BackendError> {
         ));
     }
     Ok(())
+}
+
+/// Whether `value` is a gateway sandbox ID: a canonical lowercase non-nil UUID.
+pub fn canonical_sandbox_id(value: &str) -> bool {
+    uuid::Uuid::parse_str(value)
+        .is_ok_and(|id| !id.is_nil() && id.hyphenated().to_string() == value)
 }
 
 fn validate_canonical_path(path: &Path) -> Result<(), BackendError> {

@@ -139,13 +139,6 @@ trait UidInventoryReader {
 }
 
 #[cfg(any(target_os = "macos", test))]
-#[derive(Eq, PartialEq)]
-struct UidSnapshot {
-    credentials: Vec<ProcessCredentials>,
-    retained: Vec<UidProcess>,
-}
-
-#[cfg(any(target_os = "macos", test))]
 fn collect_uid_processes(
     uid: DedicatedUid,
     reader: &mut impl UidInventoryReader,
@@ -154,54 +147,64 @@ fn collect_uid_processes(
     let mut previous = None;
     'scan: for _ in 0..INSPECTION_ATTEMPTS {
         let before = reader.pids()?;
-        let mut snapshot = UidSnapshot {
-            credentials: Vec::with_capacity(before.len()),
-            retained: Vec::new(),
-        };
+        let mut retained = Vec::new();
         for pid in &before {
+            // Other accounts' processes come and go; one that exits during
+            // the scan holds no UID. Only the leased UID's set must agree.
             let Some(first) = reader.credentials(*pid)? else {
-                previous = None;
-                continue 'scan;
+                continue;
             };
             first.validate(*pid)?;
-            if first.retains_uid(uid) {
+            let record = if first.retains_uid(uid) {
                 let Some(record) = reader.process(*pid)? else {
-                    previous = None;
-                    continue 'scan;
+                    continue;
                 };
                 validate_record(*pid, &record)?;
-                if ProcessCredentials::from_process(&record) != first {
-                    previous = None;
-                    continue 'scan;
-                }
-                snapshot.retained.push(record);
-            }
+                Some(record)
+            } else {
+                None
+            };
             // A PID can acquire or discard a saved UID between the filter and
-            // full query. Recheck every PID, including excluded accounts. A
-            // changed credential set invalidates the entire attempted scan.
+            // full query, so recheck it. A change that touches the leased UID
+            // invalidates the entire attempted scan.
             let Some(after) = reader.credentials(*pid)? else {
+                continue;
+            };
+            after.validate(*pid)?;
+            let changed = first != after
+                || record
+                    .as_ref()
+                    .is_some_and(|record| ProcessCredentials::from_process(record) != first);
+            if changed && (first.retains_uid(uid) || after.retains_uid(uid)) {
+                previous = None;
+                continue 'scan;
+            }
+            retained.extend(record);
+        }
+        // A PID that appeared during the scan was not read. Rescan if it holds
+        // the leased UID or exits before it can be read.
+        for pid in reader.pids()? {
+            if before.contains(&pid) {
+                continue;
+            }
+            let Some(credentials) = reader.credentials(pid)? else {
                 previous = None;
                 continue 'scan;
             };
-            after.validate(*pid)?;
-            if first != after {
+            credentials.validate(pid)?;
+            if credentials.retains_uid(uid) {
                 previous = None;
                 continue 'scan;
             }
-            snapshot.credentials.push(first);
         }
-        if before != reader.pids()? {
-            previous = None;
-            continue;
+        // Two complete scans must agree on every retained process, birth time
+        // included. No denied, missing or partial read is filtered away. This
+        // remains an observation: the root owner must stop admission and
+        // perform its final authoritative sweep before retiring the lease.
+        if previous.as_ref() == Some(&retained) {
+            return Ok(retained);
         }
-        // Compare credentials for the complete host list, plus birth times for
-        // retained processes. No denied, missing or partial read is filtered
-        // away. This remains an observation: the root owner must stop admission
-        // and perform its final authoritative sweep before retiring the lease.
-        if previous.as_ref() == Some(&snapshot) {
-            return Ok(snapshot.retained);
-        }
-        previous = Some(snapshot);
+        previous = Some(retained);
     }
     Err(UidError::UnstableSnapshot)
 }
@@ -334,8 +337,9 @@ fn validate_permanent_credentials(
 /// an account. This is a complete observation, not an atomic no-future-forks API.
 ///
 /// # Errors
-/// Permission failures and incomplete records fail closed. A disappearing PID
-/// causes a complete rescan; persistent churn returns `UnstableSnapshot`.
+/// Permission failures and incomplete records fail closed. Churn of other
+/// accounts' processes is tolerated; a change in the leased UID's processes
+/// causes a rescan, and persistent churn there returns `UnstableSnapshot`.
 pub fn inspect_uid_processes(uid: DedicatedUid) -> Result<Vec<UidProcess>, UidError> {
     inspect_uid_processes_with_caller(uid, CallerHandling::Include)
 }
@@ -1127,7 +1131,7 @@ mod tests {
     }
 
     #[test]
-    fn inventory_compares_foreign_credentials_between_complete_scans() -> Result<(), UidError> {
+    fn inventory_ignores_foreign_credential_changes_between_scans() -> Result<(), UidError> {
         let retained = record();
         let foreign = UidProcess {
             pid: 1,
@@ -1144,9 +1148,60 @@ mod tests {
             collect_uid_processes(dedicated(), &mut fixture)?,
             [retained]
         );
-        // The leased process itself did not change. The first complete host
-        // snapshot must still disagree because another saved credential did.
-        assert_eq!(fixture.full_queries.len(), 3);
+        // Only the leased UID's processes must agree between scans.
+        assert_eq!(fixture.full_queries.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn inventory_tolerates_churn_from_other_accounts() -> Result<(), UidError> {
+        let retained = record();
+        let foreign = |pid| UidProcess {
+            pid,
+            real_uid: 501,
+            effective_uid: 501,
+            saved_uid: 501,
+            ..record()
+        };
+        let mut fixture = InventoryFixture::new([retained.clone(), foreign(3000)]);
+        // Every scan sees a foreign PID exit mid-scan and another appear.
+        for scan in 0..4 {
+            let exiting = 2000 + scan;
+            fixture.pid_reads.push_back(Ok(vec![retained.pid, exiting]));
+            fixture.short(exiting, [Ok(None)]);
+            fixture.pid_reads.push_back(Ok(vec![retained.pid, 3000]));
+        }
+        assert_eq!(
+            collect_uid_processes(dedicated(), &mut fixture)?,
+            std::slice::from_ref(&retained)
+        );
+        assert_eq!(fixture.full_queries.len(), 2);
+
+        // A PID that appears holding the leased UID, or exits before it can
+        // be read, still forces a rescan.
+        for exits_before_read in [false, true] {
+            let other = UidProcess {
+                pid: retained.pid + 1,
+                ..retained.clone()
+            };
+            let mut fixture = InventoryFixture::new([retained.clone(), other.clone()]);
+            fixture.pid_reads.push_back(Ok(vec![retained.pid]));
+            if exits_before_read {
+                fixture.short(other.pid, [Ok(None)]);
+            }
+            assert_eq!(
+                collect_uid_processes(dedicated(), &mut fixture)?,
+                [retained.clone(), other]
+            );
+            assert_eq!(
+                fixture
+                    .full_queries
+                    .iter()
+                    .filter(|pid| **pid == retained.pid)
+                    .count(),
+                3
+            );
+        }
         Ok(())
     }
 

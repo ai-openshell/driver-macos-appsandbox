@@ -5145,7 +5145,9 @@ async fn qualified(registry: &Arc<EngineRegistry>) -> Result<Arc<Qualified>, Sta
     .map_err(|_| Status::deadline_exceeded("timed out waiting for host qualification"))?
 }
 
-/// The sandbox a control request names. The qualification lease is reserved.
+/// The sandbox a control request names: a gateway UUID, checked before any
+/// account exists. This also keeps every case variant of the reserved
+/// qualification ID off the case-insensitive lease store.
 fn request_sandbox_id(request: &Request) -> Result<String, Status> {
     let id = match request {
         Request::Provision(value) | Request::Start(value) => &value.sandbox_id,
@@ -5156,10 +5158,10 @@ fn request_sandbox_id(request: &Request) -> Result<String, Status> {
             return Err(Status::internal("host qualification names no sandbox"));
         }
     };
-    if id == QUALIFICATION_ID {
-        return Err(Status::invalid_argument(format!(
-            "sandbox ID {QUALIFICATION_ID} is reserved for the helper"
-        )));
+    if !crate::descriptor::canonical_sandbox_id(id) {
+        return Err(Status::invalid_argument(
+            "sandbox ID must be a canonical lowercase UUID",
+        ));
     }
     Ok(id.clone())
 }
@@ -7475,17 +7477,52 @@ mod tests {
                 Some(tonic::Code::InvalidArgument)
             );
         }
+        let id = Uuid::new_v4().to_string();
         let ordinary = Request::Stop(HostTarget {
-            sandbox_id: "sandbox".to_owned(),
+            sandbox_id: id.clone(),
             runtime_identity: "runtime".to_owned(),
         });
-        assert_eq!(request_sandbox_id(&ordinary)?, "sandbox");
+        assert_eq!(request_sandbox_id(&ordinary)?, id);
         // The wire shape of the operator's request carries no input.
         assert_eq!(
             serde_json::to_value(Request::Qualify).map_err(|_| Status::internal("encode"))?,
             serde_json::json!({"operation": "qualify"})
         );
         Ok(())
+    }
+
+    #[test]
+    fn control_requests_accept_only_a_canonical_lowercase_uuid() {
+        let uuid = Uuid::new_v4();
+        for id in [
+            "HOST-QUALIFICATION".to_owned(),
+            "Host-Qualification".to_owned(),
+            "x1".to_owned(),
+            uuid.hyphenated().to_string().to_ascii_uppercase(),
+            uuid.simple().to_string(),
+            uuid.braced().to_string(),
+            Uuid::nil().to_string(),
+            String::new(),
+        ] {
+            let provision = Request::Provision(HostLaunchRequest {
+                sandbox_id: id.clone(),
+                sandbox_name: "name".to_owned(),
+                runtime_identity: "runtime".to_owned(),
+                generation_id: "generation".to_owned(),
+                workspace: "default".to_owned(),
+                launch_authentication: Vec::new(),
+                command: Vec::new(),
+                policy: Vec::new(),
+                log_level: String::new(),
+            });
+            assert_eq!(
+                request_sandbox_id(&provision)
+                    .err()
+                    .map(|error| error.code()),
+                Some(tonic::Code::InvalidArgument),
+                "{id}"
+            );
+        }
     }
 
     #[test]

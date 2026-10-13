@@ -52,6 +52,8 @@ const OPERATION_TIMEOUT: Duration = Duration::from_secs(180);
 const CONTROL_SOCKET: &str = "/private/var/lib/os-asb/run/control.sock";
 const INSTALL_ROOT: &str = "/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox";
 const HELPER_CONFIG_VERSION: u32 = 2;
+// Version 2 added `launch_epoch`. Version 1 leases still load with epoch zero.
+const LEASE_VERSION: u32 = 2;
 // Darwin's sockaddr_un.sun_path includes the terminating NUL in 104 bytes.
 const DARWIN_SOCKET_PATH_BYTES: usize = 104;
 /// The helper never reads configuration from an operator-selected path.
@@ -990,6 +992,34 @@ struct Lease {
     descriptor: Option<NativeDescriptor>,
     test_nonce: Option<String>,
     cleanup: Option<HelperCleanupConfig>,
+}
+
+/// Decode a lease file, reading `version` first so a newer format fails with
+/// its version instead of an unknown-field error.
+fn decode_lease(path: &Path, bytes: &[u8]) -> Result<Lease, Status> {
+    #[derive(Deserialize)]
+    struct Versioned {
+        version: u32,
+    }
+    let path = path.display();
+    let version = serde_json::from_slice::<Versioned>(bytes)
+        .map_err(|error| Status::data_loss(format!("lease {path} has no format version: {error}")))?
+        .version;
+    if version > LEASE_VERSION {
+        return Err(Status::data_loss(format!(
+            "lease {path} has format v{version}; this helper reads up to v{LEASE_VERSION}; \
+             restore the archived installation or upgrade the helper"
+        )));
+    }
+    if version == 0 {
+        return Err(Status::data_loss(format!(
+            "lease {path} has unsupported format v0"
+        )));
+    }
+    let mut lease: Lease = serde_json::from_slice(bytes)
+        .map_err(|error| Status::data_loss(format!("lease {path} is invalid: {error}")))?;
+    lease.version = LEASE_VERSION;
+    Ok(lease)
 }
 
 fn completed_removal_candidate(lease: &Lease, has_live_launcher: bool) -> bool {
@@ -2960,20 +2990,26 @@ impl Engine {
                     "lease store exceeds dedicated UID capacity",
                 ));
             }
-            let lease: Lease = serde_json::from_slice(&bounded_file(&path, MAX_FRAME)?)
-                .map_err(|_| Status::data_loss("invalid root account lease"))?;
-            if lease.version != 1
-                || !logical_name(&lease.sandbox_id)
+            let lease = decode_lease(&path, &bounded_file(&path, MAX_FRAME)?)?;
+            if !logical_name(&lease.sandbox_id)
                 || !logical_name(&lease.runtime_identity)
                 || path.file_stem().and_then(|name| name.to_str())
                     != Some(lease.sandbox_id.as_str())
                 || !claimed_uids.insert(lease.account.uid)
                 || !lease.account.home.starts_with(&config.home_root)
             {
-                return Err(Status::data_loss("root account lease identity is invalid"));
+                return Err(Status::data_loss(format!(
+                    "lease {} has an invalid identity, a duplicate UID, or a home outside {}",
+                    path.display(),
+                    config.home_root.display()
+                )));
             }
-            DedicatedUid::new(lease.account.uid, config.operator_uid)
-                .map_err(|_| Status::data_loss("root lease has invalid UID"))?;
+            DedicatedUid::new(lease.account.uid, config.operator_uid).map_err(|error| {
+                Status::data_loss(format!(
+                    "lease {} has an invalid UID: {error}",
+                    path.display()
+                ))
+            })?;
             leases.insert(lease.sandbox_id.clone(), lease);
         }
         let mut engine = Self {
@@ -3243,7 +3279,7 @@ impl Engine {
                 reserved.insert(account.uid);
                 drop(reserved);
                 let mut lease = Lease {
-                    version: 1,
+                    version: LEASE_VERSION,
                     sandbox_id: request.sandbox_id.clone(),
                     runtime_identity: request.runtime_identity.clone(),
                     account,
@@ -4285,12 +4321,8 @@ fn installed_lease(config: &HelperConfig, sandbox_id: &str) -> Result<Lease, Sta
         .state_root
         .join("leases")
         .join(format!("{sandbox_id}.json"));
-    let lease: Lease = serde_json::from_slice(&bounded_file(&path, MAX_FRAME)?)
-        .map_err(|_| Status::data_loss("invalid cleanup lease"))?;
-    if lease.version != 1
-        || lease.sandbox_id != sandbox_id
-        || !lease.account.home.starts_with(&config.home_root)
-    {
+    let lease = decode_lease(&path, &bounded_file(&path, MAX_FRAME)?)?;
+    if lease.sandbox_id != sandbox_id || !lease.account.home.starts_with(&config.home_root) {
         return Err(Status::data_loss("cleanup lease identity mismatch"));
     }
     crate::account::verify(&lease.account)?;
@@ -5310,7 +5342,7 @@ mod tests {
 
     fn lease(phase: Phase) -> Lease {
         Lease {
-            version: 1,
+            version: LEASE_VERSION,
             sandbox_id: "sandbox".to_owned(),
             runtime_identity: "runtime".to_owned(),
             account: crate::account::AccountLease {
@@ -5330,6 +5362,49 @@ mod tests {
             test_nonce: None,
             cleanup: None,
         }
+    }
+
+    #[test]
+    fn lease_decode_reads_v1_and_v2_and_names_the_file_on_failure()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = Path::new("/state/leases/sandbox.json");
+        let current = serde_json::to_value(lease(Phase::Stopped))?;
+        let mut v1 = current.clone();
+        v1["version"] = 1.into();
+        v1.as_object_mut()
+            .ok_or("lease is not an object")?
+            .remove("launch_epoch");
+        let decoded = decode_lease(path, &serde_json::to_vec(&v1)?)?;
+        assert_eq!((decoded.version, decoded.launch_epoch), (LEASE_VERSION, 0));
+        let decoded = decode_lease(path, &serde_json::to_vec(&current)?)?;
+        assert_eq!((decoded.version, decoded.launch_epoch), (LEASE_VERSION, 1));
+
+        let mut newer = current.clone();
+        newer["version"] = 3.into();
+        newer["future_field"] = true.into();
+        let mut unknown = current;
+        unknown["future_field"] = true.into();
+        for (bytes, expected) in [
+            (
+                serde_json::to_vec(&newer)?,
+                "lease /state/leases/sandbox.json has format v3; this helper reads up to v2",
+            ),
+            (
+                serde_json::to_vec(&unknown)?,
+                "lease /state/leases/sandbox.json is invalid: unknown field `future_field`",
+            ),
+            (
+                b"{}".to_vec(),
+                "lease /state/leases/sandbox.json has no format version",
+            ),
+        ] {
+            let error = decode_lease(path, &bytes)
+                .err()
+                .ok_or("invalid lease was accepted")?;
+            assert_eq!(error.code(), tonic::Code::DataLoss);
+            assert!(error.message().starts_with(expected), "{}", error.message());
+        }
+        Ok(())
     }
 
     #[test]

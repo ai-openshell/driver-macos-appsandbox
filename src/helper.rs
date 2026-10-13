@@ -2014,6 +2014,7 @@ mod system_taskgated {
         use super::*;
 
         #[test]
+        #[ignore = "requires the qualified macOS build; run on a qualified host"]
         fn pinned_signing_identity_matches_host() -> Result<(), Status> {
             let contract = NativeTaskgatedContract::pinned();
             validate_signing_identity(&contract)?;

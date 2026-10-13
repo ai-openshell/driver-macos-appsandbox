@@ -337,10 +337,13 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                 candidate.lifecycle,
                 Lifecycle::Deleting | Lifecycle::Failed | Lifecycle::Stopping
             ) {
-                candidate.lifecycle = if instance.running {
-                    Lifecycle::Running
-                } else {
-                    Lifecycle::Stopped
+                candidate.lifecycle = match (candidate.lifecycle, instance.running) {
+                    (_, true) => Lifecycle::Running,
+                    // Every requested stop passes through Stopping. A
+                    // supervisor that exits on its own, including before it
+                    // attaches to the gateway, is a failure, not a stop.
+                    (Lifecycle::Running, false) => Lifecycle::Failed,
+                    (_, false) => Lifecycle::Stopped,
                 };
             }
             if candidate.lifecycle == Lifecycle::Stopping && !instance.running {
@@ -488,10 +491,12 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
     ) -> Result<RuntimeLaunch, Status> {
         validate_instance(record, &instance)?;
         let mut candidate = record.clone();
+        // The helper reports a launch only after spawning the supervisor, so a
+        // stopped instance here means the supervisor already exited.
         candidate.lifecycle = if instance.running {
             Lifecycle::Running
         } else {
-            Lifecycle::Stopped
+            Lifecycle::Failed
         };
         candidate.observed_generation = Some(instance.generation_id.clone());
         candidate.status = status(&candidate, Some(&instance)).encode_to_vec();
@@ -622,9 +627,12 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                     .await?;
                 return self.finish_launch(record, instance).await;
             }
-            // A start after stop keeps the generation and carries a strictly
-            // higher credential epoch. Equal or lower epochs stay replays.
-            if record.lifecycle == Lifecycle::Stopped && epoch > record.launch_epoch {
+            // A start after stop or failure keeps the generation and carries a
+            // strictly higher credential epoch. Equal or lower epochs stay
+            // replays.
+            if matches!(record.lifecycle, Lifecycle::Stopped | Lifecycle::Failed)
+                && epoch > record.launch_epoch
+            {
                 let mut candidate = record.clone();
                 candidate.launch_epoch = epoch;
                 candidate.lifecycle = Lifecycle::Starting;
@@ -645,9 +653,9 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                 "retired runtime generation cannot be replayed",
             ));
         }
-        if record.lifecycle != Lifecycle::Stopped {
+        if !matches!(record.lifecycle, Lifecycle::Stopped | Lifecycle::Failed) {
             return Err(Status::failed_precondition(
-                "sandbox must be stopped before a new generation starts",
+                "sandbox must be stopped or failed before a new generation starts",
             ));
         }
         if record.used_generations.len() >= MAX_GENERATIONS {
@@ -1119,6 +1127,13 @@ fn status(record: &Record, instance: Option<&HostInstance>) -> DriverSandboxStat
             "ContainerStopped",
             "native account is being removed",
         ),
+        // Neither reason is on the gateway's transient list, so the sandbox
+        // becomes Error and a waiting CLI stops instead of timing out.
+        Lifecycle::Failed if instance.is_some() => (
+            "False",
+            "SupervisorExited",
+            "native supervisor exited without a stop request",
+        ),
         Lifecycle::Failed => (
             "False",
             "RuntimeMissing",
@@ -1485,6 +1500,7 @@ mod tests {
         fail_start: AtomicBool,
         fail_provision: AtomicBool,
         fail_inspect: Mutex<BTreeSet<String>>,
+        exit_on_launch: AtomicBool,
     }
 
     impl FakeHost {
@@ -1496,15 +1512,18 @@ mod tests {
                         "test runtime identity mismatch",
                     ));
                 }
-                if existing.generation_id == request.generation_id {
+                // Like the helper, relaunch a stopped generation and return
+                // a running one unchanged.
+                if existing.generation_id == request.generation_id && existing.running {
                     return Ok(existing.clone());
                 }
             }
+            let running = !self.exit_on_launch.load(Ordering::Relaxed);
             let instance = HostInstance {
                 runtime_identity: request.runtime_identity,
                 generation_id: request.generation_id,
-                pid: 100,
-                running: true,
+                pid: if running { 100 } else { 0 },
+                running,
                 resolved_identity: ResolvedWorkloadIdentity {
                     uid: 62_000,
                     gid: 62_000,
@@ -1572,12 +1591,16 @@ mod tests {
     }
 
     fn authentication(generation: &str) -> Result<Vec<u8>, Status> {
+        authentication_at(generation, 1)
+    }
+
+    fn authentication_at(generation: &str, epoch: u64) -> Result<Vec<u8>, Status> {
         serde_json::to_vec(&serde_json::json!({
             "supervisor": {
                 "session_id": "00000000-0000-4000-8000-000000000001",
                 "runtime_generation": generation,
                 "session_rotation": 1,
-                "auth_epoch": 1,
+                "auth_epoch": epoch,
                 "gateway_token": "supervisor-fixture-secret",
                 "gateway_expires_at": 4102444800_i64,
                 "sandbox_token": "runtime-fixture-secret",
@@ -1630,13 +1653,32 @@ mod tests {
     }
 
     fn start_request(generation: &str) -> Result<StartSandboxRequest, Status> {
+        start_request_at(generation, 1)
+    }
+
+    fn start_request_at(generation: &str, epoch: u64) -> Result<StartSandboxRequest, Status> {
         Ok(StartSandboxRequest {
             sandbox_id: "one".into(),
             name: "one".into(),
             generation_id: generation.into(),
-            launch_authentication: authentication(generation)?,
+            launch_authentication: authentication_at(generation, epoch)?,
             expected_runtime_identity: String::new(),
         })
+    }
+
+    async fn lifecycle(manager: &RuntimeManager<FakeHost>, id: &str) -> Option<Lifecycle> {
+        let state = manager.state.lock().await;
+        state.records.get(id).map(|record| record.lifecycle)
+    }
+
+    fn ready_reason(sandbox: &DriverSandbox) -> Option<&str> {
+        sandbox
+            .status
+            .as_ref()?
+            .conditions
+            .iter()
+            .find(|condition| condition.r#type == "Ready")
+            .map(|condition| condition.reason.as_str())
     }
 
     #[tokio::test]
@@ -2369,6 +2411,67 @@ mod tests {
         );
         assert!(!state.records.contains_key("c"));
         assert!(state.records.contains_key("a"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn supervisor_exit_without_stop_is_terminal_and_start_recovers() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        manager.create(sandbox("one")?).await?;
+        if let Some(instance) = host.instances.lock().await.get_mut("one") {
+            instance.running = false;
+            instance.pid = 0;
+        }
+        manager.refresh_all().await?;
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Failed));
+        let observed = manager
+            .get(GetSandboxRequest {
+                sandbox_id: "one".into(),
+                name: String::new(),
+            })
+            .await?;
+        assert_eq!(ready_reason(&observed), Some("SupervisorExited"));
+        // Suspended=True would make the gateway report Stopped instead of Error.
+        assert!(observed.status.as_ref().is_some_and(|status| {
+            !status
+                .conditions
+                .iter()
+                .any(|condition| condition.r#type == "Suspended")
+        }));
+        assert_eq!(
+            manager
+                .start(start_request("generation-one")?)
+                .await
+                .err()
+                .map(|error| error.code()),
+            Some(tonic::Code::FailedPrecondition)
+        );
+        manager
+            .start(start_request_at("generation-one", 2)?)
+            .await?;
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Running));
+        assert_eq!(host.starts.load(Ordering::Relaxed), 1);
+
+        if let Some(instance) = host.instances.lock().await.get_mut("one") {
+            instance.running = false;
+        }
+        manager.refresh_all().await?;
+        manager.start(start_request("generation-two")?).await?;
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Running));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn launch_that_returns_an_exited_supervisor_is_terminal() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        host.exit_on_launch.store(true, Ordering::Relaxed);
+        let launched = manager.create(sandbox("one")?).await?;
+        assert_eq!(ready_reason(&launched.sandbox), Some("SupervisorExited"));
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Failed));
         Ok(())
     }
 

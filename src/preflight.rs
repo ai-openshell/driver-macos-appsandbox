@@ -853,14 +853,16 @@ fn parse_capabilities(
         return Err(denied("capability producer did not create a fresh child"));
     }
     // Selector values belong to the pinned Darwin SDK: task access, bootstrap,
-    // debug control, and resource notification. Unknown slots are not skipped.
-    for selector in [9, 4, 10, 11] {
+    // debug control, resource notification, and the retired seatbelt and gssd
+    // slots. Unknown slots are not skipped.
+    for selector in [9, 4, 10, 11, 7, 8] {
         let slot: CapabilitySlot = records.next("capability_slot", child_pid, output.pid)?;
         // A kernel without the resource-notification slot rejects its
-        // selector with KERN_INVALID_ARGUMENT and no right. A rejected
-        // selector cannot hold a right; no other getter error is accepted.
+        // selector with KERN_INVALID_ARGUMENT and no right, as it does the
+        // retired slots. A rejected selector cannot hold a right; no other
+        // getter error is accepted.
         let getter_succeeded =
-            slot.getter_result == 0 || (selector == 11 && slot.getter_result == 4);
+            slot.getter_result == 0 || (matches!(selector, 11 | 7 | 8) && slot.getter_result == 4);
         let expected_null = selector != 9;
         if slot.selector != selector || !getter_succeeded || slot.port_null != expected_null {
             return Err(denied("capability child retained an external task slot"));
@@ -3373,7 +3375,7 @@ mod tests {
                 json!({"requeued_result": 0, "registered_injection_result": 0}),
             ),
         ];
-        for selector in [9, 4, 10, 11] {
+        for selector in [9, 4, 10, 11, 7, 8] {
             records.push(capability_event(
                 "capability_slot",
                 true,
@@ -3948,31 +3950,45 @@ mod tests {
     }
 
     #[test]
-    fn only_resource_notification_slot_may_be_absent() {
-        let mut records = capability_fixture();
-        let resource = records
-            .iter_mut()
-            .find(|record| record["event"] == "capability_slot" && record["selector"] == 11)
-            .expect("resource notification slot");
-        resource["getter_result"] = serde_json::json!(4);
-        assert!(parse_capability_fixture(&records).is_ok());
-        for selector in [9, 4, 10] {
-            let mut invalid = records.clone();
-            let slot = invalid
+    fn only_resource_and_retired_slots_may_be_absent() {
+        let set = |records: &mut Vec<serde_json::Value>, selector: i32, key: &str, value| {
+            records
                 .iter_mut()
                 .find(|record| {
                     record["event"] == "capability_slot" && record["selector"] == selector
                 })
-                .expect("supported task slot");
-            slot["getter_result"] = serde_json::json!(4);
-            assert!(parse_capability_fixture(&invalid).is_err());
+                .expect("task slot")[key] = value;
+        };
+        let mut records = capability_fixture();
+        for selector in [11, 7, 8] {
+            set(
+                &mut records,
+                selector,
+                "getter_result",
+                serde_json::json!(4),
+            );
         }
-        let resource = records
-            .iter_mut()
-            .find(|record| record["event"] == "capability_slot" && record["selector"] == 11)
-            .expect("resource notification slot");
-        resource["port_null"] = serde_json::json!(false);
-        assert!(parse_capability_fixture(&records).is_err());
+        assert!(parse_capability_fixture(&records).is_ok());
+        for selector in [9, 4, 10] {
+            let mut invalid = records.clone();
+            set(
+                &mut invalid,
+                selector,
+                "getter_result",
+                serde_json::json!(4),
+            );
+            assert!(parse_capability_fixture(&invalid).is_err(), "{selector}");
+        }
+        for selector in [11, 7, 8] {
+            let mut invalid = records.clone();
+            set(
+                &mut invalid,
+                selector,
+                "port_null",
+                serde_json::json!(false),
+            );
+            assert!(parse_capability_fixture(&invalid).is_err(), "{selector}");
+        }
     }
 
     #[test]

@@ -342,15 +342,21 @@ static int cap_slot_inventory(const char *nonce, struct cap_inventory *inventory
     inventory->exceptions_empty = live == 0;
     inventory->external_slots += live;
     inventory->unexpected_external_slots += live;
+    /* Slots 7 (seatbelt) and 8 (gssd) are retired, and the kernel rejects
+     * them with no right on 26.7.1. Read them so a kernel that hands a right
+     * there fails the probe instead of passing it unlisted. */
     const int selectors[] = {TASK_ACCESS_PORT, TASK_BOOTSTRAP_PORT,
-                             TASK_DEBUG_CONTROL_PORT, TASK_RESOURCE_NOTIFY_PORT};
+                             TASK_DEBUG_CONTROL_PORT, TASK_RESOURCE_NOTIFY_PORT, 7, 8};
     for (size_t index = 0; index < sizeof(selectors) / sizeof(*selectors); ++index) {
         mach_port_t port = MACH_PORT_NULL;
         result = task_get_special_port(mach_task_self(), selectors[index], &port);
         cap_prefix("capability_slot", nonce);
         printf(",\"selector\":%d,\"getter_result\":%d,\"port_null\":%s}\n",
                selectors[index], result, cap_bool(port == MACH_PORT_NULL));
-        if (result != KERN_SUCCESS && !resource_slot_absent(selectors[index], result, port)) failed = -1;
+        bool retired_absent = (selectors[index] == 7 || selectors[index] == 8) &&
+                              result == KERN_INVALID_ARGUMENT && port == MACH_PORT_NULL;
+        if (result != KERN_SUCCESS && !resource_slot_absent(selectors[index], result, port) &&
+            !retired_absent) failed = -1;
         bool authenticated = false;
         if (selectors[index] == TASK_ACCESS_PORT) {
             mach_port_type_t type = 0;

@@ -48,6 +48,9 @@ use uuid::Uuid;
 
 const MAX_FRAME: usize = 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
+// The driver writes its request right after connecting. An idle client must
+// not hold one of the few control-socket slots for the full IO_TIMEOUT.
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(2);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(180);
 const CONTROL_SOCKET: &str = "/private/var/lib/os-asb/run/control.sock";
 const INSTALL_ROOT: &str = "/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox";
@@ -4405,7 +4408,7 @@ pub async fn serve(config: HelperConfig) -> Result<(), Status> {
         let registry = registry.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let result = match read_frame::<Request>(&mut stream).await {
+            let result = match read_request(&mut stream).await {
                 Ok(request) => dispatch_request(registry, request).await,
                 Err(error) => Err(error),
             };
@@ -4422,6 +4425,12 @@ pub async fn serve(config: HelperConfig) -> Result<(), Status> {
             let _ = write_frame(&mut stream, &response).await;
         });
     }
+}
+
+async fn read_request(stream: &mut UnixStream) -> Result<Request, Status> {
+    tokio::time::timeout(REQUEST_READ_TIMEOUT, read_frame(stream))
+        .await
+        .map_err(|_| Status::deadline_exceeded("helper request read timed out"))?
 }
 
 async fn dispatch_request(
@@ -6314,6 +6323,17 @@ mod tests {
         assert!(serde_json::from_slice::<Request>(unknown_uid).is_err());
         let unknown_outer = br#"{"operation":"inspect","input":{"sandbox_id":"x","runtime_identity":"y"},"host_path":"/"}"#;
         assert!(serde_json::from_slice::<Request>(unknown_outer).is_err());
+    }
+
+    #[tokio::test]
+    async fn idle_control_client_releases_its_slot_after_the_request_timeout()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_idle, mut server) = UnixStream::pair()?;
+        let started = std::time::Instant::now();
+        let result = read_request(&mut server).await;
+        assert!(matches!(result, Err(status) if status.code() == tonic::Code::DeadlineExceeded));
+        assert!(started.elapsed() < IO_TIMEOUT / 2);
+        Ok(())
     }
 
     #[tokio::test]

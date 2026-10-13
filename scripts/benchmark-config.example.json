@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "exclusive_gateway_writers": false,
+  "writer_lock_directory": "/absolute/path/to/shared-benchmark-writer-locks",
+  "protected_ports": [],
+  "cli": {
+    "path": "/absolute/path/to/openshell",
+    "sha256": null
+  },
+  "expected_cli_version": "openshell 0.1.2",
+  "expected_gateway_version": "0.1.2",
+  "samples": 20,
+  "warmups": 3,
+  "random_seed": 3956,
+  "command_timeout_seconds": 360,
+  "state_timeout_seconds": 120,
+  "poll_seconds": 0.25,
+  "main_argv": [
+    "/bin/sleep",
+    "3600"
+  ],
+  "exec_argv": [
+    "/bin/echo",
+    "openshell-lifecycle-benchmark"
+  ],
+  "exec_stdout": "openshell-lifecycle-benchmark\n",
+  "protected_endpoints": [],
+  "protected_gateways": [],
+  "host_context": "Record OS build, hardware, power source and competing work.",
+  "targets": [
+    {
+      "name": "native",
+      "gateway": "benchmark-native",
+      "endpoint": "https://localhost:18780",
+      "workspace": "default",
+      "environment": {
+        "XDG_CONFIG_HOME": "/absolute/path/to/benchmark/native/config",
+        "XDG_DATA_HOME": "/absolute/path/to/benchmark/native/data",
+        "XDG_STATE_HOME": "/absolute/path/to/benchmark/native/state",
+        "XDG_CACHE_HOME": "/absolute/path/to/benchmark/native/cache"
+      },
+      "source": "appsandbox:offline",
+      "source_sha256": null,
+      "policy": {
+        "path": "/absolute/path/to/matched-policy.yaml",
+        "sha256": null
+      },
+      "labels": {
+        "openshell.ai/sandbox-attachable": "true",
+        "openshell.ai/sandbox-attachable-workspace": "default"
+      },
+      "qualification": {
+        "path": "/absolute/path/to/native-qualification.json",
+        "sha256": null
+      },
+      "artifacts": [
+        {
+          "role": "installed-runtime-and-configuration-manifest",
+          "path": "/absolute/path/to/native-runtime-manifest.json",
+          "sha256": null
+        }
+      ],
+      "runtime_context": "Record runtime source/version, installed artifacts, image cache state and resource settings."
+    },
+    {
+      "name": "vm",
+      "gateway": "benchmark-vm",
+      "endpoint": "https://localhost:18781",
+      "workspace": "default",
+      "environment": {
+        "XDG_CONFIG_HOME": "/absolute/path/to/benchmark/vm/config",
+        "XDG_DATA_HOME": "/absolute/path/to/benchmark/vm/data",
+        "XDG_STATE_HOME": "/absolute/path/to/benchmark/vm/state",
+        "XDG_CACHE_HOME": "/absolute/path/to/benchmark/vm/cache"
+      },
+      "source": "/absolute/path/to/qualified-rootfs.tar",
+      "source_sha256": null,
+      "policy": {
+        "path": "/absolute/path/to/matched-policy.yaml",
+        "sha256": null
+      },
+      "labels": {
+        "openshell.ai/sandbox-attachable": "true",
+        "openshell.ai/sandbox-attachable-workspace": "default"
+      },
+      "qualification": {
+        "path": "/absolute/path/to/vm-qualification.json",
+        "sha256": null
+      },
+      "artifacts": [
+        {
+          "role": "installed-runtime-and-configuration-manifest",
+          "path": "/absolute/path/to/vm-runtime-manifest.json",
+          "sha256": null
+        }
+      ],
+      "runtime_context": "Record runtime source/version, installed artifacts, image cache state and resource settings."
+    }
+  ]
+}

@@ -1,0 +1,156 @@
+//! Root helper entry point; credential-changing modes run before Tokio exists.
+
+use clap::{Parser, Subcommand};
+use openshell_driver_appsandbox::helper::{self, HelperConfig};
+
+#[derive(Parser)]
+#[command(about = "Dedicated-account host helper for the native OpenShell driver")]
+struct Arguments {
+    #[command(subcommand)]
+    command: Operation,
+}
+
+#[derive(Subcommand)]
+enum Operation {
+    /// Validate the installed root configuration and run the control service.
+    Serve,
+    /// Validate installed paths, file ownership, signatures, and pinned hashes.
+    CheckConfig,
+    /// Authenticate the current root signing-service context without serving.
+    CheckSigningService,
+    /// Pin an installation without creating accounts or starting services.
+    Configure {
+        #[arg(long)]
+        operator_uid: u32,
+    },
+    #[command(hide = true)]
+    LaunchChild,
+    #[command(hide = true)]
+    Cleanup {
+        #[arg(long)]
+        sandbox_id: String,
+        #[arg(long)]
+        generation: String,
+        #[arg(long)]
+        test_nonce: Option<String>,
+    },
+    #[command(hide = true)]
+    CleanupSelfTest {
+        #[arg(long)]
+        mode: String,
+        #[arg(long)]
+        sandbox_id: String,
+        #[arg(long)]
+        nonce: String,
+    },
+}
+
+fn main() -> std::process::ExitCode {
+    // Parsing happens in one thread. Hidden modes must never enter the async
+    // runtime before permanently adopting their dedicated account identity.
+    let result = match Arguments::parse().command {
+        Operation::LaunchChild => helper::launch_child(),
+        Operation::Cleanup {
+            sandbox_id,
+            generation,
+            test_nonce,
+        } => helper::cleanup(&sandbox_id, &generation, test_nonce.as_deref()),
+        Operation::CleanupSelfTest {
+            mode,
+            sandbox_id,
+            nonce,
+        } => openshell_driver_appsandbox::cleanup_test::run_mode(&mode, &sandbox_id, &nonce),
+        Operation::Configure { operator_uid } => helper::configure(operator_uid),
+        Operation::CheckConfig => HelperConfig::load_installed().map(|_| ()),
+        Operation::CheckSigningService => helper::check_signing_service(),
+        Operation::Serve => run_service(),
+    };
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            // Helper errors exclude request documents, command arguments and
+            // bearer credentials. Never print serde's raw input diagnostics.
+            eprintln!("appsandbox-helper: {}: {}", error.code(), error.message());
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_service() -> Result<(), tonic::Status> {
+    let config = HelperConfig::load_installed()?;
+    tracing_subscriber::fmt()
+        .with_target(false)
+        .with_writer(std::io::stderr)
+        .init();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| tonic::Status::internal("build helper async runtime"))?;
+    runtime.block_on(helper::serve(config))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signing_service_check_accepts_no_configuration_or_launch_arguments()
+    -> Result<(), clap::Error> {
+        let parsed = Arguments::try_parse_from(["appsandbox-helper", "check-signing-service"])?;
+        assert!(matches!(parsed.command, Operation::CheckSigningService));
+        for extra in ["serve", "--operator-uid", "--config"] {
+            assert!(
+                Arguments::try_parse_from(["appsandbox-helper", "check-signing-service", extra])
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_self_test_builder_matches_actual_cli_parser() -> Result<(), clap::Error> {
+        for mode in ["supervisor-watch", "helper-watch", "canary"] {
+            let parsed = Arguments::try_parse_from(std::iter::once("appsandbox-helper").chain(
+                openshell_driver_appsandbox::cleanup_test::self_test_arguments(
+                    mode,
+                    "sandbox",
+                    "0123456789abcdef0123456789abcdef",
+                ),
+            ))?;
+            assert!(
+                matches!(parsed.command, Operation::CleanupSelfTest { mode: actual, sandbox_id, nonce }
+                if actual == mode && sandbox_id == "sandbox" && nonce == "0123456789abcdef0123456789abcdef")
+            );
+        }
+        assert!(
+            Arguments::try_parse_from([
+                "appsandbox-helper",
+                "cleanup-self-test",
+                "canary",
+                "sandbox",
+                "nonce"
+            ])
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_requires_explicit_generation() {
+        assert!(
+            Arguments::try_parse_from(["appsandbox-helper", "cleanup", "--sandbox-id", "sandbox"])
+                .is_err()
+        );
+        assert!(
+            Arguments::try_parse_from([
+                "appsandbox-helper",
+                "cleanup",
+                "--sandbox-id",
+                "sandbox",
+                "--generation",
+                "g0000000000000001"
+            ])
+            .is_ok()
+        );
+    }
+}

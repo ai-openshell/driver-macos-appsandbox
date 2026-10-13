@@ -1,0 +1,24 @@
+//! Native macOS compute-driver and isolation integration for OpenShell.
+//!
+//! Policy admission and runtime enforcement remain separate checks: accepting
+//! a request never marks the workload ready before its supervisor is attached.
+
+pub mod compute;
+pub mod launch_proof;
+pub mod process;
+pub mod uid;
+
+#[cfg(feature = "runtime")]
+pub mod account;
+#[cfg(feature = "runtime")]
+pub mod backend;
+#[cfg(feature = "runtime")]
+pub mod cleanup_test;
+#[cfg(feature = "runtime")]
+pub mod descriptor;
+#[cfg(feature = "runtime")]
+pub mod helper;
+#[cfg(feature = "runtime")]
+pub mod manager;
+#[cfg(feature = "runtime")]
+pub mod preflight;

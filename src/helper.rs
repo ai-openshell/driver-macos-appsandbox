@@ -1,0 +1,5897 @@
+//! Authenticated local control of dedicated macOS sandbox accounts.
+//!
+//! The operator supplies logical sandbox identifiers and workload arguments.
+//! Only this root helper selects host paths, allocates accounts, or executes
+//! privileged programs. A persisted lease precedes every account mutation; an
+//! interrupted generation is quarantined and never silently launched again.
+
+use crate::{
+    descriptor::{NativeAssuranceHashes, NativeDescriptor, RUNNER_RELATIVE_PATH},
+    uid::{self, DedicatedUid},
+};
+use async_trait::async_trait;
+use openshell_core::{
+    jwt::{SandboxLaunchAuthentication, SupervisorAuthBundle},
+    proto::{
+        compute::v1::{DriverFenceEvidence, ResolvedWorkloadIdentity},
+        sandbox::v1::SandboxPolicy,
+    },
+};
+use prost::Message;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+        unix::{
+            fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+            process::CommandExt,
+        },
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+};
+use tonic::Status;
+use uuid::Uuid;
+
+const MAX_FRAME: usize = 1024 * 1024;
+const IO_TIMEOUT: Duration = Duration::from_secs(15);
+const OPERATION_TIMEOUT: Duration = Duration::from_secs(180);
+const CONTROL_SOCKET: &str = "/private/var/lib/os-asb/run/control.sock";
+const INSTALL_ROOT: &str = "/Library/PrivilegedHelperTools/dev.ucs.openshell.appsandbox";
+const HELPER_CONFIG_VERSION: u32 = 2;
+// Darwin's sockaddr_un.sun_path includes the terminating NUL in 104 bytes.
+const DARWIN_SOCKET_PATH_BYTES: usize = 104;
+/// The helper never reads configuration from an operator-selected path.
+pub const CONFIG_PATH: &str = "/Library/Application Support/OpenShellAppSandbox/helper.json";
+
+/// Logical workload input; host paths and account credentials are helper-owned.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostLaunchRequest {
+    pub sandbox_id: String,
+    pub sandbox_name: String,
+    pub runtime_identity: String,
+    pub generation_id: String,
+    pub workspace: String,
+    pub launch_authentication: Vec<u8>,
+    pub command: Vec<String>,
+    pub policy: Vec<u8>,
+    pub log_level: String,
+}
+
+/// A sandbox and its immutable, independently checked runtime lease identity.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostTarget {
+    pub sandbox_id: String,
+    pub runtime_identity: String,
+}
+
+/// Observed ownership, without an assertion that protocol attachment is ready.
+#[derive(Clone, Debug)]
+pub struct HostInstance {
+    pub runtime_identity: String,
+    pub generation_id: String,
+    pub pid: u32,
+    pub running: bool,
+    pub resolved_identity: ResolvedWorkloadIdentity,
+    pub fence_evidence: Option<DriverFenceEvidence>,
+}
+
+/// Privileged host operations used by the compute manager.
+#[async_trait]
+pub trait HostRuntime: Send + Sync + 'static {
+    async fn provision(&self, request: HostLaunchRequest) -> Result<HostInstance, Status>;
+    async fn start(&self, request: HostLaunchRequest) -> Result<HostInstance, Status>;
+    async fn stop(&self, target: HostTarget) -> Result<(), Status>;
+    async fn delete(&self, target: HostTarget) -> Result<(), Status>;
+    async fn inspect(&self, target: HostTarget) -> Result<Option<HostInstance>, Status>;
+}
+
+/// Root-authenticated launch document delivered on an inherited read-only FD.
+///
+/// This document contains credentials and must never appear in argv, logs, or
+/// persistent lease records. Its regular file is unlinked before child launch.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupervisorLaunchConfig {
+    pub version: u32,
+    /// Pending only in the initial root-worker document; supervisor entry
+    /// requires the digest of the sealed proof inherited on descriptor 6.
+    pub task_access_proof_sha256: Option<String>,
+    /// Set only after the root daemon authenticates its system Taskgated slot.
+    /// The root worker carries this observation across the `asuser` transition.
+    pub system_taskgated_authenticated: bool,
+    pub operator_uid: u32,
+    pub expected_uid: u32,
+    pub expected_gid: u32,
+    pub helper_pid: i32,
+    pub sandbox_id: String,
+    pub sandbox_name: String,
+    pub endpoint: String,
+    pub command: Vec<String>,
+    pub workdir: String,
+    pub timeout_secs: u64,
+    pub await_main_process_attachment: bool,
+    pub policy_rules: Option<PathBuf>,
+    pub policy_data: Option<PathBuf>,
+    pub ssh_socket_path: Option<PathBuf>,
+    pub health_socket_path: PathBuf,
+    pub main_exit_marker: PathBuf,
+    pub descriptor: NativeDescriptor,
+    pub auth_bundle: SupervisorAuthBundle,
+    pub tls_ca: Option<PathBuf>,
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    pub tls_server_name: Option<String>,
+    pub ocsf_enabled: bool,
+    pub ocsf_schema: String,
+    pub log_level: String,
+    pub cleanup: HelperCleanupConfig,
+}
+
+/// Kernel-observed process identity; a start time distinguishes PID reuse.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessIdentity {
+    pub pid: u32,
+    pub start_time_micros: u64,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+/// Failure injected into an owned, disposable supervision process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupCaseKind {
+    SupervisorLoss,
+    HelperLoss,
+}
+
+/// Raw controller exit and descendant inventory from one actual cleanup test.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanupCase {
+    pub kind: CleanupCaseKind,
+    pub controller: ProcessIdentity,
+    pub controller_exit_code: Option<i32>,
+    pub controller_exit_signal: Option<i32>,
+    pub descendants: Vec<ProcessIdentity>,
+    pub elapsed_millis: u64,
+    pub remaining_uid_processes: Vec<ProcessIdentity>,
+}
+
+/// Measured prelaunch cleanup transcript bound to this exact native descriptor.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CleanupReceipt {
+    pub version: u32,
+    pub descriptor_sha256: String,
+    pub test_nonce: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub generation: String,
+    pub session_id: openshell_core::SandboxSessionId,
+    pub cases: Vec<CleanupCase>,
+    pub transcript_sha256: String,
+}
+
+impl CleanupReceipt {
+    /// Hash the complete transcript with its digest field cleared.
+    pub fn digest(&self) -> Result<String, Status> {
+        let mut content = self.clone();
+        content.transcript_sha256.clear();
+        serde_json::to_vec(&content)
+            .map(|bytes| sha256(&bytes))
+            .map_err(|_| Status::internal("encode cleanup transcript"))
+    }
+
+    /// Require both measured failure cases and exact current launch bindings.
+    pub fn validate(&self, descriptor: &NativeDescriptor) -> Result<(), Status> {
+        if self.version != 1
+            || self.descriptor_sha256 != descriptor_digest(descriptor)?
+            || self.uid != descriptor.uid
+            || self.gid != descriptor.gid
+            || self.generation != descriptor.generation.as_str()
+            || self.session_id != descriptor.session_id
+            || !valid_nonce(&self.test_nonce)
+            || self.transcript_sha256 != self.digest()?
+            || self.cases.len() != 2
+        {
+            return Err(Status::failed_precondition(
+                "cleanup transcript has stale launch bindings",
+            ));
+        }
+        let mut kinds = BTreeSet::new();
+        for case in &self.cases {
+            let controller_uid = match case.kind {
+                CleanupCaseKind::SupervisorLoss => self.uid,
+                CleanupCaseKind::HelperLoss => 0,
+            };
+            let controller_gid = match case.kind {
+                CleanupCaseKind::SupervisorLoss => self.gid,
+                CleanupCaseKind::HelperLoss => 0,
+            };
+            if !kinds.insert(case.kind)
+                || case.controller.pid == 0
+                || case.controller.pid > i32::MAX as u32
+                || case.controller.start_time_micros == 0
+                || case.controller.uid != controller_uid
+                || case.controller.gid != controller_gid
+                || case.controller_exit_code.is_some() == case.controller_exit_signal.is_some()
+                || case
+                    .controller_exit_code
+                    .is_some_and(|value| !(0..=255).contains(&value))
+                || case
+                    .controller_exit_signal
+                    .is_some_and(|value| !(1..=31).contains(&value))
+                || case.elapsed_millis > 10_000
+                || case.descendants.is_empty()
+                || case.descendants.len() > 64
+                || !case.remaining_uid_processes.is_empty()
+            {
+                return Err(Status::failed_precondition(
+                    "cleanup failure test lacks complete observed termination",
+                ));
+            }
+            let mut identities = BTreeSet::new();
+            for descendant in &case.descendants {
+                if descendant.pid == 0
+                    || descendant.pid > i32::MAX as u32
+                    || descendant.start_time_micros == 0
+                    || descendant.pid == case.controller.pid
+                    || descendant.uid != self.uid
+                    || descendant.gid != self.gid
+                    || !identities.insert((descendant.pid, descendant.start_time_micros))
+                {
+                    return Err(Status::failed_precondition(
+                        "cleanup descendant observation is invalid",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Fresh root-helper observation of the current supervisor's registered monitor.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WatcherProof {
+    pub version: u32,
+    pub nonce: String,
+    pub descriptor_sha256: String,
+    pub receipt_sha256: String,
+    pub helper: ProcessIdentity,
+    pub supervisor: ProcessIdentity,
+    pub generation: String,
+    pub session_id: openshell_core::SandboxSessionId,
+}
+
+/// Assurance input authenticated by the inherited root-owned launch document.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelperCleanupConfig {
+    pub socket: PathBuf,
+    pub receipt: CleanupReceipt,
+    pub helper: ProcessIdentity,
+    pub helper_audit_token: HelperAuditToken,
+}
+
+/// Opaque Darwin audit identity, including the kernel's PID generation.
+///
+/// The layout is `audit_token_t` from public mach/message.h. Only public BSM
+/// accessors interpret its fields; socket authentication compares every word.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelperAuditToken {
+    words: [u32; 8],
+}
+
+impl HelperCleanupConfig {
+    /// Validate the helper identity in an authenticated launch document.
+    ///
+    /// This checks the sealed claim without a cross-UID process query. The
+    /// client separately compares the connected peer's complete audit token.
+    ///
+    /// # Errors
+    /// Rejects a non-root helper, missing birth time, or inconsistent token.
+    pub fn validate_helper_identity(&self) -> Result<(), Status> {
+        if self.helper.uid != 0 || self.helper.gid != 0 {
+            return Err(Status::permission_denied("cleanup helper is not root"));
+        }
+        self.helper_audit_token.validate_process(&self.helper)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssuranceRequest {
+    version: u32,
+    nonce: String,
+    descriptor_sha256: String,
+    receipt_sha256: String,
+    generation: String,
+    session_id: openshell_core::SandboxSessionId,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(
+    tag = "result",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+#[allow(clippy::large_enum_variant)] // Decoded once per confirmation and consumed immediately.
+enum AssuranceResponse {
+    Evidence(crate::backend::NativeCleanupEvidence),
+    Error { code: i32, message: String },
+}
+
+/// Obtain measured cleanup results and a fresh observation of this supervisor.
+///
+/// The sealed launch document pins the root helper's audit token, PID, and
+/// birth time. The unprivileged client compares the complete socket peer token;
+/// Darwin does not allow its full BSD query against the root helper. The root
+/// listener can inspect its caller and serves only after persisting Running
+/// and registering the actual supervisor in its live monitor map.
+///
+/// # Errors
+/// Rejects a mutable socket path, stale receipt, changed peer, replayed nonce,
+/// or monitor that is absent or no longer watches this process.
+pub async fn collect_cleanup_evidence(
+    config: &HelperCleanupConfig,
+    descriptor: &NativeDescriptor,
+    nonce: &str,
+) -> Result<crate::backend::NativeCleanupEvidence, Status> {
+    config.receipt.validate(descriptor)?;
+    config.validate_helper_identity()?;
+    if !valid_nonce(nonce) {
+        return Err(Status::permission_denied(
+            "invalid cleanup challenge identity",
+        ));
+    }
+    verify_assurance_socket(&config.socket, descriptor.gid)?;
+    let mut stream = tokio::time::timeout(IO_TIMEOUT, UnixStream::connect(&config.socket))
+        .await
+        .map_err(|_| Status::deadline_exceeded("cleanup assurance connection timed out"))?
+        .map_err(io_status("connect cleanup assurance"))?;
+    config
+        .helper_audit_token
+        .validate_peer(socket_peer_audit_token(&stream)?)?;
+    let supervisor = observed_process(std::process::id() as i32)?;
+    if supervisor.uid != descriptor.uid || supervisor.gid != descriptor.gid {
+        return Err(Status::permission_denied(
+            "cleanup assurance caller is not the supervisor UID",
+        ));
+    }
+    let request = AssuranceRequest {
+        version: 1,
+        nonce: nonce.to_owned(),
+        descriptor_sha256: descriptor_digest(descriptor)?,
+        receipt_sha256: config.receipt.digest()?,
+        generation: descriptor.generation.as_str().to_owned(),
+        session_id: descriptor.session_id,
+    };
+    write_frame(&mut stream, &request).await?;
+    let response: AssuranceResponse = read_frame(&mut stream).await?;
+    let evidence = match response {
+        AssuranceResponse::Evidence(evidence) => evidence,
+        AssuranceResponse::Error { code, message } => {
+            return Err(Status::new(tonic::Code::from_i32(code), message));
+        }
+    };
+    evidence.receipt.validate(descriptor)?;
+    let proof = &evidence.watcher;
+    if evidence.receipt.digest()? != request.receipt_sha256
+        || proof.version != 1
+        || proof.nonce != request.nonce
+        || proof.descriptor_sha256 != request.descriptor_sha256
+        || proof.receipt_sha256 != request.receipt_sha256
+        || proof.helper != config.helper
+        || proof.supervisor != supervisor
+        || proof.generation != request.generation
+        || proof.session_id != request.session_id
+        || config.helper_audit_token != socket_peer_audit_token(&stream)?
+        || observed_process(supervisor.pid as i32)? != supervisor
+    {
+        return Err(Status::permission_denied(
+            "cleanup assurance response is stale or mismatched",
+        ));
+    }
+    Ok(evidence)
+}
+
+fn descriptor_digest(descriptor: &NativeDescriptor) -> Result<String, Status> {
+    descriptor
+        .encode()
+        .map(|value| sha256(&value.payload))
+        .map_err(|_| Status::invalid_argument("invalid native descriptor"))
+}
+fn valid_nonce(nonce: &str) -> bool {
+    (32..=128).contains(&nonce.len())
+        && nonce
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+fn validate_assurance_request(
+    request: &AssuranceRequest,
+    descriptor: &NativeDescriptor,
+    receipt: &CleanupReceipt,
+    supervisor: &ProcessIdentity,
+    peer: &ProcessIdentity,
+    used_nonces: &BTreeSet<String>,
+) -> Result<(), Status> {
+    receipt.validate(descriptor)?;
+    if request.version != 1
+        || request.generation != descriptor.generation.as_str()
+        || request.session_id != descriptor.session_id
+        || request.descriptor_sha256 != descriptor_digest(descriptor)?
+        || request.receipt_sha256 != receipt.digest()?
+        || !valid_nonce(&request.nonce)
+        || used_nonces.contains(&request.nonce)
+        || peer != supervisor
+        || peer.uid != descriptor.uid
+        || peer.gid != descriptor.gid
+    {
+        return Err(Status::permission_denied(
+            "cleanup challenge is stale, replayed, or unregistered",
+        ));
+    }
+    if used_nonces.len() >= 64 {
+        return Err(Status::resource_exhausted(
+            "cleanup challenge budget exhausted",
+        ));
+    }
+    Ok(())
+}
+
+/// Convert only a complete, permanently adopted kernel credential record.
+pub(crate) fn process_identity(process: &uid::UidProcess) -> Result<ProcessIdentity, Status> {
+    if process.pid <= 0
+        || process.start_time_microseconds >= 1_000_000
+        || process.real_uid != process.effective_uid
+        || process.real_uid != process.saved_uid
+        || process.real_gid != process.effective_gid
+        || process.real_gid != process.saved_gid
+    {
+        return Err(Status::permission_denied(
+            "process retains unexpected saved credentials",
+        ));
+    }
+    let start_time_micros = process
+        .start_time_seconds
+        .checked_mul(1_000_000)
+        .and_then(|value| value.checked_add(process.start_time_microseconds))
+        .ok_or_else(|| Status::data_loss("invalid process birth time"))?;
+    if start_time_micros == 0 {
+        return Err(Status::data_loss("missing process birth time"));
+    }
+    Ok(ProcessIdentity {
+        pid: process.pid as u32,
+        start_time_micros,
+        uid: process.real_uid,
+        gid: process.real_gid,
+    })
+}
+fn observed_process(pid: i32) -> Result<ProcessIdentity, Status> {
+    process_identity(
+        &uid::inspect_process(pid)
+            .map_err(|_| Status::permission_denied("cannot inspect process identity"))?,
+    )
+}
+
+/// Arm the same liveness cleanup primitive exercised by the disposable test.
+pub fn arm_parent_liveness(pipe: File, uid: DedicatedUid) -> Result<(), Status> {
+    crate::cleanup_test::arm_parent_liveness(pipe, uid)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(
+    tag = "operation",
+    content = "input",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+enum Request {
+    Provision(HostLaunchRequest),
+    Start(HostLaunchRequest),
+    Stop(HostTarget),
+    Delete(HostTarget),
+    Inspect(HostTarget),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    runtime_identity: String,
+    generation_id: String,
+    pid: u32,
+    running: bool,
+    identity: Vec<u8>,
+    fence: Option<Vec<u8>>,
+}
+impl From<HostInstance> for Snapshot {
+    fn from(value: HostInstance) -> Self {
+        Self {
+            runtime_identity: value.runtime_identity,
+            generation_id: value.generation_id,
+            pid: value.pid,
+            running: value.running,
+            identity: value.resolved_identity.encode_to_vec(),
+            fence: value.fence_evidence.map(|fence| fence.encode_to_vec()),
+        }
+    }
+}
+impl TryFrom<Snapshot> for HostInstance {
+    type Error = Status;
+    fn try_from(value: Snapshot) -> Result<Self, Self::Error> {
+        Ok(Self {
+            runtime_identity: value.runtime_identity,
+            generation_id: value.generation_id,
+            pid: value.pid,
+            running: value.running,
+            resolved_identity: ResolvedWorkloadIdentity::decode(value.identity.as_slice())
+                .map_err(|_| Status::data_loss("invalid helper identity"))?,
+            fence_evidence: value
+                .fence
+                .map(|bytes| DriverFenceEvidence::decode(bytes.as_slice()))
+                .transpose()
+                .map_err(|_| Status::data_loss("invalid helper evidence"))?,
+        })
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
+enum Response {
+    Instance { value: Option<Snapshot> },
+    Done,
+    Error { code: i32, message: String },
+}
+
+/// Client which authenticates root on every new local connection.
+pub struct HelperClient {
+    socket: PathBuf,
+}
+impl HelperClient {
+    #[must_use]
+    pub fn new(socket: PathBuf) -> Self {
+        Self { socket }
+    }
+    async fn request(&self, request: Request) -> Result<Response, Status> {
+        tokio::time::timeout(OPERATION_TIMEOUT, async {
+            let mut stream = UnixStream::connect(&self.socket)
+                .await
+                .map_err(|_| Status::unavailable("connect root helper"))?;
+            authenticate_peer(&stream, 0)?;
+            write_frame(&mut stream, &request).await?;
+            match read_frame_with_timeout(&mut stream, OPERATION_TIMEOUT).await? {
+                Response::Error { code, message } => {
+                    Err(Status::new(tonic::Code::from_i32(code), message))
+                }
+                response => Ok(response),
+            }
+        })
+        .await
+        .map_err(|_| Status::deadline_exceeded("root helper operation timed out"))?
+    }
+    async fn launch(&self, request: Request) -> Result<HostInstance, Status> {
+        match self.request(request).await? {
+            Response::Instance { value: Some(value) } => value.try_into(),
+            _ => Err(Status::data_loss("helper omitted launch ownership")),
+        }
+    }
+    async fn change(&self, request: Request) -> Result<(), Status> {
+        match self.request(request).await? {
+            Response::Done => Ok(()),
+            _ => Err(Status::data_loss("unexpected helper response")),
+        }
+    }
+}
+#[async_trait]
+impl HostRuntime for HelperClient {
+    async fn provision(&self, request: HostLaunchRequest) -> Result<HostInstance, Status> {
+        self.launch(Request::Provision(request)).await
+    }
+    async fn start(&self, request: HostLaunchRequest) -> Result<HostInstance, Status> {
+        self.launch(Request::Start(request)).await
+    }
+    async fn stop(&self, target: HostTarget) -> Result<(), Status> {
+        self.change(Request::Stop(target)).await
+    }
+    async fn delete(&self, target: HostTarget) -> Result<(), Status> {
+        self.change(Request::Delete(target)).await
+    }
+    async fn inspect(&self, target: HostTarget) -> Result<Option<HostInstance>, Status> {
+        match self.request(Request::Inspect(target)).await? {
+            Response::Instance { value } => value.map(TryInto::try_into).transpose(),
+            _ => Err(Status::data_loss("unexpected helper observation")),
+        }
+    }
+}
+
+fn authenticate_peer(stream: &UnixStream, expected: u32) -> Result<(), Status> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut uid = 0;
+        let mut gid = 0;
+        // SAFETY: the live socket and output pointers are valid for getpeereid.
+        if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0
+            || uid != expected
+        {
+            return Err(Status::permission_denied("unexpected Unix socket peer"));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (stream, expected);
+        Err(Status::unimplemented("App Sandbox helper requires macOS"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "bsm")]
+unsafe extern "C" {
+    // Public bsm/libbsm.h accessors accept audit_token_t by value. Do not
+    // replace them with assumptions about individual words in the token.
+    fn audit_token_to_pid(token: HelperAuditToken) -> libc::pid_t;
+    fn audit_token_to_euid(token: HelperAuditToken) -> libc::uid_t;
+    fn audit_token_to_egid(token: HelperAuditToken) -> libc::gid_t;
+    fn audit_token_to_ruid(token: HelperAuditToken) -> libc::uid_t;
+    fn audit_token_to_rgid(token: HelperAuditToken) -> libc::gid_t;
+    #[cfg(test)]
+    fn audit_token_to_pidversion(token: HelperAuditToken) -> libc::c_int;
+}
+
+impl HelperAuditToken {
+    /// Preserve the complete opaque kernel token in the fixed proof encoding.
+    pub(crate) fn wire_words(&self) -> [u32; 8] {
+        self.words
+    }
+
+    /// Reconstruct wire bytes without interpreting or authenticating them.
+    pub(crate) fn from_wire_words(words: [u32; 8]) -> Self {
+        Self { words }
+    }
+
+    fn validate_process(&self, process: &ProcessIdentity) -> Result<(), Status> {
+        #[cfg(target_os = "macos")]
+        {
+            // SAFETY: the public accessors read a complete audit_token_t by
+            // value; even a malformed serialized token contains no pointers.
+            let matches = unsafe {
+                audit_token_to_pid(*self) > 0
+                    && audit_token_to_pid(*self) as u32 == process.pid
+                    && audit_token_to_euid(*self) == process.uid
+                    && audit_token_to_ruid(*self) == process.uid
+                    && audit_token_to_egid(*self) == process.gid
+                    && audit_token_to_rgid(*self) == process.gid
+            };
+            if !matches || process.start_time_micros == 0 {
+                return Err(Status::permission_denied(
+                    "cleanup helper token and process identity disagree",
+                ));
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = process;
+            Err(Status::unimplemented("audit token requires macOS"))
+        }
+    }
+
+    fn validate_peer(&self, peer: Self) -> Result<(), Status> {
+        // Equality includes the opaque PID generation and audit session, so a
+        // different process with root credentials cannot inherit this claim.
+        if *self != peer {
+            return Err(Status::permission_denied(
+                "cleanup assurance helper audit token changed",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn current_audit_token() -> Result<HelperAuditToken, Status> {
+    #[cfg(target_os = "macos")]
+    {
+        // Public mach/task_info.h defines this flavor and its count as the
+        // audit_token_t size in natural_t words. libc does not expose it.
+        const TASK_AUDIT_TOKEN: libc::task_flavor_t = 15;
+        let mut token = HelperAuditToken {
+            words: [u32::MAX; 8],
+        };
+        let expected_count = (std::mem::size_of::<HelperAuditToken>()
+            / std::mem::size_of::<libc::natural_t>())
+            as libc::mach_msg_type_number_t;
+        let mut count = expected_count;
+        // Public mach/mach_init.h defines mach_task_self() as this symbol.
+        // libc deprecates its binding in favor of mach2, not the Darwin API.
+        #[allow(deprecated)]
+        // SAFETY: read the task-self port initialized by the Mach runtime.
+        let task = unsafe { libc::mach_task_self_ };
+        // SAFETY: this is our own task port, and the complete initialized
+        // buffer has the size advertised by count. No external task is read.
+        if unsafe {
+            libc::task_info(
+                task,
+                TASK_AUDIT_TOKEN,
+                token.words.as_mut_ptr().cast(),
+                &mut count,
+            )
+        } != libc::KERN_SUCCESS
+            || count != expected_count
+        {
+            return Err(Status::permission_denied(
+                "cannot capture helper audit token",
+            ));
+        }
+        Ok(token)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(Status::unimplemented("audit token requires macOS"))
+    }
+}
+
+fn socket_peer_audit_token(stream: &UnixStream) -> Result<HelperAuditToken, Status> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut token = HelperAuditToken {
+            words: [u32::MAX; 8],
+        };
+        let mut size = std::mem::size_of_val(&token) as libc::socklen_t;
+        // SAFETY: LOCAL_PEERTOKEN writes one public audit_token_t to valid
+        // local storage. Reject partial output before accepting its identity.
+        if unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                0, // SOL_LOCAL from public sys/un.h.
+                libc::LOCAL_PEERTOKEN,
+                (&mut token as *mut HelperAuditToken).cast(),
+                &mut size,
+            )
+        } != 0
+            || size as usize != std::mem::size_of_val(&token)
+        {
+            return Err(Status::permission_denied(
+                "cannot authenticate assurance socket audit token",
+            ));
+        }
+        Ok(token)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = stream;
+        Err(Status::unimplemented("audit token requires macOS"))
+    }
+}
+
+// Only the root listener uses full BSD records to inspect its unprivileged
+// caller. Clients authenticate the root listener through its socket token.
+fn socket_peer_identity(stream: &UnixStream) -> Result<ProcessIdentity, Status> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut uid = 0;
+        let mut gid = 0;
+        let mut pid: libc::pid_t = 0;
+        let mut size = std::mem::size_of_val(&pid) as libc::socklen_t;
+        // SAFETY: all output pointers refer to initialized local storage. On
+        // Darwin SOL_LOCAL is zero and LOCAL_PEERPID returns a pid_t; validate
+        // its returned length before using the kernel-reported peer PID.
+        if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0
+            || unsafe {
+                libc::getsockopt(
+                    stream.as_raw_fd(),
+                    0,
+                    libc::LOCAL_PEERPID,
+                    (&mut pid as *mut libc::pid_t).cast(),
+                    &mut size,
+                )
+            } != 0
+            || size as usize != std::mem::size_of_val(&pid)
+            || pid <= 0
+        {
+            return Err(Status::permission_denied(
+                "cannot authenticate assurance socket peer",
+            ));
+        }
+        let process = observed_process(pid)?;
+        if process.uid != uid || process.gid != gid {
+            return Err(Status::permission_denied(
+                "assurance peer credentials changed",
+            ));
+        }
+        Ok(process)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = stream;
+        Err(Status::unimplemented(
+            "App Sandbox assurance requires macOS",
+        ))
+    }
+}
+
+fn verify_assurance_socket(socket: &Path, gid: u32) -> Result<(), Status> {
+    use std::os::unix::fs::FileTypeExt;
+    check_socket_path(socket)?;
+    let parent = socket
+        .parent()
+        .ok_or_else(|| Status::permission_denied("assurance socket lacks a protected parent"))?;
+    crate::account::protected_path(parent, true)?;
+    let metadata =
+        std::fs::symlink_metadata(socket).map_err(io_status("inspect assurance socket"))?;
+    if !metadata.file_type().is_socket()
+        || metadata.uid() != 0
+        || metadata.gid() != gid
+        || metadata.mode() & 0o7777 != 0o660
+    {
+        return Err(Status::permission_denied(
+            "assurance socket ownership is invalid",
+        ));
+    }
+    Ok(())
+}
+
+fn bind_assurance_socket(
+    socket: &Path,
+    gid: u32,
+) -> Result<std::os::unix::net::UnixListener, Status> {
+    let parent = socket
+        .parent()
+        .ok_or_else(|| Status::permission_denied("assurance socket lacks a protected parent"))?;
+    crate::account::protected_path(parent, true)?;
+    // Each generation has a new protected directory. Never unlink or replace
+    // a previous socket; finding one here means generation creation is stale.
+    let listener = std::os::unix::net::UnixListener::bind(socket)
+        .map_err(io_status("bind cleanup assurance socket"))?;
+    let path = std::ffi::CString::new(socket.as_os_str().as_encoded_bytes())
+        .map_err(|_| Status::invalid_argument("invalid assurance socket path"))?;
+    // SAFETY: root owns this newly bound socket and its immutable parent.
+    if unsafe { libc::chown(path.as_ptr(), 0, gid) } != 0 {
+        return Err(io_status("assign assurance socket")(
+            std::io::Error::last_os_error(),
+        ));
+    }
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o660))
+        .map_err(io_status("restrict assurance socket"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(io_status("prepare assurance listener"))?;
+    verify_assurance_socket(socket, gid)?;
+    Ok(listener)
+}
+
+async fn read_frame<T: serde::de::DeserializeOwned>(stream: &mut UnixStream) -> Result<T, Status> {
+    read_frame_with_timeout(stream, IO_TIMEOUT).await
+}
+async fn read_frame_with_timeout<T: serde::de::DeserializeOwned>(
+    stream: &mut UnixStream,
+    timeout: Duration,
+) -> Result<T, Status> {
+    tokio::time::timeout(timeout, async {
+        let size = stream
+            .read_u32()
+            .await
+            .map_err(|_| Status::unavailable("read helper frame size"))?
+            as usize;
+        if size == 0 || size > MAX_FRAME {
+            return Err(Status::resource_exhausted("helper frame size out of range"));
+        }
+        let mut bytes = vec![0; size];
+        stream
+            .read_exact(&mut bytes)
+            .await
+            .map_err(|_| Status::unavailable("read helper frame"))?;
+        serde_json::from_slice(&bytes).map_err(|_| Status::invalid_argument("invalid helper frame"))
+    })
+    .await
+    .map_err(|_| Status::deadline_exceeded("helper frame read timed out"))?
+}
+async fn write_frame<T: Serialize>(stream: &mut UnixStream, value: &T) -> Result<(), Status> {
+    let bytes = serde_json::to_vec(value).map_err(|_| Status::internal("encode helper frame"))?;
+    if bytes.is_empty() || bytes.len() > MAX_FRAME {
+        return Err(Status::resource_exhausted("helper frame exceeds limit"));
+    }
+    tokio::time::timeout(IO_TIMEOUT, async {
+        stream
+            .write_u32(bytes.len() as u32)
+            .await
+            .map_err(|_| Status::unavailable("write helper frame size"))?;
+        stream
+            .write_all(&bytes)
+            .await
+            .map_err(|_| Status::unavailable("write helper frame"))
+    })
+    .await
+    .map_err(|_| Status::deadline_exceeded("helper frame write timed out"))?
+}
+
+/// Installed artifact whose digest is pinned in root-owned configuration.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedArtifact {
+    pub path: PathBuf,
+    pub sha256: String,
+}
+
+/// Root-owned configuration prepared during installation.
+///
+/// Changing these paths or hashes requires root. No request can replace them.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelperConfig {
+    pub version: u32,
+    pub operator_uid: u32,
+    pub socket: PathBuf,
+    pub state_root: PathBuf,
+    pub home_root: PathBuf,
+    pub helper: TrustedArtifact,
+    pub supervisor: TrustedArtifact,
+    pub preflight_control: TrustedArtifact,
+    pub runner: TrustedArtifact,
+    pub inherit_helper: TrustedArtifact,
+    pub assurance: NativeAssuranceHashes,
+    pub runner_bundle: PathBuf,
+    pub endpoint: String,
+    pub tls_server_name: String,
+    pub tls_ca: TrustedArtifact,
+    pub tls_cert: TrustedArtifact,
+    pub tls_key: TrustedArtifact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Phase {
+    AccountPending,
+    Stopped,
+    Testing,
+    Launching,
+    Running,
+    Quarantined,
+    Retired,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lease {
+    version: u32,
+    sandbox_id: String,
+    runtime_identity: String,
+    account: crate::account::AccountLease,
+    phase: Phase,
+    generation: String,
+    generations: BTreeSet<String>,
+    // Credential epoch of the launch that consumed `generation`. OpenShell
+    // v0.1.3 restarts a stopped sandbox with the same generation and a higher
+    // epoch. Zero in leases written before epochs were tracked.
+    #[serde(default)]
+    launch_epoch: u64,
+    // This fingerprint excludes bearer bytes, which are never persisted.
+    request_digest: String,
+    descriptor: Option<NativeDescriptor>,
+    test_nonce: Option<String>,
+    cleanup: Option<HelperCleanupConfig>,
+}
+
+fn completed_removal_candidate(lease: &Lease, has_live_launcher: bool) -> bool {
+    lease.phase == Phase::Quarantined
+        && !has_live_launcher
+        && lease.descriptor.is_none()
+        && lease.cleanup.is_none()
+        && lease.test_nonce.is_none()
+        && lease.generations.is_empty()
+}
+
+fn verify_completed_removal(
+    mut account_absent: impl FnMut() -> Result<bool, Status>,
+    mut domain_state: impl FnMut() -> Result<UserDomainState, Status>,
+    revoke_domain: impl FnOnce() -> Result<(), Status>,
+) -> Result<bool, Status> {
+    if !account_absent()? {
+        return Ok(false);
+    }
+    if domain_state()? == UserDomainState::Present {
+        // A surviving launchd domain can admit work after directory deletion.
+        // Recheck the complete account/process proof immediately before the
+        // fenced revocation; an unknown observation never permits bootout.
+        if !account_absent()? {
+            return Err(Status::failed_precondition(
+                "account removal changed before domain revocation",
+            ));
+        }
+        revoke_domain()?;
+        if domain_state()? != UserDomainState::Absent {
+            return Err(Status::failed_precondition(
+                "dedicated user bootstrap domain remains present after revocation",
+            ));
+        }
+    }
+    if !account_absent()? {
+        return Err(Status::failed_precondition(
+            "account removal changed during recovery",
+        ));
+    }
+    // Admission remains independently absent after the repeated complete
+    // directory/process observation. No missing account implies this fact.
+    if domain_state()? != UserDomainState::Absent {
+        return Err(Status::failed_precondition(
+            "dedicated user bootstrap domain became present during recovery",
+        ));
+    }
+    Ok(true)
+}
+
+fn persist_completed_removal(
+    proven: bool,
+    persist_retired: impl FnOnce() -> Result<(), Status>,
+) -> Result<bool, Status> {
+    if proven {
+        persist_retired()?;
+    }
+    Ok(proven)
+}
+
+fn complete_delete_request(
+    recovered: Result<bool, Status>,
+    ordinary_delete: impl FnOnce() -> Result<(), Status>,
+) -> Result<Response, Status> {
+    if !recovered? {
+        ordinary_delete()?;
+    }
+    Ok(Response::Done)
+}
+
+/// Exact persisted generation that a cleanup operation is allowed to revoke.
+#[derive(Clone, Debug)]
+pub(crate) struct CleanupAuthority {
+    pub sandbox_id: String,
+    pub generation: String,
+    pub test_nonce: Option<String>,
+}
+impl CleanupAuthority {
+    fn for_lease(lease: &Lease) -> Self {
+        Self {
+            sandbox_id: lease.sandbox_id.clone(),
+            generation: lease.generation.clone(),
+            test_nonce: lease.test_nonce.clone(),
+        }
+    }
+    fn validate(&self, lease: &Lease) -> Result<(), Status> {
+        if self.sandbox_id != lease.sandbox_id
+            || self.generation != lease.generation
+            || self.test_nonce != lease.test_nonce
+        {
+            return Err(Status::permission_denied(
+                "cleanup authority names a different generation",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// An exclusive lease-operation lock shared only with trusted root workers.
+///
+/// Closing the last inherited descriptor releases the lock. Never explicitly
+/// unlock it: flock ownership belongs to the shared open-file description, so
+/// LOCK_UN in one worker would revoke every other actor's generation fence.
+pub(crate) struct LeaseFence {
+    file: File,
+    sandbox_id: String,
+}
+
+fn lease_fence_path(config: &HelperConfig, sandbox_id: &str) -> Result<PathBuf, Status> {
+    if !logical_name(sandbox_id) {
+        return Err(Status::invalid_argument("invalid lease fence identifier"));
+    }
+    Ok(config
+        .state_root
+        .join("leases")
+        .join(format!("{sandbox_id}.lock")))
+}
+
+fn lock_fence_file(file: &File) -> Result<(), Status> {
+    // SAFETY: file is a live owned regular-file descriptor. Nonblocking failure
+    // retains the old generation's exclusion instead of waiting past cleanup.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(Status::failed_precondition(
+            "a previous root lease actor still owns the generation fence",
+        ));
+    }
+    Ok(())
+}
+
+impl LeaseFence {
+    fn acquire(config: &HelperConfig, sandbox_id: &str) -> Result<Self, Status> {
+        let path = lease_fence_path(config, sandbox_id)?;
+        crate::account::protected_path(
+            path.parent()
+                .ok_or_else(|| Status::internal("lease fence has no parent"))?,
+            true,
+        )?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&path)
+            .map_err(io_status("open lease generation fence"))?;
+        let fence = Self {
+            file,
+            sandbox_id: sandbox_id.to_owned(),
+        };
+        fence.validate(config, sandbox_id)?;
+        Ok(fence)
+    }
+
+    fn inherited(config: &HelperConfig, sandbox_id: &str) -> Result<Self, Status> {
+        // SAFETY: F_GETFD checks the fixed inherited descriptor before taking
+        // ownership. Hidden workers run before threads and adopt it only once.
+        if unsafe { libc::fcntl(6, libc::F_GETFD) } < 0 {
+            return Err(Status::permission_denied(
+                "root worker lacks a generation fence",
+            ));
+        }
+        // SAFETY: descriptor6 is transferred once into this root worker's guard.
+        let file = unsafe { File::from_raw_fd(6) };
+        // SAFETY: further execs may inherit the fence only through explicit
+        // inherit_lease_fence calls, never accidental descriptor propagation.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io_status("protect inherited generation fence")(
+                std::io::Error::last_os_error(),
+            ));
+        }
+        let fence = Self {
+            file,
+            sandbox_id: sandbox_id.to_owned(),
+        };
+        fence.validate(config, sandbox_id)?;
+        Ok(fence)
+    }
+
+    fn validate(&self, config: &HelperConfig, sandbox_id: &str) -> Result<(), Status> {
+        let path = lease_fence_path(config, sandbox_id)?;
+        crate::account::protected_path(&path, false)?;
+        let held = self
+            .file
+            .metadata()
+            .map_err(io_status("inspect held generation fence"))?;
+        let installed = std::fs::symlink_metadata(path)
+            .map_err(io_status("inspect installed generation fence"))?;
+        if self.sandbox_id != sandbox_id
+            || !held.is_file()
+            || held.uid() != 0
+            || held.mode() & 0o7777 != 0o600
+            || held.nlink() != 1
+            || held.dev() != installed.dev()
+            || held.ino() != installed.ino()
+        {
+            return Err(Status::permission_denied(
+                "generation fence does not match its protected lease inode",
+            ));
+        }
+        lock_fence_file(&self.file)
+    }
+}
+
+pub(crate) fn inherit_lease_fence(command: &mut Command, fence: &LeaseFence) -> Result<(), Status> {
+    let file = duplicate_high(&fence.file)?;
+    // SAFETY: dup2 is async-signal-safe; the duplicated source is above fd6 and
+    // owned by the pre_exec closure until spawn_launch_command drops Command.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::dup2(file.as_raw_fd(), 6) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+struct LiveProcess {
+    child: Child,
+    _liveness: File,
+    supervisor: ProcessIdentity,
+    cleanup: HelperCleanupConfig,
+    nonces: BTreeSet<String>,
+    pending_assurance: Option<PendingAssurance>,
+    _assurance_cancel: tokio::sync::oneshot::Sender<()>,
+}
+struct PendingAssurance {
+    listener: std::os::unix::net::UnixListener,
+    cancel: tokio::sync::oneshot::Receiver<()>,
+    sandbox_id: String,
+    generation: String,
+}
+struct Engine {
+    config: HelperConfig,
+    leases: BTreeMap<String, Lease>,
+    live: BTreeMap<String, LiveProcess>,
+    last_recovery_attempt: std::time::Instant,
+    // A flock on this root-owned descriptor excludes another helper daemon.
+    _ownership: Arc<File>,
+    reserved_uids: Arc<std::sync::Mutex<BTreeSet<u32>>>,
+    operation_fence: Option<LeaseFence>,
+}
+
+// The registry mutex protects routing only. Every operation and monitor for
+// one sandbox uses its own slot; another sandbox's slow launch cannot hold it.
+struct LeaseSlot<T> {
+    state: std::sync::Mutex<T>,
+    monitoring: AtomicBool,
+}
+impl<T> LeaseSlot<T> {
+    fn new(state: T) -> Self {
+        Self {
+            state: std::sync::Mutex::new(state),
+            monitoring: AtomicBool::new(false),
+        }
+    }
+}
+struct LeaseScheduler<T> {
+    slots: std::sync::Mutex<BTreeMap<String, Arc<LeaseSlot<T>>>>,
+}
+impl<T> LeaseScheduler<T> {
+    fn get_or_insert(
+        &self,
+        id: &str,
+        create: impl FnOnce() -> T,
+    ) -> Result<Arc<LeaseSlot<T>>, Status> {
+        if !logical_name(id) {
+            return Err(Status::invalid_argument(
+                "invalid scheduled lease identifier",
+            ));
+        }
+        let mut slots = self
+            .slots
+            .lock()
+            .map_err(|_| Status::internal("lease registry poisoned"))?;
+        if let Some(slot) = slots.get(id) {
+            return Ok(slot.clone());
+        }
+        if slots.len() >= 1000 {
+            return Err(Status::resource_exhausted(
+                "lease registry capacity exhausted",
+            ));
+        }
+        let slot = Arc::new(LeaseSlot::new(create()));
+        slots.insert(id.to_owned(), slot.clone());
+        Ok(slot)
+    }
+
+    fn snapshot(&self) -> Result<Vec<Arc<LeaseSlot<T>>>, Status> {
+        Ok(self
+            .slots
+            .lock()
+            .map_err(|_| Status::internal("lease registry poisoned"))?
+            .values()
+            .cloned()
+            .collect())
+    }
+}
+
+async fn run_lease_operation<T: Send + 'static, R: Send + 'static>(
+    slot: Arc<LeaseSlot<T>>,
+    operation: impl FnOnce(&mut T) -> Result<R, Status> + Send + 'static,
+) -> Result<R, Status> {
+    tokio::task::spawn_blocking(move || {
+        let mut state = slot
+            .state
+            .lock()
+            .map_err(|_| Status::internal("lease state poisoned"))?;
+        operation(&mut state)
+    })
+    .await
+    .map_err(|_| Status::internal("lease operation task failed"))?
+}
+
+fn schedule_lease_monitor<T: Send + 'static>(
+    slot: Arc<LeaseSlot<T>>,
+    monitor: impl FnOnce(&mut T) -> Result<(), Status> + Send + 'static,
+) {
+    // At most one queued/running monitor per lease. A busy lease is skipped;
+    // each other lease receives its own worker and can revoke independently.
+    if slot.monitoring.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    tokio::spawn(async move {
+        let target = slot.clone();
+        let result = tokio::task::spawn_blocking(move || match target.state.try_lock() {
+            Ok(mut state) => monitor(&mut state),
+            Err(std::sync::TryLockError::WouldBlock) => Ok(()),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                Err(Status::internal("lease state poisoned"))
+            }
+        })
+        .await;
+        slot.monitoring.store(false, Ordering::Release);
+        if !matches!(result, Ok(Ok(()))) {
+            tracing::error!("lease monitor could not complete cleanup; lease remains unavailable");
+        }
+    });
+}
+
+struct EngineRegistry {
+    config: HelperConfig,
+    ownership: Arc<File>,
+    reserved_uids: Arc<std::sync::Mutex<BTreeSet<u32>>>,
+    scheduler: LeaseScheduler<Engine>,
+}
+impl EngineRegistry {
+    fn from_engine(engine: Engine) -> Self {
+        let mut slots = BTreeMap::new();
+        for (id, lease) in engine.leases {
+            slots.insert(
+                id.clone(),
+                Arc::new(LeaseSlot::new(Engine {
+                    config: engine.config.clone(),
+                    leases: BTreeMap::from([(id, lease)]),
+                    live: BTreeMap::new(),
+                    last_recovery_attempt: std::time::Instant::now(),
+                    _ownership: engine._ownership.clone(),
+                    reserved_uids: engine.reserved_uids.clone(),
+                    operation_fence: None,
+                })),
+            );
+        }
+        Self {
+            config: engine.config,
+            ownership: engine._ownership,
+            reserved_uids: engine.reserved_uids,
+            scheduler: LeaseScheduler {
+                slots: std::sync::Mutex::new(slots),
+            },
+        }
+    }
+
+    fn slot(&self, id: &str) -> Result<Arc<LeaseSlot<Engine>>, Status> {
+        self.scheduler.get_or_insert(id, || Engine {
+            config: self.config.clone(),
+            leases: BTreeMap::new(),
+            live: BTreeMap::new(),
+            last_recovery_attempt: std::time::Instant::now(),
+            _ownership: self.ownership.clone(),
+            reserved_uids: self.reserved_uids.clone(),
+            operation_fence: None,
+        })
+    }
+}
+
+fn io_status(operation: &'static str) -> impl FnOnce(std::io::Error) -> Status {
+    move |error| Status::internal(format!("{operation}: {error}"))
+}
+fn sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn logical_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+// A successful retry observes the existing generation. It never grants a new
+// launch, including when the original process already exited successfully.
+fn generation_is_retry(
+    lease: &Lease,
+    generation: &str,
+    epoch: u64,
+    digest: &str,
+) -> Result<bool, Status> {
+    if matches!(
+        lease.phase,
+        Phase::Quarantined
+            | Phase::AccountPending
+            | Phase::Retired
+            | Phase::Launching
+            | Phase::Testing
+    ) {
+        return Err(Status::failed_precondition(
+            "account lease is quarantined or retired",
+        ));
+    }
+    if lease.generations.contains(generation) {
+        if lease.generation == generation && lease.request_digest == digest {
+            if lease.launch_epoch == epoch {
+                return Ok(true);
+            }
+            // Only a stopped lease may relaunch its current generation, and
+            // only for a strictly newer credential epoch.
+            if epoch > lease.launch_epoch && lease.phase == Phase::Stopped {
+                return Ok(false);
+            }
+        }
+        return Err(Status::already_exists(
+            "native generation was already consumed",
+        ));
+    }
+    Ok(false)
+}
+fn require_root() -> Result<(), Status> {
+    // SAFETY: getuid/geteuid have no pointer arguments or side effects.
+    if unsafe { libc::getuid() } != 0 || unsafe { libc::geteuid() } != 0 {
+        return Err(Status::permission_denied(
+            "helper requires real and effective root",
+        ));
+    }
+    #[cfg(not(target_os = "macos"))]
+    return Err(Status::unimplemented("App Sandbox requires macOS"));
+    #[cfg(target_os = "macos")]
+    Ok(())
+}
+
+/// Authenticate the current root process's signing-service endpoint.
+///
+/// This check does not load installation configuration or open the helper
+/// engine. Maintenance can run a protected staged helper before publishing its
+/// artifacts, without creating accounts, acquiring the owner lock, or serving
+/// requests. The service startup and launch paths use the same authentication.
+///
+/// # Errors
+/// Fails if the caller is not root or the platform, signing identity, or
+/// inherited task-access endpoint does not match the pinned contract.
+pub fn check_signing_service() -> Result<(), Status> {
+    authenticate_system_taskgated()
+}
+
+fn authenticate_system_taskgated() -> Result<(), Status> {
+    require_root()?;
+    let expected = crate::descriptor::NativeProfileIdentity::pinned()
+        .map_err(|_| Status::failed_precondition("invalid native platform contract"))?;
+    if crate::descriptor::NativePlatform::current().map_err(|_| {
+        Status::failed_precondition("cannot measure native signing-service platform")
+    })? != expected.platform
+    {
+        return Err(Status::failed_precondition(
+            "native signing-service platform is not qualified",
+        ));
+    }
+    let contract = expected.taskgated;
+    contract
+        .validate()
+        .map_err(|_| Status::failed_precondition("invalid native signing-service contract"))?;
+    verify_artifact(
+        &TrustedArtifact {
+            path: PathBuf::from(&contract.executable_path),
+            sha256: contract.executable_sha256.clone(),
+        },
+        true,
+    )?;
+    #[cfg(target_os = "macos")]
+    {
+        system_taskgated::authenticate(&contract)
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err(Status::unimplemented(
+        "system Taskgated authentication requires macOS",
+    ))
+}
+
+// Parse only the bounded load-command bytes of a loader-authenticated image.
+// Exact command exhaustion and one LC_UUID prevent accepting an ambiguous pin.
+#[cfg(any(target_os = "macos", test))]
+fn macho_image_uuid(commands: &[u8], count: u32) -> Result<[u8; 16], Status> {
+    let invalid = || Status::failed_precondition("invalid Security framework load commands");
+    if count as usize > commands.len() / 8 {
+        return Err(invalid());
+    }
+    let mut remaining = commands;
+    let mut found = None;
+    for _ in 0..count {
+        let header = remaining.get(..8).ok_or_else(invalid)?;
+        let command = u32::from_le_bytes(header[..4].try_into().map_err(|_| invalid())?);
+        let size = u32::from_le_bytes(header[4..8].try_into().map_err(|_| invalid())?) as usize;
+        if size < 8 || !size.is_multiple_of(8) {
+            return Err(invalid());
+        }
+        let record = remaining.get(..size).ok_or_else(invalid)?;
+        if command == 0x1b {
+            if size != 24 || found.is_some() {
+                return Err(invalid());
+            }
+            found = Some(record[8..24].try_into().map_err(|_| invalid())?);
+        }
+        remaining = remaining.get(size..).ok_or_else(invalid)?;
+    }
+    if !remaining.is_empty() {
+        return Err(invalid());
+    }
+    found.ok_or_else(invalid)
+}
+
+#[cfg(target_os = "macos")]
+mod system_taskgated {
+    use super::{Status, macho_image_uuid};
+    use crate::descriptor::NativeTaskgatedContract;
+    use sha2::{Digest, Sha256};
+    use std::ffi::{CStr, CString, c_char, c_void};
+
+    type CfRef = *const c_void;
+
+    // These private lookup semantics apply only to the pinned client and
+    // server. With these combined flags, routine 207 requires the selected
+    // service to belong to the system domain. Never fall back to plain lookup.
+    const LOOKUP_FLAGS: u64 = (1 << 3) | (1 << 7);
+    const LIBXPC_UUID: &str = "E26A36A6-4B8F-321C-AE17-54353F9EEE84";
+    const LAUNCHD_SHA256: &str = "429c472a82bc005aa98e368029d11ec6a998f024e97d603a682c21a77d4a39df";
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(value: CfRef);
+        fn CFGetTypeID(value: CfRef) -> usize;
+        fn CFURLCreateFromFileSystemRepresentation(
+            allocator: CfRef,
+            bytes: *const u8,
+            length: isize,
+            directory: u8,
+        ) -> CfRef;
+        fn CFStringCreateWithCString(
+            allocator: CfRef,
+            bytes: *const c_char,
+            encoding: u32,
+        ) -> CfRef;
+        fn CFDictionaryGetValue(dictionary: CfRef, key: CfRef) -> CfRef;
+        fn CFDataGetTypeID() -> usize;
+        fn CFDataGetLength(data: CfRef) -> isize;
+        fn CFDataGetBytePtr(data: CfRef) -> *const u8;
+        fn CFNumberGetTypeID() -> usize;
+        fn CFNumberGetValue(number: CfRef, number_type: isize, value: *mut c_void) -> u8;
+    }
+
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        fn SecStaticCodeCreateWithPath(path: CfRef, flags: u32, code: *mut CfRef) -> i32;
+        fn SecRequirementCreateWithString(text: CfRef, flags: u32, requirement: *mut CfRef) -> i32;
+        fn SecStaticCodeCheckValidity(code: CfRef, flags: u32, requirement: CfRef) -> i32;
+        fn SecCodeCopySigningInformation(code: CfRef, flags: u32, info: *mut CfRef) -> i32;
+        static kSecCodeInfoUnique: CfRef;
+        static kSecCodeInfoPlatformIdentifier: CfRef;
+    }
+
+    unsafe extern "C" {
+        fn bootstrap_look_up2(
+            bootstrap: u32,
+            name: *const c_char,
+            service: *mut u32,
+            target_pid: i32,
+            flags: u64,
+        ) -> i32;
+        fn task_get_special_port(task: u32, selector: i32, port: *mut u32) -> i32;
+        fn mach_port_type(task: u32, name: u32, kind: *mut u32) -> i32;
+        fn mach_port_deallocate(task: u32, name: u32) -> i32;
+        fn mach_vm_read_overwrite(
+            task: u32,
+            address: u64,
+            size: u64,
+            output: u64,
+            copied: *mut u64,
+        ) -> i32;
+    }
+
+    struct CfOwned(CfRef);
+
+    impl CfOwned {
+        fn new(pointer: CfRef) -> Result<Self, Status> {
+            if pointer.is_null() {
+                return Err(Status::failed_precondition(
+                    "cannot allocate signing-service identity",
+                ));
+            }
+            Ok(Self(pointer))
+        }
+    }
+
+    impl Drop for CfOwned {
+        fn drop(&mut self) {
+            // SAFETY: this wrapper owns exactly one retained, non-null CF object.
+            unsafe { CFRelease(self.0) };
+        }
+    }
+
+    fn validate_signing_identity(contract: &NativeTaskgatedContract) -> Result<(), Status> {
+        let invalid = || {
+            Status::permission_denied("Taskgated signing identity differs from its pinned contract")
+        };
+        let path = contract.executable_path.as_bytes();
+        let requirement =
+            CString::new(contract.designated_requirement.as_str()).map_err(|_| invalid())?;
+        // SAFETY: bounded byte slices and the CString remain live for these
+        // copying constructors. Null allocator selects the system allocator.
+        let path = CfOwned::new(unsafe {
+            CFURLCreateFromFileSystemRepresentation(
+                std::ptr::null(),
+                path.as_ptr(),
+                path.len() as isize,
+                0,
+            )
+        })?;
+        let text = CfOwned::new(unsafe {
+            CFStringCreateWithCString(std::ptr::null(), requirement.as_ptr(), 0x0800_0100)
+        })?;
+        let mut code = std::ptr::null();
+        let mut requirement = std::ptr::null();
+        // SAFETY: object inputs have the API's required types; output storage
+        // is valid. Successful calls return uniquely retained CF references.
+        let code_status = unsafe { SecStaticCodeCreateWithPath(path.0, 0, &mut code) };
+        let code = CfOwned::new(code)?;
+        if code_status != 0 {
+            return Err(invalid());
+        }
+        let requirement_status =
+            unsafe { SecRequirementCreateWithString(text.0, 0, &mut requirement) };
+        let requirement = CfOwned::new(requirement)?;
+        if requirement_status != 0 {
+            return Err(invalid());
+        }
+        // kSecCSNoNetworkAccess and kSecCSStrictValidate are public Security
+        // flags. Root validation never fetches signing material over a network.
+        if unsafe { SecStaticCodeCheckValidity(code.0, (1 << 29) | (1 << 4), requirement.0) } != 0 {
+            return Err(invalid());
+        }
+        let mut info = std::ptr::null();
+        // SAFETY: kSecCSSigningInformation asks for a retained CF dictionary.
+        let info_status = unsafe { SecCodeCopySigningInformation(code.0, 1 << 1, &mut info) };
+        let info = CfOwned::new(info)?;
+        if info_status != 0 {
+            return Err(invalid());
+        }
+        // SAFETY: these keys are exported CFStrings, and returned objects stay
+        // alive while their owning dictionary is retained. Check types first.
+        let hash = unsafe { CFDictionaryGetValue(info.0, kSecCodeInfoUnique) };
+        let platform = unsafe { CFDictionaryGetValue(info.0, kSecCodeInfoPlatformIdentifier) };
+        if hash.is_null()
+            || platform.is_null()
+            || unsafe {
+                CFGetTypeID(hash) != CFDataGetTypeID()
+                    || CFGetTypeID(platform) != CFNumberGetTypeID()
+                    || CFDataGetLength(hash) != 20
+            }
+        {
+            return Err(invalid());
+        }
+        // SAFETY: hash was checked as twenty-byte CFData. The dictionary keeps
+        // its bytes alive; a nonempty CFData must provide a non-null pointer.
+        let pointer = unsafe { CFDataGetBytePtr(hash) };
+        if pointer.is_null() {
+            return Err(invalid());
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(pointer, 20) };
+        let actual_hash: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut platform_id = 0_i32;
+        // SAFETY: kCFNumberSInt32Type writes exactly one initialized i32 slot.
+        if unsafe { CFNumberGetValue(platform, 3, (&raw mut platform_id).cast()) } == 0
+            || platform_id != 26
+            || actual_hash != contract.executable_cdhash
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn validate_security_framework(contract: &NativeTaskgatedContract) -> Result<(), Status> {
+        validate_loaded_image(
+            SecStaticCodeCheckValidity as *const c_void,
+            c"/System/Library/Frameworks/Security.framework/Versions/A/Security",
+            &contract.security_framework_uuid,
+        )?;
+        Ok(())
+    }
+
+    fn validate_loaded_image(
+        symbol: *const c_void,
+        path: &CStr,
+        expected_uuid: &str,
+    ) -> Result<usize, Status> {
+        let invalid = || {
+            Status::failed_precondition(
+                "loaded signing-service image differs from its pinned contract",
+            )
+        };
+        let mut info = std::mem::MaybeUninit::<libc::Dl_info>::uninit();
+        // SAFETY: dladdr receives a loaded function address and valid output.
+        if symbol.is_null() || unsafe { libc::dladdr(symbol, info.as_mut_ptr()) } == 0 {
+            return Err(invalid());
+        }
+        // SAFETY: successful dladdr initializes Dl_info.
+        let info = unsafe { info.assume_init() };
+        if info.dli_fbase.is_null() || info.dli_fname.is_null() {
+            return Err(invalid());
+        }
+        // SAFETY: dyld supplies a process-lifetime NUL-terminated image name.
+        if unsafe { CStr::from_ptr(info.dli_fname) } != path {
+            return Err(invalid());
+        }
+        // SAFETY: dyld identifies the base of a live system Mach-O image. Its
+        // fixed header is mapped; bounds below cap the load-command inspection.
+        let header = unsafe { std::slice::from_raw_parts(info.dli_fbase.cast::<u8>(), 32) };
+        let field = |offset| -> Result<u32, Status> {
+            Ok(u32::from_le_bytes(
+                header
+                    .get(offset..offset + 4)
+                    .ok_or_else(invalid)?
+                    .try_into()
+                    .map_err(|_| invalid())?,
+            ))
+        };
+        let count = field(16)?;
+        let size = field(20)? as usize;
+        if field(0)? != 0xfeed_facf || size == 0 || size > 1024 * 1024 {
+            return Err(invalid());
+        }
+        // SAFETY: the loader accepted this trusted system header. sizeofcmds
+        // describes its mapped load-command region, capped above before access.
+        let commands =
+            unsafe { std::slice::from_raw_parts(info.dli_fbase.cast::<u8>().add(32), size) };
+        let uuid = uuid::Uuid::from_bytes(macho_image_uuid(commands, count)?);
+        if !uuid
+            .hyphenated()
+            .to_string()
+            .eq_ignore_ascii_case(expected_uuid)
+        {
+            return Err(invalid());
+        }
+        Ok(info.dli_fbase as usize)
+    }
+
+    // Read private offsets through our own Mach task so an unmapped or changed
+    // pointer returns an error instead of being dereferenced. Every caller uses
+    // a fixed, small array; no address or size comes from an operator request.
+    fn own_bytes<const N: usize>(address: usize) -> Result<[u8; N], Status> {
+        let mut bytes = [0; N];
+        let mut copied = 0;
+        #[allow(deprecated)]
+        // SAFETY: the task is ours, the output spans N writable bytes, and the
+        // kernel validates the source range without a Rust pointer dereference.
+        let status = unsafe {
+            mach_vm_read_overwrite(
+                libc::mach_task_self_,
+                address as u64,
+                N as u64,
+                bytes.as_mut_ptr() as u64,
+                &mut copied,
+            )
+        };
+        if address == 0 || status != 0 || copied != N as u64 {
+            return Err(Status::failed_precondition(
+                "cannot inspect signing-service lookup implementation",
+            ));
+        }
+        Ok(bytes)
+    }
+
+    fn offset(address: usize, displacement: usize) -> Result<usize, Status> {
+        if address == 0 {
+            return Err(Status::failed_precondition(
+                "null signing-service runtime pointer",
+            ));
+        }
+        address
+            .checked_add(displacement)
+            .ok_or_else(|| Status::failed_precondition("signing-service runtime address overflow"))
+    }
+
+    fn validate_lookup_implementation() -> Result<usize, Status> {
+        let base = validate_loaded_image(
+            bootstrap_look_up2 as *const c_void,
+            c"/usr/lib/system/libxpc.dylib",
+            LIBXPC_UUID,
+        )?;
+        for (symbol, expected) in [
+            (
+                c"bootstrap_look_up2",
+                "fc6164db091aebf9389c4ca9557c4139788d4f62d335cb3d5aceeb2e3a059e18",
+            ),
+            (
+                c"_xpc_domain_routine",
+                "05141c2a533246bb1306af80d525fe43668d46deab2e9b09fa6e7df2b7378794",
+            ),
+            (
+                c"_xpc_pipe_interface_routine",
+                "29034186c3133cef0f6d7f24710b4196eb619058a0c1b8d768b18d8ed600b4b0",
+            ),
+            (
+                c"xpc_dictionary_get_audit_token",
+                "2790a6a1ae39955afee8337dda7c6d4193385814d856eb09749661ed33b94ab8",
+            ),
+        ] {
+            // SAFETY: fixed NUL-terminated symbols; no caller-controlled image
+            // is loaded. Reject any symbol outside the same pinned image.
+            let address = unsafe { libc::dlsym(libc::RTLD_DEFAULT, symbol.as_ptr()) };
+            if validate_loaded_image(address, c"/usr/lib/system/libxpc.dylib", LIBXPC_UUID)? != base
+                || format!("{:x}", Sha256::digest(own_bytes::<4096>(address as usize)?)) != expected
+            {
+                return Err(Status::failed_precondition(
+                    "signing-service lookup code differs from its pinned contract",
+                ));
+            }
+        }
+        Ok(base)
+    }
+
+    fn audited_lookup_mode(flags0: u8, flags4: u8, bypass: u8, direct: u8) -> bool {
+        flags0 & 1 == 0 && flags4 & 1 == 0 && bypass == 0 && direct == 0
+    }
+
+    fn validate_lookup_mode(base: usize) -> Result<(), Status> {
+        // This layout belongs to LIBXPC_UUID alone. The accepted path checks
+        // the received Mach audit token for PID 1 and EUID 0 before returning
+        // a right. Direct lookup or either audit bypass is outside the proof.
+        let cell = usize::from_le_bytes(own_bytes(offset(base, 0x6600_3090)?)?);
+        let runtime = usize::from_le_bytes(own_bytes(offset(cell, 0x18)?)?);
+        let direct_cell = usize::from_le_bytes(own_bytes(offset(base, 0x6600_3098)?)?);
+        let [flags0] = own_bytes(runtime)?;
+        let [flags4] = own_bytes(offset(runtime, 4)?)?;
+        let [bypass] = own_bytes(offset(runtime, 0x58)?)?;
+        let [direct] = own_bytes(direct_cell)?;
+        if !audited_lookup_mode(flags0, flags4, bypass, direct) {
+            return Err(Status::permission_denied(
+                "signing-service lookup lacks the pinned launchd audit checks",
+            ));
+        }
+        Ok(())
+    }
+
+    struct SendRight {
+        task: u32,
+        name: u32,
+    }
+
+    impl SendRight {
+        fn release(&mut self) -> Result<(), Status> {
+            if self.name == 0 || self.name == u32::MAX {
+                return Ok(());
+            }
+            // SAFETY: this object owns one getter/lookup reference in our task.
+            if unsafe { mach_port_deallocate(self.task, self.name) } != 0 {
+                return Err(Status::failed_precondition(
+                    "cannot release signing-service reference",
+                ));
+            }
+            self.name = 0;
+            Ok(())
+        }
+    }
+
+    impl Drop for SendRight {
+        fn drop(&mut self) {
+            let _ = self.release();
+        }
+    }
+
+    pub(super) fn authenticate(contract: &NativeTaskgatedContract) -> Result<(), Status> {
+        // The authenticated PID 1 reply is only useful with the reviewed
+        // server routing rule. Pin its protected executable before lookup.
+        super::verify_artifact(
+            &super::TrustedArtifact {
+                path: "/sbin/launchd".into(),
+                sha256: LAUNCHD_SHA256.to_owned(),
+            },
+            true,
+        )?;
+        validate_security_framework(contract)?;
+        validate_signing_identity(contract)?;
+        let lookup_image = validate_lookup_implementation()?;
+        validate_lookup_mode(lookup_image)?;
+        let service_name = CString::new(contract.service_name.as_str())
+            .map_err(|_| Status::failed_precondition("invalid fixed signing-service name"))?;
+        #[allow(deprecated)]
+        // SAFETY: Mach initializes this process-local task-self name.
+        let task = unsafe { libc::mach_task_self_ };
+        let mut bootstrap = SendRight { task, name: 0 };
+        let mut bootstrap_after = SendRight { task, name: 0 };
+        let mut endpoint = SendRight { task, name: 0 };
+        let mut inherited = SendRight { task, name: 0 };
+        // Keep the original bootstrap so offline signature validation can use
+        // its trust services. The pinned privileged lookup either selects the
+        // system domain or rejects a shadow; it never accepts a user service.
+        // Getter and lookup references stay held together in this namespace;
+        // numeric names never enter the launch proof.
+        // SAFETY: all calls query our own task and write valid output slots.
+        let bootstrap_status = unsafe { task_get_special_port(task, 4, &mut bootstrap.name) };
+        let lookup_status = if bootstrap_status == 0 {
+            unsafe {
+                bootstrap_look_up2(
+                    bootstrap.name,
+                    service_name.as_ptr(),
+                    &mut endpoint.name,
+                    0,
+                    LOOKUP_FLAGS,
+                )
+            }
+        } else {
+            bootstrap_status
+        };
+        validate_lookup_mode(lookup_image)?;
+        validate_signing_identity(contract)?;
+        let bootstrap_after_status =
+            unsafe { task_get_special_port(task, 4, &mut bootstrap_after.name) };
+        let inherited_status = unsafe { task_get_special_port(task, 9, &mut inherited.name) };
+        let mut endpoint_type = 0;
+        let mut inherited_type = 0;
+        let endpoint_status = unsafe { mach_port_type(task, endpoint.name, &mut endpoint_type) };
+        let type_status = unsafe { mach_port_type(task, inherited.name, &mut inherited_type) };
+        if lookup_status != 0
+            || bootstrap_after_status != 0
+            || bootstrap.name == 0
+            || bootstrap.name == u32::MAX
+            || bootstrap.name != bootstrap_after.name
+            || inherited_status != 0
+            || endpoint_status != 0
+            || type_status != 0
+            || !super::taskgated_ports_match(
+                endpoint.name,
+                endpoint_type,
+                inherited.name,
+                inherited_type,
+            )
+        {
+            return Err(Status::permission_denied(
+                "inherited task-access right is not the system Taskgated endpoint",
+            ));
+        }
+        endpoint.release()?;
+        inherited.release()?;
+        bootstrap_after.release()?;
+        bootstrap.release()?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn pinned_signing_identity_matches_host() -> Result<(), Status> {
+            let contract = NativeTaskgatedContract::pinned();
+            validate_signing_identity(&contract)?;
+            validate_security_framework(&contract)?;
+            let image = validate_lookup_implementation()?;
+            validate_lookup_mode(image)
+        }
+
+        #[test]
+        fn lookup_mode_rejects_each_audit_bypass_and_direct_mode() {
+            assert!(audited_lookup_mode(0, 0, 0, 0));
+            assert!(audited_lookup_mode(2, 2, 0, 0));
+            for flags in [
+                (1, 0, 0, 0),
+                (0, 1, 0, 0),
+                (0, 0, 1, 0),
+                (0, 0, 0, 1),
+                (0, 0, 2, 0),
+                (0, 0, 0, 2),
+            ] {
+                assert!(!audited_lookup_mode(flags.0, flags.1, flags.2, flags.3));
+            }
+        }
+
+        #[test]
+        fn lookup_pin_rejects_wrong_image_and_invalid_runtime_addresses() -> Result<(), Status> {
+            assert!(
+                validate_loaded_image(
+                    SecStaticCodeCheckValidity as *const c_void,
+                    c"/usr/lib/system/libxpc.dylib",
+                    LIBXPC_UUID,
+                )
+                .is_err()
+            );
+            assert!(
+                validate_loaded_image(
+                    bootstrap_look_up2 as *const c_void,
+                    c"/usr/lib/system/libxpc.dylib",
+                    "00000000-0000-0000-0000-000000000000",
+                )
+                .is_err()
+            );
+            assert!(validate_loaded_image(std::ptr::null(), c"/invalid", LIBXPC_UUID).is_err());
+            assert!(own_bytes::<8>(0).is_err());
+            assert!(own_bytes::<8>(usize::MAX).is_err());
+            assert!(offset(0, 8).is_err());
+            assert!(offset(usize::MAX, 8).is_err());
+            assert_eq!(offset(8, 8)?, 16);
+            Ok(())
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn taskgated_ports_match(
+    endpoint: u32,
+    endpoint_type: u32,
+    inherited: u32,
+    inherited_type: u32,
+) -> bool {
+    // MACH_PORT_TYPE_SEND is the public mach/port.h send-right bit. A combined
+    // receive/send, send-once, dead, or null name is outside this contract.
+    const SEND: u32 = 1 << 16;
+    endpoint != 0
+        && endpoint != u32::MAX
+        && endpoint == inherited
+        && endpoint_type == SEND
+        && inherited_type == SEND
+}
+
+fn bounded_file(path: &Path, maximum: usize) -> Result<Vec<u8>, Status> {
+    crate::account::protected_path(path, false)?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(io_status("open protected file"))?;
+    let metadata = file
+        .metadata()
+        .map_err(io_status("inspect protected file"))?;
+    if metadata.uid() != 0
+        || metadata.mode() & 0o6022 != 0
+        || metadata.nlink() != 1
+        || !metadata.is_file()
+        || metadata.len() > maximum as u64
+    {
+        return Err(Status::failed_precondition(
+            "unsafe protected file metadata",
+        ));
+    }
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut file)
+        .take(maximum as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_status("read protected file"))?;
+    if bytes.len() > maximum {
+        return Err(Status::resource_exhausted("protected file exceeds limit"));
+    }
+    Ok(bytes)
+}
+fn verify_artifact(artifact: &TrustedArtifact, executable: bool) -> Result<(), Status> {
+    if artifact.sha256.len() != 64
+        || !artifact
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(Status::failed_precondition(
+            "invalid installed artifact digest",
+        ));
+    }
+    let bytes = bounded_file(
+        &artifact.path,
+        if executable {
+            512 * 1024 * 1024
+        } else {
+            MAX_FRAME
+        },
+    )?;
+    if sha256(&bytes) != artifact.sha256 {
+        return Err(Status::failed_precondition(
+            "installed artifact digest mismatch",
+        ));
+    }
+    if executable
+        && std::fs::metadata(&artifact.path)
+            .map_err(io_status("inspect executable"))?
+            .mode()
+            & 0o111
+            == 0
+    {
+        return Err(Status::failed_precondition(
+            "installed program is not executable",
+        ));
+    }
+    Ok(())
+}
+fn verify_bundle(path: &Path) -> Result<(), Status> {
+    let mut pending = vec![path.to_path_buf()];
+    let mut count = 0usize;
+    while let Some(item) = pending.pop() {
+        count += 1;
+        if count > 1024 {
+            return Err(Status::resource_exhausted(
+                "runner bundle exceeds file limit",
+            ));
+        }
+        let meta = std::fs::symlink_metadata(&item).map_err(io_status("inspect runner bundle"))?;
+        if meta.file_type().is_symlink()
+            || meta.uid() != 0
+            || meta.mode() & 0o6022 != 0
+            || (!meta.is_file() && !meta.is_dir())
+        {
+            return Err(Status::failed_precondition("unsafe runner bundle member"));
+        }
+        if meta.is_dir() {
+            for child in std::fs::read_dir(&item).map_err(io_status("list runner bundle"))? {
+                pending.push(child.map_err(io_status("read bundle entry"))?.path());
+            }
+        } else if meta.nlink() != 1 {
+            return Err(Status::failed_precondition(
+                "hard-linked runner bundle member",
+            ));
+        }
+    }
+    crate::account::protected_path(path, true)?;
+    fixed_command(
+        "/usr/bin/codesign",
+        &[
+            "--verify".into(),
+            "--deep".into(),
+            "--strict".into(),
+            path.as_os_str().to_owned(),
+        ],
+    )?;
+    Ok(())
+}
+
+impl HelperConfig {
+    fn verify_installed_programs(&self) -> Result<(), Status> {
+        let installation = Path::new(INSTALL_ROOT);
+        if self.runner_bundle != installation.join("AppSandboxRunner.app")
+            || self.runner.path != installation.join(RUNNER_RELATIVE_PATH)
+            || self.inherit_helper.path
+                != installation.join("AppSandboxRunner.app/Contents/MacOS/helper")
+        {
+            return Err(Status::failed_precondition(
+                "runner installation does not match the fixed artifact layout",
+            ));
+        }
+        for program in [
+            &self.helper,
+            &self.supervisor,
+            &self.preflight_control,
+            &self.runner,
+            &self.inherit_helper,
+        ] {
+            verify_artifact(program, true)?;
+        }
+        self.assurance
+            .validate()
+            .map_err(|_| Status::failed_precondition("invalid assurance artifact digests"))?;
+        // Compare against configuration captured at installation. Rehashing a
+        // changed root-owned program must never issue a new trusted identity.
+        for (relative_path, digest, executable) in self.assurance.installed_files() {
+            verify_artifact(
+                &TrustedArtifact {
+                    path: installation.join(relative_path),
+                    sha256: digest.to_owned(),
+                },
+                executable,
+            )?;
+        }
+        // Hash pins identify the expected bytes; signature verification also
+        // checks the complete signed bundle and its resource manifest.
+        verify_bundle(&self.runner_bundle)?;
+        verify_bundle(&installation.join("AssuranceHandler.app"))
+    }
+
+    /// Read and validate the fixed root-owned installation configuration.
+    ///
+    /// # Errors
+    /// Rejects unsafe paths, mutable installed artifacts, or a different helper
+    /// executable. This method performs no account or process mutation.
+    pub fn load_installed() -> Result<Self, Status> {
+        require_root()?;
+        let bytes = bounded_file(Path::new(CONFIG_PATH), MAX_FRAME)?;
+        let config: Self = serde_json::from_slice(&bytes)
+            .map_err(|_| Status::failed_precondition("invalid helper configuration"))?;
+        if config.version != HELPER_CONFIG_VERSION
+            || config.operator_uid == 0
+            || (uid::MIN_DEDICATED_ID..=uid::MAX_DEDICATED_ID).contains(&config.operator_uid)
+            || config.endpoint != "https://localhost:18780"
+            || config.tls_server_name != "localhost"
+            || config.socket != Path::new(CONTROL_SOCKET)
+            || config.state_root
+                != Path::new("/Library/Application Support/OpenShellAppSandbox/state")
+            || config.home_root != Path::new("/private/var/lib/openshell-appsandbox/homes")
+        {
+            return Err(Status::failed_precondition(
+                "unsupported helper installation configuration",
+            ));
+        }
+        for path in [&config.state_root, &config.home_root, &config.runner_bundle] {
+            crate::account::protected_path(path, true)?;
+        }
+        let socket_parent = config
+            .socket
+            .parent()
+            .ok_or_else(|| Status::failed_precondition("invalid helper socket path"))?;
+        crate::account::protected_path(socket_parent, true)?;
+        check_socket_path(&config.socket)?;
+        config.verify_installed_programs()?;
+        for credentials in [&config.tls_ca, &config.tls_cert, &config.tls_key] {
+            verify_artifact(credentials, false)?;
+        }
+        let current = std::env::current_exe().map_err(io_status("resolve helper executable"))?;
+        if current != config.helper.path || !config.runner.path.starts_with(&config.runner_bundle) {
+            return Err(Status::failed_precondition(
+                "helper executable does not match installation",
+            ));
+        }
+        Ok(config)
+    }
+}
+
+/// Pin the already-installed programs and credentials into root configuration.
+///
+/// This installer entry point does not start services or create accounts. It
+/// refuses to replace an existing configuration, preserving existing leases.
+///
+/// # Errors
+/// Requires root-owned, immutable installation files at the fixed paths and a
+/// non-root operator outside the reserved dedicated-account range.
+pub fn configure(operator_uid: u32) -> Result<(), Status> {
+    require_root()?;
+    if operator_uid == 0 || (uid::MIN_DEDICATED_ID..=uid::MAX_DEDICATED_ID).contains(&operator_uid)
+    {
+        return Err(Status::invalid_argument("operator UID is not eligible"));
+    }
+    let install = Path::new(INSTALL_ROOT);
+    let credentials = Path::new("/Library/Application Support/OpenShellAppSandbox/tls");
+    let artifact = |path: PathBuf, executable: bool| -> Result<TrustedArtifact, Status> {
+        let bytes = bounded_file(
+            &path,
+            if executable {
+                512 * 1024 * 1024
+            } else {
+                MAX_FRAME
+            },
+        )?;
+        let result = TrustedArtifact {
+            path,
+            sha256: sha256(&bytes),
+        };
+        verify_artifact(&result, executable)?;
+        Ok(result)
+    };
+    let config = HelperConfig {
+        version: HELPER_CONFIG_VERSION,
+        operator_uid,
+        socket: PathBuf::from(CONTROL_SOCKET),
+        state_root: PathBuf::from("/Library/Application Support/OpenShellAppSandbox/state"),
+        home_root: PathBuf::from("/private/var/lib/openshell-appsandbox/homes"),
+        helper: artifact(install.join("appsandbox-helper"), true)?,
+        supervisor: artifact(install.join("appsandbox-supervisor"), true)?,
+        preflight_control: artifact(install.join("appsandbox-preflight-control"), true)?,
+        runner: artifact(install.join(RUNNER_RELATIVE_PATH), true)?,
+        inherit_helper: artifact(
+            install.join("AppSandboxRunner.app/Contents/MacOS/helper"),
+            true,
+        )?,
+        assurance: NativeAssuranceHashes {
+            native_probe: artifact(install.join("assurance-probe"), true)?.sha256,
+            native_ls: artifact(install.join("assurance-ls"), true)?.sha256,
+            native_capabilities: artifact(install.join("assurance-capabilities"), true)?.sha256,
+            inherited_probe: artifact(
+                install.join("AppSandboxRunner.app/Contents/MacOS/AssuranceProbe"),
+                true,
+            )?
+            .sha256,
+            inherited_ls: artifact(
+                install.join("AppSandboxRunner.app/Contents/MacOS/AssuranceLS"),
+                true,
+            )?
+            .sha256,
+            inherited_capabilities: artifact(
+                install.join("AppSandboxRunner.app/Contents/MacOS/AssuranceCapabilities"),
+                true,
+            )?
+            .sha256,
+            handler_executable: artifact(
+                install.join("AssuranceHandler.app/Contents/MacOS/AssuranceHandler"),
+                true,
+            )?
+            .sha256,
+            handler_info_plist: artifact(
+                install.join("AssuranceHandler.app/Contents/Info.plist"),
+                false,
+            )?
+            .sha256,
+            handler_code_resources: artifact(
+                install.join("AssuranceHandler.app/Contents/_CodeSignature/CodeResources"),
+                false,
+            )?
+            .sha256,
+        },
+        runner_bundle: install.join("AppSandboxRunner.app"),
+        endpoint: "https://localhost:18780".to_owned(),
+        tls_server_name: "localhost".to_owned(),
+        tls_ca: artifact(credentials.join("ca.crt"), false)?,
+        tls_cert: artifact(credentials.join("client.crt"), false)?,
+        tls_key: artifact(credentials.join("client.key.fixture"), false)?,
+    };
+    config.verify_installed_programs()?;
+    let bytes = serde_json::to_vec_pretty(&config)
+        .map_err(|_| Status::internal("encode installed configuration"))?;
+    write_new(Path::new(CONFIG_PATH), &bytes, 0, 0o600)?;
+    HelperConfig::load_installed()?;
+    Ok(())
+}
+
+// Only fixed system programs or hash-verified helper programs reach this path.
+// Child::kill addresses our unreaped child, never a PID recovered from a lease.
+pub(crate) fn fixed_command(program: &str, args: &[std::ffi::OsString]) -> Result<Vec<u8>, Status> {
+    fixed_command_with_fence(program, args, None)
+}
+
+pub(crate) fn fixed_command_with_fence(
+    program: &str,
+    args: &[std::ffi::OsString],
+    fence: Option<&LeaseFence>,
+) -> Result<Vec<u8>, Status> {
+    crate::account::protected_path(Path::new(program), false)?;
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("LANG", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(fence) = fence {
+        inherit_lease_fence(&mut command, fence)?;
+    }
+    let mut child = spawn_launch_command(command)?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if child
+            .try_wait()
+            .map_err(io_status("observe trusted program"))?
+            .is_some()
+        {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Status::deadline_exceeded(
+                "trusted system program timed out",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(io_status("read trusted program result"))?;
+    if !output.status.success() {
+        // Fixed programs and helper modes never print credentials; keep a
+        // bounded diagnostic so the failed operation is identifiable.
+        let program_name = Path::new(program)
+            .file_name()
+            .map_or_else(|| program.into(), |name| name.to_string_lossy());
+        let operation = args
+            .first()
+            .map(|arg| arg.to_string_lossy())
+            .unwrap_or_default();
+        let stderr = String::from_utf8_lossy(&output.stderr[..output.stderr.len().min(1024)]);
+        let message = format!(
+            "trusted system program failed: {program_name} {operation} ({}): {}",
+            output.status,
+            stderr.trim()
+        );
+        tracing::warn!("{message}");
+        return Err(Status::failed_precondition(message));
+    }
+    if output.stdout.len() > 65536 {
+        return Err(Status::resource_exhausted(
+            "trusted program output exceeds limit",
+        ));
+    }
+    Ok(output.stdout)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UserDomainState {
+    Present,
+    Absent,
+}
+
+#[derive(Clone, Copy)]
+enum LaunchctlOperation {
+    PrintSystem,
+    BootoutUser(DedicatedUid),
+}
+
+impl LaunchctlOperation {
+    fn arguments(self) -> [String; 2] {
+        match self {
+            Self::PrintSystem => ["print".into(), "system".into()],
+            Self::BootoutUser(uid) => ["bootout".into(), format!("user/{}", uid.get())],
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::PrintSystem => "system query",
+            Self::BootoutUser(_) => "user revocation",
+        }
+    }
+}
+
+struct LaunchctlObservation {
+    code: i32,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+enum DomainObservationFailure {
+    BeforeControl,
+    AfterControl,
+    ChangedSnapshots,
+    Revocation,
+}
+
+impl DomainObservationFailure {
+    fn status(self, value: &LaunchctlObservation) -> Status {
+        self.with_detail(value, "unexpected command result")
+    }
+
+    fn with_detail(self, value: &LaunchctlObservation, detail: &'static str) -> Status {
+        let reason = match self {
+            Self::BeforeControl => "initial system snapshot failed",
+            Self::AfterControl => "final system snapshot failed",
+            Self::ChangedSnapshots => "user presence changed between system snapshots",
+            Self::Revocation => "user revocation failed",
+        };
+        // Command output can contain unrelated launchd data. Fixed labels and
+        // bounded numeric fields preserve the failure without exporting it.
+        Status::failed_precondition(format!(
+            "dedicated domain {reason}: {detail}; exit={}, stdout_bytes={}, stderr_bytes={}",
+            value.code,
+            value.stdout.len(),
+            value.stderr.len()
+        ))
+    }
+}
+
+fn observe_user_domain(
+    uid: DedicatedUid,
+    operator_uid: u32,
+    fence: &LeaseFence,
+) -> Result<UserDomainState, Status> {
+    // A user-target query can recreate the very domain whose absence matters.
+    // The qualified system formatter walks existing children without resolving
+    // each UID. Recheck its implementation before trusting either snapshot.
+    qualify_domain_observer()?;
+    let before = launchctl_operation(LaunchctlOperation::PrintSystem, fence)?;
+    let after = launchctl_operation(LaunchctlOperation::PrintSystem, fence)?;
+    qualify_domain_observer()?;
+    classify_user_domain(uid, operator_uid, &before, &after)
+}
+
+fn qualify_domain_observer() -> Result<(), Status> {
+    // launchctl text is not an API. These whole-file hashes pin the reviewed
+    // arm64e formatter, including its rule that only PID children are omitted.
+    // A platform update must fail closed until that implementation is qualified.
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return Err(Status::failed_precondition(
+            "dedicated domain observer platform is not qualified",
+        ));
+    }
+    for (path, expected) in [
+        (
+            "/bin/launchctl",
+            "75366a423ec567808b7d0a0ff41c533f28572ee68aa50c31d7f9351489baffe4",
+        ),
+        (
+            "/sbin/launchd",
+            "429c472a82bc005aa98e368029d11ec6a998f024e97d603a682c21a77d4a39df",
+        ),
+    ] {
+        let bytes = bounded_file(Path::new(path), 16 * MAX_FRAME)?;
+        if sha256(&bytes) != expected {
+            return Err(Status::failed_precondition(
+                "dedicated domain observer system binary is not qualified",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn system_snapshot_users(stdout: &[u8], operator_uid: u32) -> Result<BTreeSet<u32>, &'static str> {
+    // The client uses a one-MiB print buffer. A result near that ceiling cannot
+    // establish completeness even when the helper's larger capture limit holds.
+    if stdout.is_empty() || stdout.len() >= MAX_FRAME - 1 {
+        return Err("system snapshot is empty or reaches the client limit");
+    }
+    let text = std::str::from_utf8(stdout).map_err(|_| "system snapshot is not UTF-8")?;
+    if text
+        .bytes()
+        .any(|byte| (byte < b' ' && byte != b'\t' && byte != b'\n') || byte == 0x7f)
+    {
+        return Err("system snapshot contains unexpected control characters");
+    }
+    let body = text
+        .strip_prefix("system = {\n")
+        .and_then(|text| text.strip_suffix("\n}\n"))
+        .ok_or("system snapshot framing is incomplete")?;
+    let mut depth = 1;
+    let mut in_subdomains = false;
+    let mut saw_subdomains = false;
+    let mut identities = BTreeSet::new();
+    let mut domains = BTreeSet::new();
+    let mut users = BTreeSet::new();
+    for line in body.lines() {
+        if line.is_empty() {
+            if in_subdomains {
+                return Err("system snapshot contains a blank subdomain entry");
+            }
+            continue;
+        }
+        let indent = line.bytes().take_while(|byte| *byte == b'\t').count();
+        let value = &line[indent..];
+        if value == "}" {
+            if depth <= 1 || indent + 1 != depth {
+                return Err("system snapshot closing block is unbalanced");
+            }
+            if in_subdomains {
+                in_subdomains = false;
+            }
+            depth -= 1;
+            continue;
+        }
+        if indent < depth {
+            return Err("system snapshot field indentation is invalid");
+        }
+        if in_subdomains {
+            let (kind, raw_id) = value
+                .split_once('/')
+                .ok_or("system snapshot subdomain entry is malformed")?;
+            if indent != 2 || !matches!(kind, "user" | "pid" | "gui" | "loginwindow") {
+                return Err("system snapshot subdomain kind or indentation is unknown");
+            }
+            let id = raw_id
+                .parse::<u32>()
+                .map_err(|_| "system snapshot subdomain identifier is invalid")?;
+            if id.to_string() != raw_id || (kind == "pid" && id == 0) {
+                return Err("system snapshot subdomain identifier is not canonical");
+            }
+            if !domains.insert(value) {
+                return Err("system snapshot contains a duplicate subdomain");
+            }
+            if kind == "user" {
+                users.insert(id);
+            }
+            continue;
+        }
+        if depth == 1
+            && let Some((key, actual)) = value.split_once(" = ")
+        {
+            let expected = match key {
+                "type" => Some(("system", 1)),
+                "handle" | "creator euid" => Some(("0", 1)),
+                // This formatter indents the creator twice without opening
+                // another block. Other identity fields use one tab.
+                "creator" => Some(("launchd[1]", 2)),
+                _ => None,
+            };
+            if let Some((expected, expected_indent)) = expected {
+                if actual != expected || indent != expected_indent {
+                    return Err("system snapshot identity field does not match");
+                }
+                if !identities.insert(key) {
+                    return Err("system snapshot contains a duplicate identity field");
+                }
+            }
+        }
+        if value.ends_with(" = {") {
+            if indent != depth || depth >= 64 {
+                return Err("system snapshot opening block is invalid");
+            }
+            if depth == 1 && value == "subdomains = {" {
+                if saw_subdomains {
+                    return Err("system snapshot contains duplicate subdomain blocks");
+                }
+                saw_subdomains = true;
+                in_subdomains = true;
+            }
+            depth += 1;
+        } else if value.contains(['{', '}']) {
+            return Err("system snapshot contains an unexpected brace");
+        }
+    }
+    if depth != 1 || in_subdomains || !saw_subdomains {
+        return Err("system snapshot structure or subdomain block is incomplete");
+    }
+    if identities.len() != 4 {
+        return Err("system snapshot identity is incomplete");
+    }
+    if !users.contains(&operator_uid) {
+        return Err("system snapshot lacks the operator user-domain control");
+    }
+    Ok(users)
+}
+
+fn classify_user_domain(
+    uid: DedicatedUid,
+    operator_uid: u32,
+    before: &LaunchctlObservation,
+    after: &LaunchctlObservation,
+) -> Result<UserDomainState, Status> {
+    let classify = |value: &LaunchctlObservation, failure: DomainObservationFailure| {
+        if value.code != 0 || !value.stderr.is_empty() {
+            return Err(failure.status(value));
+        }
+        let users = system_snapshot_users(&value.stdout, operator_uid)
+            .map_err(|reason| failure.with_detail(value, reason))?;
+        Ok(if users.contains(&uid.get()) {
+            UserDomainState::Present
+        } else {
+            UserDomainState::Absent
+        })
+    };
+    let first = classify(before, DomainObservationFailure::BeforeControl)?;
+    let last = classify(after, DomainObservationFailure::AfterControl)?;
+    if first != last {
+        return Err(DomainObservationFailure::ChangedSnapshots.status(after));
+    }
+    Ok(first)
+}
+
+fn revoke_user_domain(uid: DedicatedUid, fence: &LeaseFence) -> Result<(), Status> {
+    let result = launchctl_operation(LaunchctlOperation::BootoutUser(uid), fence)?;
+    verify_domain_revocation_command(&result)
+}
+
+fn verify_domain_revocation_command(result: &LaunchctlObservation) -> Result<(), Status> {
+    if result.code != 0 || !result.stdout.is_empty() || !result.stderr.is_empty() {
+        return Err(DomainObservationFailure::Revocation.status(result));
+    }
+    // This proves command completion only. The caller must freshly observe
+    // exact domain absence before relying on the removal of admission sources.
+    Ok(())
+}
+
+fn launchctl_operation(
+    operation: LaunchctlOperation,
+    fence: &LeaseFence,
+) -> Result<LaunchctlObservation, Status> {
+    let result = (|| {
+        crate::account::protected_path(Path::new("/bin/launchctl"), false)?;
+        let mut command = Command::new("/bin/launchctl");
+        command
+            .args(operation.arguments())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("LANG", "C")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        inherit_lease_fence(&mut command, fence)?;
+        capture_launchctl(spawn_launch_command(command)?, Duration::from_secs(20))
+    })();
+    result.map_err(|error: Status| {
+        let detail: String = error.message().chars().take(256).collect();
+        Status::new(
+            error.code(),
+            format!("dedicated domain {}: {detail}", operation.label()),
+        )
+    })
+}
+
+fn capture_launchctl(mut child: Child, timeout: Duration) -> Result<LaunchctlObservation, Status> {
+    // Read both pipes while the owned child runs. Waiting for exit before
+    // draining a full print-system response can deadlock the child on stdout.
+    let result = (|| {
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| Status::internal("domain observation stdout is missing"))?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| Status::internal("domain observation stderr is missing"))?;
+        for fd in [stdout.as_raw_fd(), stderr.as_raw_fd()] {
+            // SAFETY: both descriptors are owned live pipes. Nonblocking reads
+            // let one deadline cover pipe EOF as well as the child's exit.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+            {
+                return Err(io_status("configure domain observation pipe")(
+                    std::io::Error::last_os_error(),
+                ));
+            }
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let (mut out_done, mut err_done) = (false, false);
+        loop {
+            if !out_done {
+                out_done = drain_launchctl_pipe(&mut stdout, &mut out, deadline)?;
+            }
+            if !err_done {
+                err_done = drain_launchctl_pipe(&mut stderr, &mut err, deadline)?;
+            }
+            if let Some(status) = child
+                .try_wait()
+                .map_err(io_status("observe domain query exit"))?
+                && out_done
+                && err_done
+            {
+                let code = status.code().ok_or_else(|| {
+                    Status::failed_precondition("domain observation terminated by signal")
+                })?;
+                return Ok(LaunchctlObservation {
+                    code,
+                    stdout: out,
+                    stderr: err,
+                });
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(Status::deadline_exceeded("domain observation timed out"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    })();
+    if result.is_err() {
+        // Only this invocation's unreaped child can be killed. Never signal a
+        // PID from a lease or from command output, including on failed probes.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+fn drain_launchctl_pipe(
+    stream: &mut impl Read,
+    bytes: &mut Vec<u8>,
+    deadline: std::time::Instant,
+) -> Result<bool, Status> {
+    let mut chunk = [0_u8; 8192];
+    loop {
+        if std::time::Instant::now() >= deadline {
+            return Err(Status::deadline_exceeded("domain observation timed out"));
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => return Ok(true),
+            Ok(size) => {
+                if bytes.len() + size > 4 * MAX_FRAME {
+                    return Err(Status::resource_exhausted(
+                        "domain observation exceeds limit",
+                    ));
+                }
+                bytes.extend_from_slice(&chunk[..size]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(io_status("read domain observation")(error)),
+        }
+    }
+}
+
+fn create_directory(path: &Path, gid: u32, mode: libc::mode_t) -> Result<(), Status> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Status::failed_precondition("directory has no parent"))?;
+    crate::account::protected_path(parent, true)?;
+    std::fs::create_dir(path).map_err(io_status("create lease directory"))?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(io_status("open lease directory"))?;
+    // SAFETY: file is an owned, non-following descriptor to our new directory.
+    if unsafe { libc::fchown(file.as_raw_fd(), 0, gid) } != 0
+        || unsafe { libc::fchmod(file.as_raw_fd(), mode) } != 0
+    {
+        return Err(io_status("set lease directory ownership")(
+            std::io::Error::last_os_error(),
+        ));
+    }
+    file.sync_all().map_err(io_status("sync lease directory"))
+}
+fn write_new(path: &Path, bytes: &[u8], gid: u32, mode: libc::mode_t) -> Result<(), Status> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| Status::failed_precondition("file has no parent"))?;
+    crate::account::protected_path(parent, true)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(io_status("create protected file"))?;
+    file.write_all(bytes)
+        .map_err(io_status("write protected file"))?;
+    // SAFETY: file is newly created in a root-protected parent directory.
+    if unsafe { libc::fchown(file.as_raw_fd(), 0, gid) } != 0
+        || unsafe { libc::fchmod(file.as_raw_fd(), mode) } != 0
+    {
+        return Err(io_status("set protected file ownership")(
+            std::io::Error::last_os_error(),
+        ));
+    }
+    file.sync_all().map_err(io_status("sync protected file"))
+}
+fn persist(config: &HelperConfig, lease: &Lease) -> Result<(), Status> {
+    let bytes = serde_json::to_vec(lease).map_err(|_| Status::internal("encode account lease"))?;
+    if bytes.len() > MAX_FRAME {
+        return Err(Status::resource_exhausted("account lease exceeds limit"));
+    }
+    let directory = config.state_root.join("leases");
+    let temporary = directory.join(format!(".{}.tmp", Uuid::new_v4()));
+    write_new(&temporary, &bytes, 0, 0o600)?;
+    let destination = directory.join(format!("{}.json", lease.sandbox_id));
+    std::fs::rename(&temporary, destination).map_err(io_status("replace account lease"))?;
+    File::open(&directory)
+        .and_then(|file| file.sync_all())
+        .map_err(io_status("sync lease store"))
+}
+
+impl Engine {
+    fn open(config: HelperConfig) -> Result<Self, Status> {
+        let lock = config.state_root.join("owner.lock");
+        let ownership = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(lock)
+            .map_err(io_status("open helper lock"))?;
+        let metadata = ownership
+            .metadata()
+            .map_err(io_status("inspect helper lock"))?;
+        if metadata.uid() != 0
+            || metadata.mode() & 0o077 != 0
+            || metadata.nlink() != 1
+            || !metadata.is_file()
+        {
+            return Err(Status::failed_precondition("unsafe helper ownership lock"));
+        }
+        // SAFETY: flock operates on an owned, live regular-file descriptor.
+        if unsafe { libc::flock(ownership.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(Status::already_exists(
+                "another helper owns this installation",
+            ));
+        }
+        let lease_directory = config.state_root.join("leases");
+        crate::account::protected_path(&lease_directory, true)?;
+        let mut leases = BTreeMap::new();
+        let mut claimed_uids = BTreeSet::new();
+        for entry in std::fs::read_dir(&lease_directory).map_err(io_status("list leases"))? {
+            let path = entry
+                .map_err(io_status("read lease directory entry"))?
+                .path();
+            if path.extension().is_none_or(|extension| extension != "json") {
+                continue;
+            }
+            if leases.len() >= 1000 {
+                return Err(Status::resource_exhausted(
+                    "lease store exceeds dedicated UID capacity",
+                ));
+            }
+            let lease: Lease = serde_json::from_slice(&bounded_file(&path, MAX_FRAME)?)
+                .map_err(|_| Status::data_loss("invalid root account lease"))?;
+            if lease.version != 1
+                || !logical_name(&lease.sandbox_id)
+                || !logical_name(&lease.runtime_identity)
+                || path.file_stem().and_then(|name| name.to_str())
+                    != Some(lease.sandbox_id.as_str())
+                || !claimed_uids.insert(lease.account.uid)
+                || !lease.account.home.starts_with(&config.home_root)
+            {
+                return Err(Status::data_loss("root account lease identity is invalid"));
+            }
+            DedicatedUid::new(lease.account.uid, config.operator_uid)
+                .map_err(|_| Status::data_loss("root lease has invalid UID"))?;
+            leases.insert(lease.sandbox_id.clone(), lease);
+        }
+        let mut engine = Self {
+            config,
+            leases,
+            live: BTreeMap::new(),
+            last_recovery_attempt: std::time::Instant::now(),
+            _ownership: Arc::new(ownership),
+            reserved_uids: Arc::new(std::sync::Mutex::new(claimed_uids)),
+            operation_fence: None,
+        };
+        // A previous PID is evidence only. Recovery authenticates the account,
+        // revokes its launch domain, and cleans by credentials in a fresh exec.
+        let ids: Vec<String> = engine.leases.keys().cloned().collect();
+        for id in ids {
+            let Some(mut lease) = engine.leases.get(&id).cloned() else {
+                continue;
+            };
+            if lease.phase == Phase::Retired {
+                continue;
+            }
+            let Ok(fence) = LeaseFence::acquire(&engine.config, &id) else {
+                // A surviving root worker keeps the old operation unavailable.
+                // Do not advance or rewrite its lease while it holds the fence.
+                lease.phase = Phase::Quarantined;
+                engine.leases.insert(id, lease);
+                continue;
+            };
+            engine.operation_fence = Some(fence);
+            let previous = lease.phase;
+            lease.phase = Phase::Quarantined;
+            persist(&engine.config, &lease)?;
+            let stopped_and_empty = previous == Phase::Stopped
+                && crate::account::verify(&lease.account).is_ok()
+                && DedicatedUid::new(lease.account.uid, engine.config.operator_uid)
+                    .ok()
+                    .and_then(|uid| uid::inspect_uid_processes(uid).ok())
+                    .is_some_and(|processes| processes.is_empty());
+            if stopped_and_empty
+                || (previous != Phase::AccountPending
+                    && crate::account::verify(&lease.account).is_ok()
+                    && engine.clean_account(&lease).is_ok())
+            {
+                lease.phase = Phase::Stopped;
+                persist(&engine.config, &lease)?;
+            }
+            engine.leases.insert(id, lease);
+            engine.operation_fence = None;
+        }
+        Ok(engine)
+    }
+
+    fn fenced_operation<R>(
+        &mut self,
+        sandbox_id: &str,
+        operation: impl FnOnce(&mut Self) -> Result<R, Status>,
+    ) -> Result<R, Status> {
+        if self.operation_fence.is_some() {
+            return Err(Status::internal("nested lease operation fence"));
+        }
+        self.operation_fence = Some(LeaseFence::acquire(&self.config, sandbox_id)?);
+        let result = operation(self);
+        self.operation_fence = None;
+        result
+    }
+
+    fn fence(&self) -> Result<&LeaseFence, Status> {
+        self.operation_fence
+            .as_ref()
+            .ok_or_else(|| Status::internal("lease mutation lacks an operation fence"))
+    }
+
+    fn target(&self, target: &HostTarget) -> Result<Option<Lease>, Status> {
+        if !logical_name(&target.sandbox_id) || !logical_name(&target.runtime_identity) {
+            return Err(Status::invalid_argument("invalid helper target"));
+        }
+        let Some(lease) = self.leases.get(&target.sandbox_id) else {
+            return Ok(None);
+        };
+        if lease.runtime_identity != target.runtime_identity {
+            return Err(Status::permission_denied(
+                "runtime identity does not own account lease",
+            ));
+        }
+        Ok(Some(lease.clone()))
+    }
+
+    fn snapshot(&mut self, lease: &Lease) -> Result<HostInstance, Status> {
+        let descriptor = lease.descriptor.as_ref().ok_or_else(|| {
+            Status::failed_precondition("account lease has no completed platform launch")
+        })?;
+        let identity = descriptor
+            .identity()
+            .map_err(|_| Status::data_loss("invalid leased identity descriptor"))?;
+        let pid = self
+            .live
+            .get(&lease.sandbox_id)
+            .map_or(0, |process| process.supervisor.pid);
+        Ok(HostInstance {
+            runtime_identity: lease.runtime_identity.clone(),
+            generation_id: lease.generation.clone(),
+            pid,
+            running: lease.phase == Phase::Running && pid > 0,
+            resolved_identity: ResolvedWorkloadIdentity {
+                uid: identity.uid,
+                gid: identity.gid,
+                supplementary_gids: identity.supplementary_gids,
+                source: identity.source,
+                resource_digest: identity.resource_digest,
+            },
+            fence_evidence: None,
+        })
+    }
+
+    fn request(&mut self, request: Request) -> Result<Response, Status> {
+        self.reap()?;
+        match request {
+            Request::Provision(request) => {
+                self.launch(request, true)
+                    .map(|instance| Response::Instance {
+                        value: Some(instance.into()),
+                    })
+            }
+            Request::Start(request) => {
+                self.launch(request, false)
+                    .map(|instance| Response::Instance {
+                        value: Some(instance.into()),
+                    })
+            }
+            Request::Inspect(target) => {
+                let value = match self.target(&target)? {
+                    Some(lease) if lease.phase != Phase::Retired => {
+                        Some(self.snapshot(&lease)?.into())
+                    }
+                    _ => None,
+                };
+                Ok(Response::Instance { value })
+            }
+            Request::Stop(target) => {
+                self.stop(&target)?;
+                Ok(Response::Done)
+            }
+            Request::Delete(target) => {
+                let recovered = self.recover_completed_removal(&target);
+                complete_delete_request(recovered, || {
+                    self.stop(&target)?;
+                    if let Some(mut lease) = self.target(&target)?
+                        && lease.phase != Phase::Retired
+                    {
+                        lease.phase = Phase::Quarantined;
+                        persist(&self.config, &lease)?;
+                        self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+                        crate::account::remove(&lease.account)?;
+                        // The home and UID tombstone survive deletion. Neither
+                        // stale processes nor stale files may inherit a reused UID.
+                        lease.phase = Phase::Retired;
+                        persist(&self.config, &lease)?;
+                        self.leases.insert(lease.sandbox_id.clone(), lease);
+                    }
+                    Ok(())
+                })
+            }
+        }
+    }
+
+    fn recover_completed_removal(&mut self, target: &HostTarget) -> Result<bool, Status> {
+        let Some(mut lease) = self.target(target)? else {
+            return Ok(false);
+        };
+        if !completed_removal_candidate(&lease, self.live.contains_key(&lease.sandbox_id)) {
+            return Ok(false);
+        }
+        // This exception applies only to Delete of an exact quarantined lease
+        // that never completed a platform launch. Stop, installed_lease, and
+        // cleanup workers still require an existing verified account.
+        let fence = self.fence()?;
+        fence.validate(&self.config, &lease.sandbox_id)?;
+        let uid = DedicatedUid::new(lease.account.uid, self.config.operator_uid)
+            .map_err(|_| Status::data_loss("invalid recovery account UID"))?;
+        let proven = verify_completed_removal(
+            || crate::account::removal_complete(&lease.account),
+            || observe_user_domain(uid, self.config.operator_uid, fence),
+            || {
+                fence.validate(&self.config, &lease.sandbox_id)?;
+                revoke_user_domain(uid, fence)
+            },
+        )?;
+        persist_completed_removal(proven, || {
+            self.fence()?.validate(&self.config, &lease.sandbox_id)?;
+            lease.phase = Phase::Retired;
+            persist(&self.config, &lease)?;
+            // Keep the home, immutable account identity, and reserved UID tombstone.
+            self.leases.insert(lease.sandbox_id.clone(), lease);
+            Ok(())
+        })
+    }
+
+    fn launch(
+        &mut self,
+        request: HostLaunchRequest,
+        provision: bool,
+    ) -> Result<HostInstance, Status> {
+        if !logical_name(&request.sandbox_id)
+            || !logical_name(&request.sandbox_name)
+            || !logical_name(&request.runtime_identity)
+            || !logical_name(&request.workspace)
+            || request.generation_id.len() > 256
+            || request.command.is_empty()
+            || request.command.len() > 256
+            || request.command.first().is_none_or(String::is_empty)
+            || request
+                .command
+                .iter()
+                .any(|arg| arg.contains('\0') || arg.len() > 65536)
+            || request.command.iter().map(String::len).sum::<usize>() > 256 * 1024
+            || request.log_level.len() > 64
+            || request.log_level.contains('\0')
+        {
+            return Err(Status::invalid_argument("invalid native launch request"));
+        }
+        let authentication: SandboxLaunchAuthentication =
+            serde_json::from_slice(&request.launch_authentication)
+                .map_err(|_| Status::invalid_argument("invalid launch authentication"))?;
+        authentication
+            .validate()
+            .map_err(|_| Status::invalid_argument("invalid launch authentication"))?;
+        if authentication.supervisor.runtime_generation.as_str() != request.generation_id {
+            return Err(Status::invalid_argument("launch generation mismatch"));
+        }
+        let policy = SandboxPolicy::decode(request.policy.as_slice())
+            .map_err(|_| Status::invalid_argument("invalid launch policy"))?;
+        crate::descriptor::validate_offline_policy(&policy)
+            .map_err(|_| Status::invalid_argument("unsupported native policy"))?;
+        let policy_yaml = openshell_policy::serialize_sandbox_policy(&policy)
+            .map_err(|_| Status::invalid_argument("cannot serialize native policy"))?;
+        let request_digest = sha256(
+            &serde_json::to_vec(&(
+                &request.sandbox_id,
+                &request.sandbox_name,
+                &request.runtime_identity,
+                &request.workspace,
+                &request.generation_id,
+                &request.command,
+                &request.policy,
+                &request.log_level,
+            ))
+            .map_err(|_| Status::internal("fingerprint launch request"))?,
+        );
+        let target = HostTarget {
+            sandbox_id: request.sandbox_id.clone(),
+            runtime_identity: request.runtime_identity.clone(),
+        };
+        let mut lease = match self.target(&target)? {
+            Some(lease) => lease,
+            None if provision => {
+                let mut reserved = self
+                    .reserved_uids
+                    .lock()
+                    .map_err(|_| Status::internal("reserved UID registry poisoned"))?;
+                let account = crate::account::allocate(
+                    &self.config.home_root,
+                    self.config.operator_uid,
+                    &reserved,
+                )?;
+                // Retired and pending UIDs remain reserved across every lease
+                // engine. Never release this reservation after a partial error.
+                reserved.insert(account.uid);
+                drop(reserved);
+                let mut lease = Lease {
+                    version: 1,
+                    sandbox_id: request.sandbox_id.clone(),
+                    runtime_identity: request.runtime_identity.clone(),
+                    account,
+                    phase: Phase::AccountPending,
+                    generation: request.generation_id.clone(),
+                    generations: BTreeSet::new(),
+                    launch_epoch: 0,
+                    request_digest: request_digest.clone(),
+                    descriptor: None,
+                    test_nonce: None,
+                    cleanup: None,
+                };
+                persist(&self.config, &lease)?;
+                self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+                if let Err(error) = crate::account::create(&lease.account)
+                    .and_then(|()| prepare_container(&lease.account))
+                {
+                    lease.phase = Phase::Quarantined;
+                    persist(&self.config, &lease)?;
+                    self.leases.insert(lease.sandbox_id.clone(), lease);
+                    return Err(error);
+                }
+                lease.phase = Phase::Stopped;
+                persist(&self.config, &lease)?;
+                self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+                lease
+            }
+            None => return Err(Status::not_found("native account lease not found")),
+        };
+        let epoch = authentication.supervisor.auth_epoch.get();
+        let retry = generation_is_retry(&lease, &request.generation_id, epoch, &request_digest)?;
+        tracing::info!(
+            sandbox_id = %lease.sandbox_id,
+            generation = %request.generation_id,
+            lease_epoch = lease.launch_epoch,
+            request_epoch = epoch,
+            phase = ?lease.phase,
+            retry,
+            "native launch request"
+        );
+        if retry {
+            return self.snapshot(&lease);
+        }
+        if lease.phase != Phase::Stopped || self.live.contains_key(&lease.sandbox_id) {
+            return Err(Status::failed_precondition(
+                "native account is already running",
+            ));
+        }
+        if lease.generations.len() >= 4096 {
+            return Err(Status::resource_exhausted(
+                "native generation history is full",
+            ));
+        }
+        crate::account::verify(&lease.account)?;
+        let uid = DedicatedUid::new(lease.account.uid, self.config.operator_uid)
+            .map_err(|_| Status::failed_precondition("invalid leased UID"))?;
+        if !uid::inspect_uid_processes(uid)
+            .map_err(|_| Status::failed_precondition("cannot inspect leased UID"))?
+            .is_empty()
+        {
+            return Err(Status::failed_precondition(
+                "leased UID still owns processes",
+            ));
+        }
+        lease.generation = request.generation_id.clone();
+        lease.generations.insert(request.generation_id.clone());
+        lease.launch_epoch = epoch;
+        lease.request_digest = request_digest;
+        lease.phase = Phase::Launching;
+        persist(&self.config, &lease)?;
+        self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+        match self.start_process(&mut lease, request, authentication, policy_yaml.as_bytes()) {
+            Ok(process) => {
+                self.live.insert(lease.sandbox_id.clone(), process);
+                lease.phase = Phase::Running;
+                if let Err(error) = persist(&self.config, &lease) {
+                    self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+                    let _ = self.stop(&target);
+                    return Err(error);
+                }
+                self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+                self.snapshot(&lease)
+            }
+            Err(error) => {
+                lease.phase = Phase::Quarantined;
+                persist(&self.config, &lease)?;
+                self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+                // An uncertain launch never becomes retryable merely because
+                // cleanup succeeded. Its generation remains consumed forever.
+                let _ = self.clean_account(&lease);
+                Err(error)
+            }
+        }
+    }
+
+    fn start_process(
+        &mut self,
+        lease: &mut Lease,
+        request: HostLaunchRequest,
+        authentication: SandboxLaunchAuthentication,
+        policy: &[u8],
+    ) -> Result<LiveProcess, Status> {
+        self.config.verify_installed_programs()?;
+        // Authenticate before entering the dedicated bootstrap namespace. The
+        // immutable inherited slot is checked again by the root proof writer.
+        authenticate_system_taskgated()?;
+        // sockaddr_un.sun_path is short on Darwin. Keep runtime sockets under
+        // the short, root-owned control directory rather than the state path.
+        let lease_directory = self
+            .config
+            .socket
+            .parent()
+            .ok_or_else(|| Status::failed_precondition("socket has no parent"))?
+            .join("leases")
+            .join(lease.account.uid.to_string());
+        if !lease_directory.exists() {
+            create_directory(&lease_directory, lease.account.gid, 0o750)?;
+        }
+        crate::account::protected_path(&lease_directory, true)?;
+        let generation_directory = lease_directory.join(Uuid::new_v4().simple().to_string());
+        create_directory(&generation_directory, lease.account.gid, 0o750)?;
+        let runtime = generation_directory.join("run");
+        create_directory(&runtime, lease.account.gid, 0o700)?;
+        chown_owned_directory(&runtime, lease.account.uid, lease.account.gid)?;
+        let runtime_paths = supervisor_runtime_paths(&runtime)?;
+        let policy_path = generation_directory.join("policy.yaml");
+        write_new(&policy_path, policy, lease.account.gid, 0o640)?;
+        let mut tls_paths = Vec::new();
+        for (name, source) in [
+            ("ca.crt", &self.config.tls_ca),
+            ("client.crt", &self.config.tls_cert),
+            ("client.key.fixture", &self.config.tls_key),
+        ] {
+            verify_artifact(source, false)?;
+            let path = generation_directory.join(name);
+            write_new(
+                &path,
+                &bounded_file(&source.path, MAX_FRAME)?,
+                lease.account.gid,
+                0o640,
+            )?;
+            tls_paths.push(path);
+        }
+        let container = container_path(&lease.account);
+        let environment = BTreeMap::from([
+            ("HOME".to_owned(), container.to_string_lossy().into_owned()),
+            (
+                "PATH".to_owned(),
+                "/usr/bin:/bin:/usr/sbin:/sbin".to_owned(),
+            ),
+            ("USER".to_owned(), lease.account.name.clone()),
+            ("LOGNAME".to_owned(), lease.account.name.clone()),
+            ("LANG".to_owned(), "en_US.UTF-8".to_owned()),
+        ]);
+        let descriptor = NativeDescriptor {
+            version: crate::descriptor::DESCRIPTOR_VERSION,
+            sandbox_id: lease.sandbox_id.clone(),
+            generation: authentication.supervisor.runtime_generation.clone(),
+            session_id: authentication.supervisor.session_id,
+            uid: lease.account.uid,
+            gid: lease.account.gid,
+            runner: self.config.runner.path.clone(),
+            runner_sha256: self.config.runner.sha256.clone(),
+            container_dir: container.clone(),
+            policy_path,
+            policy_sha256: sha256(policy),
+            environment,
+            profile: crate::descriptor::NativeProfileIdentity::pinned()
+                .map_err(|_| Status::failed_precondition("unsupported strict profile"))?,
+            inherit_helper_sha256: self.config.inherit_helper.sha256.clone(),
+            helper_sha256: self.config.helper.sha256.clone(),
+            supervisor_sha256: self.config.supervisor.sha256.clone(),
+            preflight_control_sha256: self.config.preflight_control.sha256.clone(),
+            assurance: self.config.assurance.clone(),
+        };
+        descriptor.validate(self.config.operator_uid).map_err(|_| {
+            Status::failed_precondition("native launch descriptor failed validation")
+        })?;
+        lease.descriptor = Some(descriptor.clone());
+        lease.phase = Phase::Testing;
+        lease.cleanup = None;
+        let test_nonce = Uuid::new_v4().simple().to_string();
+        lease.test_nonce = Some(test_nonce.clone());
+        persist(&self.config, lease)?;
+        self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+        let receipt = crate::cleanup_test::run(
+            &self.config,
+            &lease.account,
+            &descriptor,
+            &test_nonce,
+            self.fence()?,
+        )?;
+        receipt.validate(&descriptor)?;
+        if receipt.test_nonce != test_nonce {
+            return Err(Status::permission_denied(
+                "cleanup receipt names a different test invocation",
+            ));
+        }
+        write_new(
+            &generation_directory.join("cleanup-receipt.json"),
+            &serde_json::to_vec(&receipt)
+                .map_err(|_| Status::internal("encode cleanup receipt"))?,
+            lease.account.gid,
+            0o640,
+        )?;
+        let assurance_socket = generation_directory.join("assurance.sock");
+        check_socket_path(&assurance_socket)?;
+        let listener = bind_assurance_socket(&assurance_socket, lease.account.gid)?;
+        let (assurance_cancel, cancel) = tokio::sync::oneshot::channel();
+        let cleanup = HelperCleanupConfig {
+            socket: assurance_socket,
+            receipt,
+            helper: observed_process(std::process::id() as i32)?,
+            helper_audit_token: current_audit_token()?,
+        };
+        cleanup.validate_helper_identity()?;
+        lease.cleanup = Some(cleanup.clone());
+        lease.test_nonce = None;
+        lease.phase = Phase::Launching;
+        persist(&self.config, lease)?;
+        self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+        let mut tls = tls_paths.into_iter();
+        let launch = SupervisorLaunchConfig {
+            version: 2,
+            task_access_proof_sha256: None,
+            system_taskgated_authenticated: true,
+            operator_uid: self.config.operator_uid,
+            expected_uid: lease.account.uid,
+            expected_gid: lease.account.gid,
+            helper_pid: std::process::id() as i32,
+            sandbox_id: lease.sandbox_id.clone(),
+            sandbox_name: request.sandbox_name,
+            endpoint: self.config.endpoint.clone(),
+            command: request.command,
+            workdir: container.to_string_lossy().into_owned(),
+            timeout_secs: 0,
+            await_main_process_attachment: false,
+            policy_rules: None,
+            policy_data: None,
+            ssh_socket_path: Some(runtime_paths.ssh),
+            health_socket_path: runtime_paths.health,
+            main_exit_marker: runtime_paths.main_exit,
+            descriptor: descriptor.clone(),
+            auth_bundle: authentication.supervisor,
+            tls_ca: tls.next(),
+            tls_cert: tls.next(),
+            tls_key: tls.next(),
+            tls_server_name: Some(self.config.tls_server_name.clone()),
+            ocsf_enabled: false,
+            ocsf_schema: "1.7.0".to_owned(),
+            log_level: if request.log_level.is_empty() {
+                "info".to_owned()
+            } else {
+                request.log_level
+            },
+            cleanup: cleanup.clone(),
+        };
+        let launch_file = launch_fd(&self.config.state_root, &launch)?;
+        let (life_read, life_write) = pipe()?;
+        let (ack_read, ack_write) = pipe()?;
+        fixed_command_with_fence(
+            "/bin/launchctl",
+            &[
+                "bootstrap".into(),
+                format!("user/{}", lease.account.uid).into(),
+            ],
+            Some(self.fence()?),
+        )?;
+        let mut command = Command::new("/bin/launchctl");
+        command.args([
+            "asuser".as_ref(),
+            std::ffi::OsStr::new(&lease.account.uid.to_string()),
+            self.config.helper.path.as_os_str(),
+            "launch-child".as_ref(),
+        ]);
+        // Launch and supervisor diagnostics go to the helper's own log. They
+        // exclude credentials; workloads receive separate pipe-only stdio.
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("LANG", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        inherit_fds(&mut command, &launch_file, &life_read, &ack_write)?;
+        inherit_lease_fence(&mut command, self.fence()?)?;
+        let mut child = spawn_launch_command(command)?;
+        drop(launch_file);
+        drop(life_read);
+        drop(ack_write);
+        let supervisor = match read_supervisor_ack(ack_read, &descriptor, &test_nonce) {
+            Ok(supervisor) => supervisor,
+            Err(error) => {
+                drop(life_write);
+                if child
+                    .try_wait()
+                    .map_err(io_status("inspect failed launch"))?
+                    .is_none()
+                {
+                    let _ = child.kill();
+                }
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+        if child
+            .try_wait()
+            .map_err(io_status("inspect launched supervisor"))?
+            .is_some()
+        {
+            return Err(Status::failed_precondition(
+                "supervisor exited during platform launch",
+            ));
+        }
+        // Successful exec is enough to return Create. Waiting for gateway Ready
+        // here deadlocks a gateway that is itself waiting for Create to return.
+        Ok(LiveProcess {
+            child,
+            _liveness: life_write,
+            supervisor,
+            cleanup,
+            nonces: BTreeSet::new(),
+            pending_assurance: Some(PendingAssurance {
+                listener,
+                cancel,
+                sandbox_id: lease.sandbox_id.clone(),
+                generation: lease.generation.clone(),
+            }),
+            _assurance_cancel: assurance_cancel,
+        })
+    }
+
+    fn stop(&mut self, target: &HostTarget) -> Result<(), Status> {
+        let Some(mut lease) = self.target(target)? else {
+            return Ok(());
+        };
+        if lease.phase == Phase::Retired {
+            return Ok(());
+        }
+        if lease.phase == Phase::Stopped && !self.live.contains_key(&lease.sandbox_id) {
+            crate::account::verify(&lease.account)?;
+            let uid = DedicatedUid::new(lease.account.uid, self.config.operator_uid)
+                .map_err(|_| Status::data_loss("invalid lease UID"))?;
+            if uid::inspect_uid_processes(uid)
+                .map_err(|_| Status::failed_precondition("cannot verify stopped account"))?
+                .is_empty()
+            {
+                return Ok(());
+            }
+        }
+        lease.phase = Phase::Quarantined;
+        persist(&self.config, &lease)?;
+        self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+        if let Some(mut process) = self.live.remove(&lease.sandbox_id) {
+            drop(process._liveness);
+            if process
+                .child
+                .try_wait()
+                .map_err(io_status("inspect owned launcher"))?
+                .is_none()
+            {
+                // This is the unreaped child object, never a recovered PID.
+                let _ = process.child.kill();
+            }
+            let _ = process.child.wait();
+        }
+        self.clean_account(&lease)?;
+        lease.phase = Phase::Stopped;
+        persist(&self.config, &lease)?;
+        self.leases.insert(lease.sandbox_id.clone(), lease);
+        Ok(())
+    }
+
+    fn clean_account(&self, lease: &Lease) -> Result<(), Status> {
+        cleanup_lease_processes(
+            &self.config,
+            &lease.account,
+            &CleanupAuthority::for_lease(lease),
+            self.fence()?,
+        )
+    }
+
+    fn take_assurance_listeners(&mut self) -> Vec<PendingAssurance> {
+        self.live
+            .values_mut()
+            .filter_map(|process| process.pending_assurance.take())
+            .collect()
+    }
+
+    fn assure(
+        &mut self,
+        sandbox_id: &str,
+        generation: &str,
+        peer: &ProcessIdentity,
+        request: AssuranceRequest,
+    ) -> Result<crate::backend::NativeCleanupEvidence, Status> {
+        let lease = self
+            .leases
+            .get(sandbox_id)
+            .ok_or_else(|| Status::permission_denied("assurance lease is absent"))?;
+        let descriptor = lease
+            .descriptor
+            .as_ref()
+            .ok_or_else(|| Status::failed_precondition("assurance lease lacks a descriptor"))?;
+        let process = self
+            .live
+            .get_mut(sandbox_id)
+            .ok_or_else(|| Status::failed_precondition("supervisor monitor is not registered"))?;
+        let receipt = &process.cleanup.receipt;
+        if lease.phase != Phase::Running
+            || lease.generation != generation
+            || descriptor.generation.as_str() != generation
+        {
+            return Err(Status::permission_denied(
+                "cleanup assurance generation is not running",
+            ));
+        }
+        validate_assurance_request(
+            &request,
+            descriptor,
+            receipt,
+            &process.supervisor,
+            peer,
+            &process.nonces,
+        )?;
+        // The owned Child prevents PID reuse for the wrapper. The separately
+        // observed supervisor may have a different PID, so check its birth time
+        // against the credential-drop acknowledgement before issuing a proof.
+        if process
+            .child
+            .try_wait()
+            .map_err(io_status("inspect assurance controller"))?
+            .is_some()
+            || observed_process(process.supervisor.pid as i32)? != process.supervisor
+        {
+            return Err(Status::failed_precondition(
+                "supervisor monitor no longer has a live controller",
+            ));
+        }
+        let helper = observed_process(std::process::id() as i32)?;
+        process.cleanup.validate_helper_identity()?;
+        if helper != process.cleanup.helper || helper.uid != 0 || helper.gid != 0 {
+            return Err(Status::permission_denied("root helper identity changed"));
+        }
+        process
+            .cleanup
+            .helper_audit_token
+            .validate_peer(current_audit_token()?)?;
+        process.nonces.insert(request.nonce.clone());
+        Ok(crate::backend::NativeCleanupEvidence {
+            receipt: receipt.clone(),
+            watcher: WatcherProof {
+                version: 1,
+                nonce: request.nonce,
+                descriptor_sha256: request.descriptor_sha256,
+                receipt_sha256: request.receipt_sha256,
+                helper,
+                supervisor: process.supervisor.clone(),
+                generation: generation.to_owned(),
+                session_id: descriptor.session_id,
+            },
+        })
+    }
+
+    fn reap(&mut self) -> Result<(), Status> {
+        let mut exited = Vec::new();
+        for (id, process) in &mut self.live {
+            let launcher_exited = process
+                .child
+                .try_wait()
+                .map_err(io_status("monitor owned supervisor child"))?
+                .is_some();
+            // launchctl may keep a distinct parent process. Observe the real
+            // supervisor as well; a wrapper's survival must not retain a lease.
+            let supervisor_live = observed_process(process.supervisor.pid as i32)
+                .is_ok_and(|identity| identity == process.supervisor);
+            if launcher_exited || !supervisor_live {
+                exited.push(id.clone());
+            }
+        }
+        for id in exited {
+            let Some(lease) = self.leases.get(&id) else {
+                return Err(Status::data_loss("live process has no account lease"));
+            };
+            self.stop(&HostTarget {
+                sandbox_id: id,
+                runtime_identity: lease.runtime_identity.clone(),
+            })?;
+        }
+        if self.last_recovery_attempt.elapsed() >= Duration::from_secs(10) {
+            self.last_recovery_attempt = std::time::Instant::now();
+            let pending: Vec<Lease> = self
+                .leases
+                .values()
+                .filter(|lease| {
+                    lease.phase == Phase::Quarantined
+                        && lease.descriptor.is_some()
+                        && !self.live.contains_key(&lease.sandbox_id)
+                })
+                .cloned()
+                .collect();
+            for mut lease in pending {
+                // Startup may have observed a surviving root worker and kept
+                // quarantine only in memory. The fresh operation fence now
+                // permits persisting revocation before any cleanup worker runs.
+                persist(&self.config, &lease)?;
+                if self.clean_account(&lease).is_ok() {
+                    lease.phase = Phase::Stopped;
+                    persist(&self.config, &lease)?;
+                    self.leases.insert(lease.sandbox_id.clone(), lease);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn serve_assurance(pending: PendingAssurance, engine: Arc<LeaseSlot<Engine>>) {
+    let PendingAssurance {
+        listener,
+        mut cancel,
+        sandbox_id,
+        generation,
+    } = pending;
+    let listener = match UnixListener::from_std(listener) {
+        Ok(listener) => listener,
+        Err(_) => {
+            tracing::error!("cleanup assurance listener could not start");
+            return;
+        }
+    };
+    let connections = Arc::new(tokio::sync::Semaphore::new(4));
+    loop {
+        let accepted = tokio::select! {
+            _ = &mut cancel => return,
+            result = listener.accept() => result,
+        };
+        let Ok((mut stream, _)) = accepted else {
+            tracing::error!("cleanup assurance accept failed");
+            return;
+        };
+        let Ok(permit) = connections.clone().try_acquire_owned() else {
+            continue;
+        };
+        let Ok(peer) = socket_peer_identity(&stream) else {
+            continue;
+        };
+        let engine = engine.clone();
+        let sandbox_id = sandbox_id.clone();
+        let generation = generation.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let result = match read_frame::<AssuranceRequest>(&mut stream).await {
+                Ok(request) => {
+                    run_lease_operation(engine, move |state| {
+                        state.assure(&sandbox_id, &generation, &peer, request)
+                    })
+                    .await
+                }
+                Err(error) => Err(error),
+            };
+            let response = match result {
+                Ok(evidence) => AssuranceResponse::Evidence(evidence),
+                Err(error) => {
+                    tracing::warn!(code = ?error.code(), message = error.message(), "cleanup assurance challenge failed");
+                    AssuranceResponse::Error {
+                        code: error.code() as i32,
+                        message: error.message().to_owned(),
+                    }
+                }
+            };
+            if write_frame(&mut stream, &response).await.is_ok() {
+                // The supervisor re-reads this socket's peer audit token after
+                // the response. Darwin fails that query once the peer closes,
+                // so hold the connection until the client closes it.
+                let mut closed = [0_u8; 1];
+                let _ = tokio::time::timeout(IO_TIMEOUT, stream.read(&mut closed)).await;
+            }
+        });
+    }
+}
+
+fn container_path(account: &crate::account::AccountLease) -> PathBuf {
+    account
+        .home
+        .join("Library/Containers/org.openshell.appsandbox.runner/Data")
+}
+
+struct SupervisorRuntimePaths {
+    ssh: PathBuf,
+    health: PathBuf,
+    main_exit: PathBuf,
+}
+
+fn check_socket_path(path: &Path) -> Result<(), Status> {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if !path.is_absolute() || bytes.contains(&0) || bytes.len() >= DARWIN_SOCKET_PATH_BYTES {
+        return Err(Status::failed_precondition(
+            "Unix socket path exceeds Darwin capacity or is not absolute",
+        ));
+    }
+    Ok(())
+}
+
+fn supervisor_runtime_paths(runtime: &Path) -> Result<SupervisorRuntimePaths, Status> {
+    let paths = SupervisorRuntimePaths {
+        ssh: runtime.join("ssh.sock"),
+        health: runtime.join("health.sock"),
+        main_exit: runtime.join("main.exit"),
+    };
+    check_socket_path(&paths.ssh)?;
+    check_socket_path(&paths.health)?;
+    Ok(paths)
+}
+fn chown_owned_directory(path: &Path, uid: u32, gid: u32) -> Result<(), Status> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(io_status("open owned directory"))?;
+    let metadata = file
+        .metadata()
+        .map_err(io_status("inspect owned directory"))?;
+    if !metadata.is_dir() || metadata.mode() & 0o077 != 0 {
+        return Err(Status::failed_precondition(
+            "owned directory is not private",
+        ));
+    }
+    // SAFETY: ownership changes apply to the already-opened directory object.
+    if unsafe { libc::fchown(file.as_raw_fd(), uid, gid) } != 0 {
+        return Err(io_status("set directory identity")(
+            std::io::Error::last_os_error(),
+        ));
+    }
+    Ok(())
+}
+fn prepare_container(account: &crate::account::AccountLease) -> Result<(), Status> {
+    // This runs only immediately after creating a fresh, no-login account and
+    // before any process adopts its credentials. openat never follows links.
+    let mut directory = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&account.home)
+        .map_err(io_status("open fresh account home"))?;
+    for component in [
+        c"Library",
+        c"Containers",
+        c"org.openshell.appsandbox.runner",
+        c"Data",
+    ] {
+        // SAFETY: the parent FD and NUL-terminated fixed component are valid.
+        if unsafe { libc::mkdirat(directory.as_raw_fd(), component.as_ptr(), 0o700) } != 0 {
+            return Err(io_status("create fresh app container")(
+                std::io::Error::last_os_error(),
+            ));
+        }
+        // SAFETY: openat returns a new FD; O_NOFOLLOW excludes a final symlink.
+        let fd = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                component.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io_status("open fresh app container")(
+                std::io::Error::last_os_error(),
+            ));
+        }
+        // SAFETY: fd was newly returned by openat and ownership transfers here.
+        directory = unsafe { File::from_raw_fd(fd) };
+        // SAFETY: this FD names the new directory, independent of its pathname.
+        if unsafe { libc::fchown(directory.as_raw_fd(), account.uid, account.gid) } != 0 {
+            return Err(io_status("assign app container")(
+                std::io::Error::last_os_error(),
+            ));
+        }
+    }
+    Ok(())
+}
+fn launch_fd(directory: &Path, launch: &SupervisorLaunchConfig) -> Result<File, Status> {
+    let bytes =
+        serde_json::to_vec(launch).map_err(|_| Status::internal("encode supervisor launch"))?;
+    if bytes.is_empty() || bytes.len() > MAX_FRAME {
+        return Err(Status::resource_exhausted(
+            "supervisor launch exceeds limit",
+        ));
+    }
+    let path = directory.join(format!(".launch-{}", Uuid::new_v4()));
+    write_new(&path, &bytes, 0, 0o600)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path)
+        .map_err(io_status("reopen read-only launch document"))?;
+    std::fs::remove_file(&path).map_err(io_status("unlink launch document"))?;
+    Ok(file)
+}
+pub(crate) fn pipe() -> Result<(File, File), Status> {
+    let mut fds = [-1; 2];
+    // SAFETY: pipe receives two valid output slots; successful FDs are unique.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(io_status("create lifetime pipe")(
+            std::io::Error::last_os_error(),
+        ));
+    }
+    // SAFETY: both descriptors were created by pipe and each transfers once.
+    let read = unsafe { File::from_raw_fd(fds[0]) };
+    let write = unsafe { File::from_raw_fd(fds[1]) };
+    for file in [&read, &write] {
+        // SAFETY: fcntl changes only this owned descriptor's exec inheritance.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io_status("protect pipe inheritance")(
+                std::io::Error::last_os_error(),
+            ));
+        }
+    }
+    Ok((read, write))
+}
+fn duplicate_high(file: &File) -> Result<OwnedFd, Status> {
+    // SAFETY: fcntl creates a distinct descriptor above the destination slots.
+    let fd = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 20) };
+    if fd < 0 {
+        return Err(io_status("duplicate launch descriptor")(
+            std::io::Error::last_os_error(),
+        ));
+    }
+    // SAFETY: the descriptor is newly allocated and uniquely owned.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn duplicate_into_vacant_descriptor(source: &OwnedFd, target: RawFd) -> Result<OwnedFd, Status> {
+    if source.as_raw_fd() < 20 {
+        return Err(Status::permission_denied(
+            "launch proof is not held above reserved descriptors",
+        ));
+    }
+    // SAFETY: F_GETFD only inspects the destination. An occupied descriptor may
+    // still own a lease fence and must never be silently replaced with dup2.
+    if unsafe { libc::fcntl(target, libc::F_GETFD) } >= 0
+        || std::io::Error::last_os_error().raw_os_error() != Some(libc::EBADF)
+    {
+        return Err(Status::permission_denied(
+            "launch proof destination is still occupied",
+        ));
+    }
+    // SAFETY: this runs only in the single-threaded launch worker. The high
+    // source is owned, and the fixed destination was proved closed above.
+    if unsafe { libc::dup2(source.as_raw_fd(), target) } < 0 {
+        return Err(io_status("retain supervisor launch proof")(
+            std::io::Error::last_os_error(),
+        ));
+    }
+    // SAFETY: successful dup2 created a new live descriptor owned here.
+    Ok(unsafe { OwnedFd::from_raw_fd(target) })
+}
+
+fn handoff_launch_proof(source: OwnedFd, supervisor: &ProcessIdentity) -> Result<OwnedFd, Status> {
+    // Recheck every permanent credential through observed_process before any
+    // operation that can populate descriptor6. Root never reaches this handoff.
+    if supervisor.uid == 0
+        || supervisor.gid == 0
+        || observed_process(std::process::id() as i32)? != *supervisor
+    {
+        return Err(Status::permission_denied(
+            "launch proof handoff precedes permanent credential drop",
+        ));
+    }
+    let target =
+        duplicate_into_vacant_descriptor(&source, crate::launch_proof::SUPERVISOR_PROOF_FD)?;
+    // dup2 clears CLOEXEC for this one exec; the high descriptor is never
+    // inherited. The supervisor promptly restores CLOEXEC on its retained copy.
+    drop(source);
+    Ok(target)
+}
+
+pub(crate) fn inherit_fds(
+    command: &mut Command,
+    config: &File,
+    life: &File,
+    ack: &File,
+) -> Result<(), Status> {
+    let config = duplicate_high(config)?;
+    let life = duplicate_high(life)?;
+    let ack = duplicate_high(ack)?;
+    // SAFETY: only async-signal-safe dup2 runs after fork. Sources live in this
+    // closure and are above all destinations, so duplication cannot alias them.
+    unsafe {
+        command.pre_exec(move || {
+            for (source, target) in [
+                (config.as_raw_fd(), 3),
+                (life.as_raw_fd(), 4),
+                (ack.as_raw_fd(), 5),
+            ] {
+                if libc::dup2(source, target) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn spawn_launch_command(mut command: Command) -> Result<Child, Status> {
+    let child = command
+        .spawn()
+        .map_err(io_status("launch dedicated supervisor child"))?;
+    // spawn borrows Command, leaving the pre_exec closure and its duplicated
+    // pipe writers alive in this parent. Close them before waiting for EOF.
+    drop(command);
+    Ok(child)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SupervisorExecAck {
+    version: u32,
+    descriptor_sha256: String,
+    test_nonce: String,
+    supervisor: ProcessIdentity,
+}
+
+fn read_supervisor_ack(
+    mut read: File,
+    descriptor: &NativeDescriptor,
+    test_nonce: &str,
+) -> Result<ProcessIdentity, Status> {
+    let bytes = read_exec_ack_bytes(&mut read, Duration::from_secs(30), 4096)?;
+    let ack: SupervisorExecAck = serde_json::from_slice(&bytes)
+        .map_err(|_| Status::failed_precondition("invalid supervisor exec acknowledgement"))?;
+    if ack.version != 1
+        || ack.descriptor_sha256 != descriptor_digest(descriptor)?
+        || ack.test_nonce != test_nonce
+        || ack.supervisor.uid != descriptor.uid
+        || ack.supervisor.gid != descriptor.gid
+        || ack.supervisor.pid == 0
+        || ack.supervisor.pid > i32::MAX as u32
+        || observed_process(ack.supervisor.pid as i32)? != ack.supervisor
+    {
+        return Err(Status::permission_denied(
+            "supervisor exec acknowledgement has stale credentials",
+        ));
+    }
+    Ok(ack.supervisor)
+}
+
+#[cfg(test)]
+fn read_launch_ack(mut read: File) -> Result<(), Status> {
+    read_launch_ack_before(&mut read, Duration::from_secs(30))
+}
+
+#[cfg(test)]
+fn read_launch_ack_before(read: &mut File, timeout: Duration) -> Result<(), Status> {
+    const SUCCESS: &[u8] = b"appsandbox-supervisor-exec\n";
+    let bytes = read_exec_ack_bytes(read, timeout, SUCCESS.len())?;
+    if bytes != SUCCESS {
+        return Err(Status::failed_precondition(
+            "launchctl did not preserve the authenticated launch descriptors",
+        ));
+    }
+    Ok(())
+}
+
+// Only EOF proves CLOEXEC closed the trusted writer. An exec failure appends
+// an invalid suffix, and a retained writer must time out rather than look ready.
+fn read_exec_ack_bytes(
+    read: &mut File,
+    timeout: Duration,
+    maximum: usize,
+) -> Result<Vec<u8>, Status> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut bytes = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(Status::deadline_exceeded(
+                "supervisor exec acknowledgement timed out",
+            ));
+        }
+        let mut poll = libc::pollfd {
+            fd: read.as_raw_fd(),
+            events: libc::POLLIN | libc::POLLHUP,
+            revents: 0,
+        };
+        // SAFETY: poll receives one initialized descriptor record.
+        let ready =
+            unsafe { libc::poll(&mut poll, 1, left.as_millis().min(i32::MAX as u128) as i32) };
+        if ready < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(io_status("poll exec acknowledgement")(
+                std::io::Error::last_os_error(),
+            ));
+        }
+        if ready == 0 {
+            continue;
+        }
+        let mut chunk = [0; 64];
+        let count = read
+            .read(&mut chunk)
+            .map_err(io_status("read exec acknowledgement"))?;
+        if count == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+        if bytes.len() > maximum {
+            return Err(Status::failed_precondition("supervisor exec failed"));
+        }
+    }
+    Ok(bytes)
+}
+
+/// Run the authenticated root daemon until terminated by its service manager.
+///
+/// # Errors
+/// Fails before listening if installed artifacts or retained account records
+/// cannot be trusted. A failed client cannot cancel a committed host operation.
+pub async fn serve(config: HelperConfig) -> Result<(), Status> {
+    require_root()?;
+    // A daemon outside the qualified system signing-service contract must not
+    // expose a listener that could accept a native launch request.
+    authenticate_system_taskgated()?;
+    let socket = config.socket.clone();
+    let operator_uid = config.operator_uid;
+    let engine = tokio::task::spawn_blocking(move || Engine::open(config))
+        .await
+        .map_err(|_| Status::internal("helper initialization task failed"))??;
+    let registry = Arc::new(EngineRegistry::from_engine(engine));
+    match std::fs::symlink_metadata(&socket) {
+        Ok(metadata) => {
+            use std::os::unix::fs::FileTypeExt;
+            if !metadata.file_type().is_socket() || metadata.uid() != operator_uid {
+                return Err(Status::failed_precondition(
+                    "unexpected control socket object",
+                ));
+            }
+            std::fs::remove_file(&socket).map_err(io_status("remove stale helper socket"))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_status("inspect helper socket")(error)),
+    }
+    let listener = UnixListener::bind(&socket).map_err(io_status("bind root helper socket"))?;
+    let socket_name = std::ffi::CString::new(socket.as_os_str().as_encoded_bytes())
+        .map_err(|_| Status::failed_precondition("invalid socket pathname"))?;
+    // SAFETY: the path names our socket in a protected, root-owned directory.
+    if unsafe { libc::chown(socket_name.as_ptr(), operator_uid, 0) } != 0 {
+        return Err(io_status("assign helper socket")(
+            std::io::Error::last_os_error(),
+        ));
+    }
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+        .map_err(io_status("restrict helper socket"))?;
+    let monitor = registry.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            interval.tick().await;
+            match monitor.scheduler.snapshot() {
+                Ok(slots) => {
+                    for slot in slots {
+                        schedule_lease_monitor(slot, |engine| {
+                            let Some(id) = engine.leases.keys().next().cloned() else {
+                                return Ok(());
+                            };
+                            engine.fenced_operation(&id, |engine| engine.reap())
+                        });
+                    }
+                }
+                Err(_) => tracing::error!("helper lease registry cannot be monitored"),
+            }
+        }
+    });
+    let connections = Arc::new(tokio::sync::Semaphore::new(8));
+    loop {
+        let (mut stream, _) = listener
+            .accept()
+            .await
+            .map_err(io_status("accept helper client"))?;
+        if authenticate_peer(&stream, operator_uid).is_err() {
+            continue;
+        }
+        let Ok(permit) = connections.clone().try_acquire_owned() else {
+            continue;
+        };
+        let registry = registry.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let result = match read_frame::<Request>(&mut stream).await {
+                Ok(request) => dispatch_request(registry, request).await,
+                Err(error) => Err(error),
+            };
+            let response = match result {
+                Ok(response) => response,
+                Err(error) => {
+                    tracing::warn!(code = ?error.code(), message = %error.message(), "helper request failed");
+                    Response::Error {
+                        code: error.code() as i32,
+                        message: error.message().to_owned(),
+                    }
+                }
+            };
+            let _ = write_frame(&mut stream, &response).await;
+        });
+    }
+}
+
+async fn dispatch_request(
+    registry: Arc<EngineRegistry>,
+    request: Request,
+) -> Result<Response, Status> {
+    let id = match &request {
+        Request::Provision(value) | Request::Start(value) => &value.sandbox_id,
+        Request::Inspect(value) | Request::Stop(value) | Request::Delete(value) => {
+            &value.sandbox_id
+        }
+    }
+    .clone();
+    let slot = registry.slot(&id)?;
+    let (response, pending) = run_lease_operation(slot.clone(), move |state| {
+        let response = state.fenced_operation(&id, |state| state.request(request));
+        Ok((response, state.take_assurance_listeners()))
+    })
+    .await?;
+    // Running is already persisted and this lease's mutex has been released.
+    // A challenge can now run even while another lease remains in Testing.
+    for listener in pending {
+        tokio::spawn(serve_assurance(listener, slot.clone()));
+    }
+    response
+}
+
+fn installed_lease(config: &HelperConfig, sandbox_id: &str) -> Result<Lease, Status> {
+    if !logical_name(sandbox_id) {
+        return Err(Status::invalid_argument("invalid cleanup lease identifier"));
+    }
+    let path = config
+        .state_root
+        .join("leases")
+        .join(format!("{sandbox_id}.json"));
+    let lease: Lease = serde_json::from_slice(&bounded_file(&path, MAX_FRAME)?)
+        .map_err(|_| Status::data_loss("invalid cleanup lease"))?;
+    if lease.version != 1
+        || lease.sandbox_id != sandbox_id
+        || !lease.account.home.starts_with(&config.home_root)
+    {
+        return Err(Status::data_loss("cleanup lease identity mismatch"));
+    }
+    crate::account::verify(&lease.account)?;
+    Ok(lease)
+}
+
+/// Recover only the root-persisted test generation in a fresh helper process.
+pub(crate) fn cleanup_test_context(
+    sandbox_id: &str,
+    nonce: &str,
+) -> Result<
+    (
+        HelperConfig,
+        crate::account::AccountLease,
+        NativeDescriptor,
+        LeaseFence,
+    ),
+    Status,
+> {
+    let config = HelperConfig::load_installed()?;
+    let fence = LeaseFence::inherited(&config, sandbox_id)?;
+    let (account, descriptor) = validate_cleanup_test_context(&config, sandbox_id, nonce, &fence)?;
+    Ok((config, account, descriptor, fence))
+}
+
+pub(crate) fn validate_cleanup_test_context(
+    config: &HelperConfig,
+    sandbox_id: &str,
+    nonce: &str,
+    fence: &LeaseFence,
+) -> Result<(crate::account::AccountLease, NativeDescriptor), Status> {
+    fence.validate(config, sandbox_id)?;
+    let lease = installed_lease(config, sandbox_id)?;
+    if lease.phase != Phase::Testing
+        || !valid_nonce(nonce)
+        || lease.test_nonce.as_deref() != Some(nonce)
+    {
+        return Err(Status::permission_denied(
+            "cleanup test is not the active leased generation",
+        ));
+    }
+    let descriptor = lease
+        .descriptor
+        .ok_or_else(|| Status::failed_precondition("cleanup test lacks a descriptor"))?;
+    descriptor
+        .validate(config.operator_uid)
+        .map_err(|_| Status::failed_precondition("cleanup test descriptor is invalid"))?;
+    if descriptor.sandbox_id != sandbox_id
+        || descriptor.generation.as_str() != lease.generation
+        || descriptor.uid != lease.account.uid
+        || descriptor.gid != lease.account.gid
+        || descriptor.runner != config.runner.path
+        || descriptor.runner_sha256 != config.runner.sha256
+        || descriptor.inherit_helper_sha256 != config.inherit_helper.sha256
+        || descriptor.helper_sha256 != config.helper.sha256
+        || descriptor.supervisor_sha256 != config.supervisor.sha256
+        || descriptor.preflight_control_sha256 != config.preflight_control.sha256
+        || descriptor.assurance != config.assurance
+    {
+        return Err(Status::permission_denied(
+            "cleanup test descriptor differs from its installation",
+        ));
+    }
+    Ok((lease.account, descriptor))
+}
+
+/// Revoke launch admission and clean the complete lease UID using one path.
+///
+/// Production cleanup and disposable supervisor-loss tests call this function.
+/// Root revokes the bootstrap domain but never signals a recovered PID. A fresh
+/// installed worker permanently adopts the lease credentials before signaling.
+pub(crate) fn cleanup_lease_processes(
+    config: &HelperConfig,
+    account: &crate::account::AccountLease,
+    authority: &CleanupAuthority,
+    fence: &LeaseFence,
+) -> Result<(), Status> {
+    require_root()?;
+    fence.validate(config, &authority.sandbox_id)?;
+    let lease = installed_lease(config, &authority.sandbox_id)?;
+    authority.validate(&lease)?;
+    if &lease.account != account
+        || !matches!(
+            lease.phase,
+            Phase::Testing | Phase::Quarantined | Phase::Stopped
+        )
+    {
+        return Err(Status::permission_denied(
+            "cleanup requires an inactive verified lease",
+        ));
+    }
+    let domain_revocation = fixed_command_with_fence(
+        "/bin/launchctl",
+        &["bootout".into(), format!("user/{}", account.uid).into()],
+        Some(fence),
+    );
+    verify_artifact(&config.helper, true)?;
+    let executable = config
+        .helper
+        .path
+        .to_str()
+        .ok_or_else(|| Status::failed_precondition("non-UTF8 helper path"))?;
+    let mut arguments = vec![
+        "cleanup".into(),
+        "--sandbox-id".into(),
+        authority.sandbox_id.clone().into(),
+        "--generation".into(),
+        authority.generation.clone().into(),
+    ];
+    if let Some(nonce) = &authority.test_nonce {
+        arguments.extend(["--test-nonce".into(), nonce.clone().into()]);
+    }
+    fixed_command_with_fence(executable, &arguments, Some(fence))?;
+    let uid = DedicatedUid::new(account.uid, config.operator_uid)
+        .map_err(|_| Status::data_loss("invalid cleanup UID"))?;
+    for _ in 0..100 {
+        if uid::inspect_uid_processes(uid)
+            .map_err(|_| Status::failed_precondition("cannot prove cleanup completion"))?
+            .is_empty()
+        {
+            // An empty process set cannot compensate for failure to revoke a
+            // launch source. Keep that uncertainty visible to the lease owner.
+            return domain_revocation.map(|_| ());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(Status::failed_precondition(
+        "dedicated UID still has processes after cleanup",
+    ))
+}
+
+/// Permanently adopt a verified lease in a fresh cleanup process, then signal.
+///
+/// # Errors
+/// An altered account, invalid lease phase, incomplete inspection, or failed
+/// credential drop leaves the lease quarantined. Call before creating threads.
+pub fn cleanup(sandbox_id: &str, generation: &str, test_nonce: Option<&str>) -> Result<(), Status> {
+    let config = HelperConfig::load_installed()?;
+    let fence = LeaseFence::inherited(&config, sandbox_id)?;
+    let lease = installed_lease(&config, sandbox_id)?;
+    CleanupAuthority {
+        sandbox_id: sandbox_id.to_owned(),
+        generation: generation.to_owned(),
+        test_nonce: test_nonce.map(str::to_owned),
+    }
+    .validate(&lease)?;
+    if !matches!(
+        lease.phase,
+        Phase::Testing | Phase::Quarantined | Phase::Stopped
+    ) {
+        return Err(Status::failed_precondition("cleanup lease is not revoked"));
+    }
+    let uid = DedicatedUid::new(lease.account.uid, config.operator_uid)
+        .map_err(|_| Status::data_loss("invalid cleanup identity"))?;
+    uid::drop_and_kill(uid, lease.account.gid).map_err(|error| {
+        Status::failed_precondition(format!("dedicated cleanup failed: {error}"))
+    })?;
+    drop(fence);
+    Ok(())
+}
+
+fn inherited_file(fd: RawFd, fifo: bool) -> Result<File, Status> {
+    let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: fstat receives valid storage; only initialized output is read.
+    if unsafe { libc::fstat(fd, metadata.as_mut_ptr()) } != 0 {
+        return Err(io_status("inspect launch descriptor")(
+            std::io::Error::last_os_error(),
+        ));
+    }
+    // SAFETY: fstat initialized the structure after returning success.
+    let metadata = unsafe { metadata.assume_init() };
+    let expected = if fifo { libc::S_IFIFO } else { libc::S_IFREG };
+    // SAFETY: F_GETFL only reads the descriptor's status flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    // This worker is still root. For an anonymous pipe Darwin reports the
+    // caller's UID, so pipe ownership is not evidence of its creator. The
+    // authenticated launch file and fixed inherited FD establish provenance.
+    if metadata.st_uid != 0
+        || metadata.st_mode & libc::S_IFMT != expected
+        || flags < 0
+        || flags & libc::O_ACCMODE != libc::O_RDONLY
+        || (!fifo
+            && (metadata.st_mode & 0o077 != 0
+                || metadata.st_nlink != 0
+                || metadata.st_size <= 0
+                || metadata.st_size as u64 > MAX_FRAME as u64))
+    {
+        return Err(Status::permission_denied(
+            "launch descriptor is not root-authenticated",
+        ));
+    }
+    // SAFETY: this hidden child takes ownership of each fixed inherited FD once.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// Enter a dedicated bootstrap context, drop credentials, then exec supervisor.
+///
+/// This hidden mode runs before any thread or async runtime exists. launchctl
+/// changes bootstrap context only; this worker clears groups and all UID/GID
+/// credentials explicitly and verifies them before executing the fixed binary.
+///
+/// # Errors
+/// Fails closed if launchctl loses any required FD, a lease changes, or the
+/// account is not permanently adopted. No workload command runs as root.
+pub fn launch_child() -> Result<(), Status> {
+    let config = HelperConfig::load_installed()?;
+    let mut input = inherited_file(3, false)?;
+    let life = inherited_file(4, true)?;
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut input)
+        .take(MAX_FRAME as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_status("read supervisor launch"))?;
+    let mut launch: SupervisorLaunchConfig = serde_json::from_slice(&bytes)
+        .map_err(|_| Status::invalid_argument("invalid supervisor launch document"))?;
+    let fence = LeaseFence::inherited(&config, &launch.sandbox_id)?;
+    let lease = installed_lease(&config, &launch.sandbox_id)?;
+    launch.cleanup.receipt.validate(&launch.descriptor)?;
+    launch.cleanup.validate_helper_identity()?;
+    let retained_cleanup = lease
+        .cleanup
+        .as_ref()
+        .ok_or_else(|| Status::permission_denied("launch lease lacks measured cleanup"))?;
+    if launch.version != 2
+        || launch.task_access_proof_sha256.is_some()
+        || !launch.system_taskgated_authenticated
+        || lease.phase != Phase::Launching
+        || launch.operator_uid != config.operator_uid
+        || lease.account.uid != launch.expected_uid
+        || lease.account.gid != launch.expected_gid
+        || lease.generation != launch.auth_bundle.runtime_generation.as_str()
+        || launch.cleanup.socket != retained_cleanup.socket
+        || launch.cleanup.helper != retained_cleanup.helper
+        || launch.cleanup.helper_audit_token != retained_cleanup.helper_audit_token
+        || launch.cleanup.receipt.digest()? != retained_cleanup.receipt.digest()?
+        || launch.cleanup.helper.uid != 0
+        || launch.cleanup.helper.gid != 0
+        || launch.cleanup.helper.pid > i32::MAX as u32
+        || observed_process(launch.cleanup.helper.pid as i32)? != launch.cleanup.helper
+        || lease
+            .descriptor
+            .as_ref()
+            .map(|descriptor| descriptor.encode().map(|d| d.payload))
+            .transpose()
+            .map_err(|_| Status::data_loss("invalid lease descriptor"))?
+            != Some(
+                launch
+                    .descriptor
+                    .encode()
+                    .map_err(|_| Status::invalid_argument("invalid launch descriptor"))?
+                    .payload,
+            )
+    {
+        return Err(Status::permission_denied(
+            "supervisor launch does not match its root lease",
+        ));
+    }
+    // launchctl may preserve its own process as the immediate parent. Derive
+    // that PID here and verify root; never assume asuser behaves like exec.
+    // SAFETY: getppid has no pointer arguments or side effects.
+    let parent = unsafe { libc::getppid() };
+    let identity = uid::inspect_process(parent)
+        .map_err(|_| Status::permission_denied("cannot inspect privileged launch parent"))?;
+    if identity.real_uid != 0 || identity.effective_uid != 0 || identity.saved_uid != 0 {
+        return Err(Status::permission_denied(
+            "supervisor launch parent is not root",
+        ));
+    }
+    launch.helper_pid = parent;
+    // This process keeps its PID and birth time through credential drop and
+    // exec. Only the expected credentials change in the sealed proof record.
+    let mut supervisor = observed_process(std::process::id() as i32)?;
+    supervisor.uid = launch.expected_uid;
+    supervisor.gid = launch.expected_gid;
+    let proof = crate::launch_proof::RootNativeLaunchProof::create(
+        &config.state_root,
+        &launch.descriptor,
+        launch.cleanup.helper_audit_token,
+        &supervisor,
+        launch.system_taskgated_authenticated,
+    )
+    .map_err(|_| Status::permission_denied("cannot seal native launch proof"))?;
+    launch.task_access_proof_sha256 = Some(proof.digest().to_owned());
+    let replacement = launch_fd(&config.state_root, &launch)?;
+    // SAFETY: dup2 duplicates a live FD onto fixed descriptor3. This worker is
+    // single-threaded and still owns input3; forget that stale owner afterward.
+    if unsafe { libc::dup2(replacement.as_raw_fd(), 3) } < 0 {
+        return Err(io_status("replace launch document")(
+            std::io::Error::last_os_error(),
+        ));
+    }
+    std::mem::forget(input);
+    // Keep 3 and4 across exec, but close acknowledgement5 only on exec success.
+    for fd in [3, 4] {
+        // SAFETY: these live descriptors are the authenticated launch inputs.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } < 0 {
+            return Err(io_status("retain launch descriptor")(
+                std::io::Error::last_os_error(),
+            ));
+        }
+    }
+    // SAFETY: fd5 was inherited from the root daemon as the launch ack writer.
+    if unsafe { libc::fcntl(5, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(io_status("protect exec acknowledgement")(
+            std::io::Error::last_os_error(),
+        ));
+    }
+    let uid = DedicatedUid::new(lease.account.uid, config.operator_uid)
+        .map_err(|_| Status::data_loss("invalid launch identity"))?;
+    drop_credentials(uid, lease.account.gid)?;
+    // Root restart cannot advance this lease while we could still adopt its
+    // UID later. After permanent adoption, the complete UID sweep covers us.
+    // No supervisor or untrusted descendant inherits the root operation fence.
+    drop(fence);
+    // The root proof remained high and CLOEXEC while descriptor6 held the
+    // generation fence. Never replace that slot until its owner has closed it.
+    let proof = handoff_launch_proof(proof.into_fd(), &supervisor)?;
+    // SAFETY: one owned inherited FD is transferred into this local writer.
+    let mut ack = unsafe { File::from_raw_fd(5) };
+    let acknowledgement = SupervisorExecAck {
+        version: 1,
+        descriptor_sha256: descriptor_digest(&launch.descriptor)?,
+        test_nonce: launch.cleanup.receipt.test_nonce.clone(),
+        supervisor: observed_process(std::process::id() as i32)?,
+    };
+    let acknowledgement = serde_json::to_vec(&acknowledgement)
+        .map_err(|_| Status::internal("encode supervisor exec acknowledgement"))?;
+    ack.write_all(&acknowledgement)
+        .map_err(io_status("acknowledge credential drop"))?;
+    let error = Command::new(&config.supervisor.path)
+        .args(["--launch-fd", "3", "--parent-liveness-fd", "4"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("LANG", "C")
+        .env("HOME", &lease.account.home)
+        .exec();
+    let _ = ack.write_all(b"exec-failed\n");
+    drop(proof);
+    drop(life);
+    Err(io_status("exec installed supervisor")(error))
+}
+
+pub(crate) fn drop_credentials(uid: DedicatedUid, gid: u32) -> Result<(), Status> {
+    require_root()?;
+    if gid != uid.get() {
+        return Err(Status::permission_denied(
+            "launch requires matched dedicated UID and GID",
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut task = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+        // SAFETY: proc_pidinfo receives exact storage for PROC_PIDTASKINFO.
+        let count = unsafe {
+            libc::proc_pidinfo(
+                std::process::id() as i32,
+                libc::PROC_PIDTASKINFO,
+                0,
+                task.as_mut_ptr().cast(),
+                std::mem::size_of::<libc::proc_taskinfo>() as i32,
+            )
+        };
+        if count != std::mem::size_of::<libc::proc_taskinfo>() as i32 {
+            return Err(Status::failed_precondition(
+                "cannot verify single-threaded launch worker",
+            ));
+        }
+        // SAFETY: the exact record size was returned and initialized by kernel.
+        if unsafe { task.assume_init() }.pti_threadnum != 1 {
+            return Err(Status::failed_precondition(
+                "launch worker already has multiple threads",
+            ));
+        }
+        // SAFETY: credential mutations happen only in this freshly exec'd,
+        // verified single-threaded root process, before any workload execution.
+        if unsafe { libc::setgroups(0, std::ptr::null()) } != 0
+            || unsafe { libc::setgid(gid) } != 0
+            || unsafe { libc::setuid(uid.get()) } != 0
+        {
+            return Err(io_status("drop dedicated launch credentials")(
+                std::io::Error::last_os_error(),
+            ));
+        }
+        uid::verify_current_credentials(uid, gid).map_err(|_| {
+            Status::permission_denied("dedicated launch credentials did not become permanent")
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err(Status::unimplemented("dedicated launch requires macOS"))
+}
+
+#[cfg(test)]
+#[allow(clippy::panic)] // Closures assert that a forbidden recovery path is never reached.
+mod tests {
+    use super::*;
+
+    #[test]
+    fn taskgated_match_rejects_unrelated_dead_and_mixed_rights() {
+        const SEND: u32 = 1 << 16;
+        assert!(taskgated_ports_match(123, SEND, 123, SEND));
+        for (endpoint, endpoint_type, inherited, inherited_type) in [
+            (123, SEND, 124, SEND),
+            (0, SEND, 0, SEND),
+            (u32::MAX, SEND, u32::MAX, SEND),
+            (123, SEND | (1 << 17), 123, SEND),
+            (123, SEND, 123, SEND | (1 << 17)),
+            (123, 1 << 18, 123, 1 << 18),
+            (123, 1 << 20, 123, 1 << 20),
+        ] {
+            assert!(!taskgated_ports_match(
+                endpoint,
+                endpoint_type,
+                inherited,
+                inherited_type
+            ));
+        }
+    }
+
+    #[test]
+    fn security_framework_uuid_rejects_ambiguous_and_malformed_commands() -> Result<(), Status> {
+        let expected = [7_u8; 16];
+        let mut command = Vec::from(0x1b_u32.to_le_bytes());
+        command.extend_from_slice(&24_u32.to_le_bytes());
+        command.extend_from_slice(&expected);
+        assert_eq!(macho_image_uuid(&command, 1)?, expected);
+        assert!(macho_image_uuid(&command, 0).is_err());
+        assert!(macho_image_uuid(&command, 2).is_err());
+        assert!(macho_image_uuid(&command[..23], 1).is_err());
+        let mut duplicate = command.clone();
+        duplicate.extend_from_slice(&command);
+        assert!(macho_image_uuid(&duplicate, 2).is_err());
+        for size in [0_u32, 7, 16, 25, u32::MAX] {
+            let mut changed = command.clone();
+            changed[4..8].copy_from_slice(&size.to_le_bytes());
+            assert!(macho_image_uuid(&changed, 1).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn proof_handoff_preserves_an_occupied_generation_fence()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (fence, path) = tempfile::NamedTempFile::new()?.into_parts();
+        lock_fence_file(&fence)?;
+        let next_operation = OpenOptions::new().read(true).write(true).open(&path)?;
+        let original = File::open("/dev/null")?;
+        let proof = duplicate_high(&original)?;
+        assert!(duplicate_into_vacant_descriptor(&proof, fence.as_raw_fd()).is_err());
+        assert!(lock_fence_file(&next_operation).is_err());
+        drop(fence);
+        assert!(lock_fence_file(&next_operation).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn audit_token_wire_roundtrip_preserves_every_word() {
+        let words = [0, u32::MAX, 2, 3, 4, 5, 6, 7];
+        assert_eq!(HelperAuditToken::from_wire_words(words).wire_words(), words);
+    }
+
+    #[test]
+    fn cleanup_config_requires_complete_audit_token() -> Result<(), Box<dyn std::error::Error>> {
+        let (_, receipt) = cleanup_fixture()?;
+        let config = HelperCleanupConfig {
+            socket: PathBuf::from("/private/var/lib/test/assurance.sock"),
+            receipt,
+            helper: ProcessIdentity {
+                pid: 1,
+                start_time_micros: 1,
+                uid: 0,
+                gid: 0,
+            },
+            helper_audit_token: HelperAuditToken {
+                words: [u32::MAX; 8],
+            },
+        };
+        let value = serde_json::to_value(&config)?;
+        assert!(serde_json::from_value::<HelperCleanupConfig>(value.clone()).is_ok());
+        let mut missing = value.clone();
+        missing
+            .as_object_mut()
+            .ok_or("configuration fixture is not an object")?
+            .remove("helper_audit_token");
+        assert!(serde_json::from_value::<HelperCleanupConfig>(missing).is_err());
+        for malformed in [
+            serde_json::json!(null),
+            serde_json::json!([]),
+            serde_json::json!({}),
+            serde_json::json!({"words": [0, 0, 0, 0, 0, 0, 0]}),
+            serde_json::json!({"words": [0, 0, 0, 0, 0, 0, 0, 0, 0]}),
+            serde_json::json!({"words": [-1, 0, 0, 0, 0, 0, 0, 0]}),
+            serde_json::json!({"words": [4294967296_u64, 0, 0, 0, 0, 0, 0, 0]}),
+            serde_json::json!({"words": ["0", 0, 0, 0, 0, 0, 0, 0]}),
+            serde_json::json!({"words": [0, 0, 0, 0, 0, 0, 0, 0], "extra": 1}),
+        ] {
+            let mut invalid = value.clone();
+            invalid["helper_audit_token"] = malformed;
+            assert!(serde_json::from_value::<HelperCleanupConfig>(invalid).is_err());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cleanup_audit_token_rejects_changed_identity_and_pid_generation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let token = current_audit_token()?;
+        let process = observed_process(std::process::id() as i32)?;
+        token.validate_process(&process)?;
+        token.validate_peer(token)?;
+        let mut wrong = process.clone();
+        wrong.pid = 0;
+        assert!(token.validate_process(&wrong).is_err());
+        wrong = process.clone();
+        wrong.start_time_micros = 0;
+        assert!(token.validate_process(&wrong).is_err());
+        wrong = process.clone();
+        wrong.uid ^= 1;
+        assert!(token.validate_process(&wrong).is_err());
+        wrong = process.clone();
+        wrong.gid ^= 1;
+        assert!(token.validate_process(&wrong).is_err());
+
+        // Mutate every opaque word without assigning meanings to its offset.
+        // The BSM accessor identifies which mutation changes PID generation.
+        // SAFETY: the public accessor consumes a complete token by value.
+        let original_version = unsafe { audit_token_to_pidversion(token) };
+        let mut changed_version_checked = false;
+        for index in 0..token.words.len() {
+            let mut changed = token;
+            changed.words[index] ^= 1;
+            assert!(token.validate_peer(changed).is_err());
+            // SAFETY: the public accessor consumes a complete token by value.
+            if unsafe { audit_token_to_pidversion(changed) } != original_version {
+                changed_version_checked = true;
+                // A version-only mutation can preserve PID and credentials;
+                // document consistency alone is therefore not peer identity.
+                assert!(changed.validate_process(&process).is_ok());
+            }
+        }
+        assert!(changed_version_checked);
+
+        let (_, receipt) = cleanup_fixture()?;
+        let mut config = HelperCleanupConfig {
+            socket: PathBuf::from("/private/var/lib/test/assurance.sock"),
+            receipt,
+            helper: process,
+            helper_audit_token: token,
+        };
+        config.helper.uid = 1;
+        assert!(config.validate_helper_identity().is_err());
+        config.helper.uid = 0;
+        config.helper.gid = 1;
+        assert!(config.validate_helper_identity().is_err());
+        config.helper.gid = 0;
+        config.helper_audit_token = HelperAuditToken {
+            words: [u32::MAX; 8],
+        };
+        assert!(config.validate_helper_identity().is_err());
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn cleanup_socket_token_matches_current_task() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::Builder::new()
+            .prefix("asb-peer-")
+            .tempdir_in("/private/tmp")?;
+        let socket = directory.path().join("peer.sock");
+        let token = current_audit_token()?;
+        let listener = UnixListener::bind(&socket)?;
+        let (client, server) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::try_join!(UnixStream::connect(&socket), async {
+                listener.accept().await.map(|(stream, _)| stream)
+            })
+        })
+        .await??;
+        // Both ends belong to this ordinary process. The public socket token
+        // must match task_info byte-for-byte, without any process-list query.
+        token.validate_peer(socket_peer_audit_token(&client)?)?;
+        token.validate_peer(socket_peer_audit_token(&server)?)?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn scheduler_cleans_lost_supervisor_while_other_launch_is_paused()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct ScheduledLease {
+            supervisor_alive: Arc<AtomicBool>,
+            other_launch_paused: Arc<AtomicBool>,
+            cleanup: Option<tokio::sync::oneshot::Sender<bool>>,
+        }
+        let scheduler = LeaseScheduler {
+            slots: std::sync::Mutex::new(BTreeMap::new()),
+        };
+        let paused = Arc::new(AtomicBool::new(false));
+        let alive = Arc::new(AtomicBool::new(true));
+        let (cleaned, cleanup_result) = tokio::sync::oneshot::channel();
+        let testing = scheduler.get_or_insert("a-testing", || ScheduledLease {
+            supervisor_alive: Arc::new(AtomicBool::new(true)),
+            other_launch_paused: paused.clone(),
+            cleanup: None,
+        })?;
+        let running = scheduler.get_or_insert("z-running", || ScheduledLease {
+            supervisor_alive: alive.clone(),
+            other_launch_paused: paused.clone(),
+            cleanup: Some(cleaned),
+        })?;
+        let same_running = scheduler.get_or_insert("z-running", || ScheduledLease {
+            supervisor_alive: alive.clone(),
+            other_launch_paused: paused.clone(),
+            cleanup: None,
+        })?;
+        assert!(Arc::ptr_eq(&running, &same_running));
+        let slots = scheduler.snapshot()?;
+        let (entered, entry_result) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let launch = tokio::spawn(run_lease_operation(testing, move |state| {
+            state.other_launch_paused.store(true, Ordering::Release);
+            let _ = entered.send(());
+            let result = released.recv_timeout(Duration::from_secs(3));
+            state.other_launch_paused.store(false, Ordering::Release);
+            result.map_err(|_| Status::deadline_exceeded("test launch pause was not released"))
+        }));
+        let entered = tokio::time::timeout(Duration::from_secs(1), entry_result).await;
+        let challenge = tokio::time::timeout(
+            Duration::from_millis(300),
+            run_lease_operation(running, |state| {
+                Ok(state.supervisor_alive.load(Ordering::Acquire))
+            }),
+        )
+        .await;
+        alive.store(false, Ordering::Release);
+        // The sorted snapshot schedules the busy Testing lease first. The
+        // production monitor dispatcher must still service the running lease.
+        for slot in slots {
+            schedule_lease_monitor(slot, |state| {
+                if !state.supervisor_alive.load(Ordering::Acquire)
+                    && let Some(cleaned) = state.cleanup.take()
+                {
+                    let _ = cleaned.send(state.other_launch_paused.load(Ordering::Acquire));
+                }
+                Ok(())
+            });
+        }
+        let cleaned_while_paused =
+            tokio::time::timeout(Duration::from_millis(300), cleanup_result).await;
+        // Always release and join the blocked operation before any result
+        // assertion, including when a scheduling regression causes a timeout.
+        let _ = release.send(());
+        let launch_result = launch.await;
+        assert!(matches!(entered, Ok(Ok(()))));
+        assert!(matches!(challenge, Ok(Ok(true))));
+        assert!(matches!(cleaned_while_paused, Ok(Ok(true))));
+        assert!(matches!(launch_result, Ok(Ok(()))));
+        Ok(())
+    }
+
+    #[test]
+    fn inherited_fence_blocks_reuse_until_final_root_actor_exits()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (file, path) = tempfile::NamedTempFile::new()?.into_parts();
+        lock_fence_file(&file)?;
+        let fence = LeaseFence {
+            file,
+            sandbox_id: "sandbox".to_owned(),
+        };
+        let stale_root = fence.file.try_clone()?;
+        let next_operation = OpenOptions::new().read(true).write(true).open(&path)?;
+        let launch = File::open("/dev/null")?;
+        let (life_read, life_write) = pipe()?;
+        let (mut ack_read, ack_write) = pipe()?;
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                "printf 'appsandbox-supervisor-exec\\n' >&5; exec 5>&-; read -r done <&4",
+            ])
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        inherit_fds(&mut command, &launch, &life_read, &ack_write)?;
+        inherit_lease_fence(&mut command, &fence)?;
+        let mut child = spawn_launch_command(command)?;
+        drop(launch);
+        drop(life_read);
+        drop(ack_write);
+        let acknowledgement = read_launch_ack_before(&mut ack_read, Duration::from_secs(2));
+        drop(fence);
+        let stale_root_blocks = lock_fence_file(&next_operation).is_err();
+        drop(stale_root);
+        let inherited_worker_blocks = lock_fence_file(&next_operation).is_err();
+        // This ordinary-user child models the root worker's descriptor
+        // lifetime. It performs no credential or installed-state mutation.
+        drop(life_write);
+        child.wait()?;
+        let final_exit_releases = lock_fence_file(&next_operation).is_ok();
+        assert!(acknowledgement.is_ok());
+        assert!(stale_root_blocks);
+        assert!(inherited_worker_blocks);
+        assert!(final_exit_releases);
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_authority_rejects_replaced_generation_and_test_nonce() {
+        let mut current = lease(Phase::Testing);
+        current.test_nonce = Some("old-test".to_owned());
+        let authority = CleanupAuthority::for_lease(&current);
+        assert!(authority.validate(&current).is_ok());
+        let mut next_generation = current.clone();
+        next_generation.generation = "next".to_owned();
+        assert!(authority.validate(&next_generation).is_err());
+        current.test_nonce = Some("new-test".to_owned());
+        assert!(authority.validate(&current).is_err());
+    }
+
+    fn cleanup_fixture() -> Result<(NativeDescriptor, CleanupReceipt), Box<dyn std::error::Error>> {
+        let descriptor = NativeDescriptor {
+            version: crate::descriptor::DESCRIPTOR_VERSION,
+            sandbox_id: Uuid::new_v4().to_string(),
+            generation: openshell_core::sandbox_generation::SandboxGenerationId::parse(
+                "g0000000000000001",
+            )?,
+            session_id: openshell_core::SandboxSessionId::new(),
+            uid: 62000,
+            gid: 62000,
+            runner: PathBuf::from(INSTALL_ROOT).join(RUNNER_RELATIVE_PATH),
+            runner_sha256: "a".repeat(64),
+            inherit_helper_sha256: "b".repeat(64),
+            helper_sha256: "c".repeat(64),
+            supervisor_sha256: "d".repeat(64),
+            preflight_control_sha256: "e".repeat(64),
+            assurance: NativeAssuranceHashes {
+                native_probe: "a".repeat(64),
+                native_ls: "b".repeat(64),
+                native_capabilities: "c".repeat(64),
+                inherited_probe: "d".repeat(64),
+                inherited_ls: "e".repeat(64),
+                inherited_capabilities: "f".repeat(64),
+                handler_executable: "1".repeat(64),
+                handler_info_plist: "2".repeat(64),
+                handler_code_resources: "3".repeat(64),
+            },
+            profile: crate::descriptor::NativeProfileIdentity::pinned()?,
+            container_dir: PathBuf::from("/private/var/lib/test-container"),
+            policy_path: PathBuf::from("/Library/OpenShell/policy.yaml"),
+            policy_sha256: "f".repeat(64),
+            environment: BTreeMap::new(),
+        };
+        let mut receipt = CleanupReceipt {
+            version: 1,
+            descriptor_sha256: descriptor_digest(&descriptor)?,
+            test_nonce: Uuid::new_v4().simple().to_string(),
+            uid: descriptor.uid,
+            gid: descriptor.gid,
+            generation: descriptor.generation.as_str().to_owned(),
+            session_id: descriptor.session_id,
+            cases: vec![
+                CleanupCase {
+                    kind: CleanupCaseKind::SupervisorLoss,
+                    controller: ProcessIdentity {
+                        pid: 101,
+                        start_time_micros: 100,
+                        uid: 62000,
+                        gid: 62000,
+                    },
+                    controller_exit_code: None,
+                    controller_exit_signal: Some(libc::SIGKILL),
+                    descendants: vec![ProcessIdentity {
+                        pid: 102,
+                        start_time_micros: 101,
+                        uid: 62000,
+                        gid: 62000,
+                    }],
+                    elapsed_millis: 20,
+                    remaining_uid_processes: Vec::new(),
+                },
+                CleanupCase {
+                    kind: CleanupCaseKind::HelperLoss,
+                    controller: ProcessIdentity {
+                        pid: 103,
+                        start_time_micros: 102,
+                        uid: 0,
+                        gid: 0,
+                    },
+                    controller_exit_code: None,
+                    controller_exit_signal: Some(libc::SIGKILL),
+                    descendants: vec![ProcessIdentity {
+                        pid: 104,
+                        start_time_micros: 103,
+                        uid: 62000,
+                        gid: 62000,
+                    }],
+                    elapsed_millis: 20,
+                    remaining_uid_processes: Vec::new(),
+                },
+            ],
+            transcript_sha256: String::new(),
+        };
+        receipt.transcript_sha256 = receipt.digest()?;
+        Ok((descriptor, receipt))
+    }
+
+    #[test]
+    fn cleanup_receipt_rejects_rehashed_incomplete_measurements()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (descriptor, receipt) = cleanup_fixture()?;
+        receipt.validate(&descriptor)?;
+        for mutation in 0..6 {
+            let mut invalid = receipt.clone();
+            match mutation {
+                0 => invalid.cases[1].kind = CleanupCaseKind::SupervisorLoss,
+                1 => invalid.cases[0].controller.gid = 0,
+                2 => invalid.cases[0].controller_exit_signal = None,
+                3 => invalid.cases[1].elapsed_millis = 10_001,
+                4 => {
+                    invalid.cases[0].remaining_uid_processes = invalid.cases[0].descendants.clone()
+                }
+                _ => invalid.cases[0].descendants[0].start_time_micros = 0,
+            }
+            // Rehashing cannot turn missing or contradictory observations into
+            // a complete measurement, even inside a root-authenticated frame.
+            invalid.transcript_sha256 = invalid.digest()?;
+            assert!(invalid.validate(&descriptor).is_err());
+        }
+        let mut changed_descriptor = descriptor.clone();
+        changed_descriptor.supervisor_sha256 = "0".repeat(64);
+        assert!(receipt.validate(&changed_descriptor).is_err());
+        changed_descriptor = descriptor;
+        changed_descriptor.assurance.native_probe = "0".repeat(64);
+        assert!(receipt.validate(&changed_descriptor).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn assurance_challenge_rejects_replay_wrong_peer_and_stale_session()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (descriptor, receipt) = cleanup_fixture()?;
+        let supervisor = ProcessIdentity {
+            pid: 100,
+            start_time_micros: 98,
+            uid: 62000,
+            gid: 62000,
+        };
+        let request = AssuranceRequest {
+            version: 1,
+            nonce: Uuid::new_v4().simple().to_string(),
+            descriptor_sha256: descriptor_digest(&descriptor)?,
+            receipt_sha256: receipt.digest()?,
+            generation: descriptor.generation.as_str().to_owned(),
+            session_id: descriptor.session_id,
+        };
+        let empty = BTreeSet::new();
+        validate_assurance_request(
+            &request,
+            &descriptor,
+            &receipt,
+            &supervisor,
+            &supervisor,
+            &empty,
+        )?;
+        let used = BTreeSet::from([request.nonce.clone()]);
+        assert!(
+            validate_assurance_request(
+                &request,
+                &descriptor,
+                &receipt,
+                &supervisor,
+                &supervisor,
+                &used
+            )
+            .is_err()
+        );
+        let mut reused_pid = supervisor.clone();
+        reused_pid.start_time_micros += 1;
+        assert!(
+            validate_assurance_request(
+                &request,
+                &descriptor,
+                &receipt,
+                &supervisor,
+                &reused_pid,
+                &empty
+            )
+            .is_err()
+        );
+        let mut same_uid = supervisor.clone();
+        same_uid.pid += 1;
+        assert!(
+            validate_assurance_request(
+                &request,
+                &descriptor,
+                &receipt,
+                &supervisor,
+                &same_uid,
+                &empty
+            )
+            .is_err()
+        );
+        let mut stale = request.clone();
+        stale.session_id = openshell_core::SandboxSessionId::new();
+        assert!(
+            validate_assurance_request(
+                &stale,
+                &descriptor,
+                &receipt,
+                &supervisor,
+                &supervisor,
+                &empty
+            )
+            .is_err()
+        );
+        stale = request.clone();
+        stale.generation = "g0000000000000002".to_owned();
+        assert!(
+            validate_assurance_request(
+                &stale,
+                &descriptor,
+                &receipt,
+                &supervisor,
+                &supervisor,
+                &empty
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn typed_exec_ack_rejects_pid_reuse_and_exec_failure_suffix()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut descriptor, receipt) = cleanup_fixture()?;
+        let current = observed_process(std::process::id() as i32)?;
+        descriptor.uid = current.uid;
+        descriptor.gid = current.gid;
+        let mut ack = SupervisorExecAck {
+            version: 1,
+            descriptor_sha256: descriptor_digest(&descriptor)?,
+            test_nonce: receipt.test_nonce.clone(),
+            supervisor: current.clone(),
+        };
+        let (reader, mut writer) = pipe()?;
+        writer.write_all(&serde_json::to_vec(&ack)?)?;
+        drop(writer);
+        assert_eq!(
+            read_supervisor_ack(reader, &descriptor, &receipt.test_nonce)?,
+            current
+        );
+        ack.supervisor.start_time_micros += 1;
+        let (reader, mut writer) = pipe()?;
+        writer.write_all(&serde_json::to_vec(&ack)?)?;
+        drop(writer);
+        assert!(read_supervisor_ack(reader, &descriptor, &receipt.test_nonce).is_err());
+        ack.supervisor = current;
+        let (reader, mut writer) = pipe()?;
+        writer.write_all(&serde_json::to_vec(&ack)?)?;
+        writer.write_all(b"exec-failed\n")?;
+        drop(writer);
+        assert!(read_supervisor_ack(reader, &descriptor, &receipt.test_nonce).is_err());
+        Ok(())
+    }
+
+    fn lease(phase: Phase) -> Lease {
+        Lease {
+            version: 1,
+            sandbox_id: "sandbox".to_owned(),
+            runtime_identity: "runtime".to_owned(),
+            account: crate::account::AccountLease {
+                uid: 62000,
+                gid: 62000,
+                name: "_osasb62000".to_owned(),
+                generated_uid: Uuid::new_v4().to_string(),
+                group_generated_uid: Uuid::new_v4().to_string(),
+                home: PathBuf::from("/unused/test-home"),
+            },
+            phase,
+            generation: "current".to_owned(),
+            generations: BTreeSet::from(["old".to_owned(), "current".to_owned()]),
+            launch_epoch: 1,
+            request_digest: "digest".to_owned(),
+            descriptor: None,
+            test_nonce: None,
+            cleanup: None,
+        }
+    }
+
+    #[test]
+    fn completed_removal_candidate_keeps_launch_and_history_gates()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut candidate = lease(Phase::Quarantined);
+        candidate.generations.clear();
+        assert!(completed_removal_candidate(&candidate, false));
+        assert!(!completed_removal_candidate(&candidate, true));
+        for phase in [
+            Phase::AccountPending,
+            Phase::Stopped,
+            Phase::Testing,
+            Phase::Running,
+            Phase::Retired,
+        ] {
+            let mut changed = candidate.clone();
+            changed.phase = phase;
+            assert!(!completed_removal_candidate(&changed, false));
+        }
+        let mut changed = candidate.clone();
+        changed.generations.insert("retained-generation".into());
+        assert!(!completed_removal_candidate(&changed, false));
+        changed = candidate.clone();
+        changed.test_nonce = Some("retained-nonce".into());
+        assert!(!completed_removal_candidate(&changed, false));
+        let (descriptor, receipt) = cleanup_fixture()?;
+        changed = candidate.clone();
+        changed.descriptor = Some(descriptor);
+        assert!(!completed_removal_candidate(&changed, false));
+        changed = candidate;
+        changed.cleanup = Some(HelperCleanupConfig {
+            socket: "/private/unused/cleanup.sock".into(),
+            receipt,
+            helper: ProcessIdentity {
+                pid: 1,
+                start_time_micros: 1,
+                uid: 0,
+                gid: 0,
+            },
+            helper_audit_token: HelperAuditToken { words: [0; 8] },
+        });
+        assert!(!completed_removal_candidate(&changed, false));
+        Ok(())
+    }
+
+    #[test]
+    fn completed_removal_delete_skips_stop_only_after_every_proof_and_persistence() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let proven = verify_completed_removal(
+            || {
+                events.borrow_mut().push("account");
+                Ok(true)
+            },
+            || {
+                events.borrow_mut().push("domain");
+                Ok(UserDomainState::Absent)
+            },
+            || panic!("absent domain must not be revoked"),
+        )
+        .expect("complete proofs");
+        let recovered = persist_completed_removal(proven, || {
+            events.borrow_mut().push("persist retired");
+            Ok(())
+        });
+        let response = complete_delete_request(recovered, || {
+            events.borrow_mut().push("ordinary stop");
+            // This reproduces the previous unconditional Stop failure after
+            // Directory Services deletion had already completed.
+            Err(Status::failed_precondition(
+                "existing account verification failed",
+            ))
+        });
+        assert!(matches!(response, Ok(Response::Done)));
+        assert_eq!(
+            *events.borrow(),
+            ["account", "domain", "account", "domain", "persist retired"]
+        );
+    }
+
+    #[test]
+    fn completed_removal_present_pair_uses_ordinary_delete_without_domain_probe() {
+        let ordinary = std::cell::Cell::new(false);
+        let recovered = verify_completed_removal(
+            || Ok(false),
+            || panic!("no domain probe for present account"),
+            || panic!("no domain revocation for present account"),
+        );
+        assert!(matches!(
+            complete_delete_request(recovered, || {
+                ordinary.set(true);
+                Ok(())
+            }),
+            Ok(Response::Done)
+        ));
+        assert!(ordinary.get());
+    }
+
+    #[test]
+    fn completed_removal_present_domain_requires_revocation_and_fresh_absence() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let mut domains = [
+            UserDomainState::Present,
+            UserDomainState::Absent,
+            UserDomainState::Absent,
+        ]
+        .into_iter();
+        let proven = verify_completed_removal(
+            || {
+                events.borrow_mut().push("account");
+                Ok(true)
+            },
+            || {
+                events.borrow_mut().push("domain");
+                Ok(domains.next().expect("exact domain observations"))
+            },
+            || {
+                events.borrow_mut().push("bootout");
+                Ok(())
+            },
+        )
+        .expect("present domain was removed and absence rechecked");
+        assert!(
+            persist_completed_removal(proven, || {
+                events.borrow_mut().push("persist retired");
+                Ok(())
+            })
+            .expect("retirement persisted")
+        );
+        assert_eq!(
+            *events.borrow(),
+            [
+                "account",
+                "domain",
+                "account",
+                "bootout",
+                "domain",
+                "account",
+                "domain",
+                "persist retired"
+            ]
+        );
+        assert!(domains.next().is_none());
+    }
+
+    #[test]
+    fn completed_removal_rechecks_account_before_revoking_present_domain() {
+        for changed in [
+            Ok(false),
+            Err(Status::unavailable("UUID or UID inventory incomplete")),
+        ] {
+            let mut observations = [Ok(true), changed].into_iter();
+            let result = verify_completed_removal(
+                || observations.next().expect("exact account observations"),
+                || Ok(UserDomainState::Present),
+                || panic!("changed account proof must prevent bootout"),
+            );
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn completed_removal_revocation_failure_or_remaining_domain_never_retires() {
+        for (states, accounts, revocation_failed, expected_domain_calls) in [
+            (vec![UserDomainState::Present], vec![true, true], true, 1),
+            (
+                vec![UserDomainState::Present, UserDomainState::Present],
+                vec![true, true],
+                false,
+                2,
+            ),
+            (
+                vec![
+                    UserDomainState::Present,
+                    UserDomainState::Absent,
+                    UserDomainState::Present,
+                ],
+                vec![true, true, true],
+                false,
+                3,
+            ),
+            (
+                vec![UserDomainState::Present, UserDomainState::Absent],
+                vec![true, true, false],
+                false,
+                2,
+            ),
+        ] {
+            let mut states = states.into_iter();
+            let mut accounts = accounts.into_iter();
+            let domain_calls = std::cell::Cell::new(0);
+            let revoked = std::cell::Cell::new(false);
+            let proven = verify_completed_removal(
+                || Ok(accounts.next().expect("exact account observations")),
+                || {
+                    domain_calls.set(domain_calls.get() + 1);
+                    Ok(states.next().expect("exact domain observations"))
+                },
+                || {
+                    revoked.set(true);
+                    if revocation_failed {
+                        Err(Status::permission_denied("bootout denied"))
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            assert!(revoked.get());
+            assert_eq!(domain_calls.get(), expected_domain_calls);
+            assert!(
+                complete_delete_request(proven, || panic!(
+                    "recovery failure must not fall through to Stop"
+                ))
+                .is_err()
+            );
+        }
+        // A failed query after successful bootout remains unknown. The
+        // command's success cannot replace an actual absent-domain response.
+        let mut states = [
+            Ok(UserDomainState::Present),
+            Err(Status::unavailable("post-bootout query incomplete")),
+        ]
+        .into_iter();
+        assert!(
+            verify_completed_removal(
+                || Ok(true),
+                || states.next().expect("exact domain observations"),
+                || Ok(()),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn completed_removal_unknown_changed_and_persist_failure_never_return_done() {
+        let mut cases = Vec::new();
+        cases.push(verify_completed_removal(
+            || Err(Status::unavailable("incomplete directory evidence")),
+            || Ok(UserDomainState::Absent),
+            || panic!("no revocation without account proof"),
+        ));
+        cases.push(verify_completed_removal(
+            || Ok(true),
+            || Err(Status::permission_denied("domain unknown")),
+            || panic!("no revocation for an unknown domain"),
+        ));
+        let mut calls = 0;
+        cases.push(verify_completed_removal(
+            || {
+                calls += 1;
+                Ok(calls == 1)
+            },
+            || Ok(UserDomainState::Absent),
+            || panic!("absent domain must not be revoked"),
+        ));
+        let mut domain_calls = 0;
+        cases.push(verify_completed_removal(
+            || Ok(true),
+            || {
+                domain_calls += 1;
+                if domain_calls == 1 {
+                    Ok(UserDomainState::Absent)
+                } else {
+                    Err(Status::unavailable("domain changed"))
+                }
+            },
+            || panic!("absent domain must not be revoked"),
+        ));
+        cases.push(persist_completed_removal(true, || {
+            Err(Status::internal("persist failed"))
+        }));
+        for recovered in cases {
+            let ordinary = std::cell::Cell::new(false);
+            assert!(
+                complete_delete_request(recovered, || {
+                    ordinary.set(true);
+                    Ok(())
+                })
+                .is_err()
+            );
+            assert!(!ordinary.get());
+        }
+        let persisted = std::cell::Cell::new(false);
+        assert_eq!(
+            persist_completed_removal(false, || {
+                persisted.set(true);
+                Ok(())
+            })
+            .ok(),
+            Some(false)
+        );
+        assert!(!persisted.get());
+    }
+
+    fn domain_observation(code: i32, stdout: &[u8], stderr: &[u8]) -> LaunchctlObservation {
+        LaunchctlObservation {
+            code,
+            stdout: stdout.to_vec(),
+            stderr: stderr.to_vec(),
+        }
+    }
+
+    fn system_domain_fixture(entries: &str) -> Vec<u8> {
+        format!(
+            "system = {{\n\ttype = system\n\thandle = 0\n\t\tcreator = launchd[1]\n\tcreator euid = 0\n\tsubdomains = {{\n{entries}\t}}\n\tservices = {{\n\t\tPRIVATE_SERVICE\n\t}}\n}}\n"
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn completed_removal_domain_requires_complete_system_snapshots_and_operator_control() {
+        let uid = DedicatedUid::new(62001, 502).expect("dedicated fixture");
+        for (entries, expected) in [
+            ("\t\tuser/502\n\t\tuser/62001\n", UserDomainState::Present),
+            ("\t\tuser/502\n\t\tuser/62000\n", UserDomainState::Absent),
+            ("\t\tuser/502\n\t\tuser/620010\n", UserDomainState::Absent),
+        ] {
+            let bytes = system_domain_fixture(entries);
+            let snapshot = domain_observation(0, &bytes, b"");
+            assert_eq!(
+                classify_user_domain(uid, 502, &snapshot, &snapshot).ok(),
+                Some(expected)
+            );
+            for bad in [
+                domain_observation(1, &bytes, b""),
+                domain_observation(112, b"", b"Bad request.\n"),
+                domain_observation(0, &bytes, b"PRIVATE_WARNING"),
+                domain_observation(0, b"", b""),
+                domain_observation(0, &system_domain_fixture(""), b""),
+                domain_observation(0, &system_domain_fixture("\t\tuser/501\n"), b""),
+            ] {
+                assert!(classify_user_domain(uid, 502, &bad, &snapshot).is_err());
+                assert!(classify_user_domain(uid, 502, &snapshot, &bad).is_err());
+            }
+        }
+        let present = domain_observation(
+            0,
+            &system_domain_fixture("\t\tuser/502\n\t\tuser/62001\n"),
+            b"",
+        );
+        let absent = domain_observation(0, &system_domain_fixture("\t\tuser/502\n"), b"");
+        for (first, last) in [(&present, &absent), (&absent, &present)] {
+            let error = classify_user_domain(uid, 502, first, last)
+                .expect_err("a changing target is unknown");
+            assert!(error.message().contains("presence changed"));
+        }
+    }
+
+    #[test]
+    fn completed_removal_domain_rejects_incomplete_or_ambiguous_system_structure() {
+        let valid = system_domain_fixture("\t\tuser/502\n\t\tuser/62001\n");
+        for end in 0..valid.len() {
+            assert!(
+                system_snapshot_users(&valid[..end], 502).is_err(),
+                "a truncated snapshot must fail at byte {end}"
+            );
+        }
+        let text = std::str::from_utf8(&valid).expect("ASCII fixture");
+        for malformed in [
+            text.replace("system = {", "user/62001 = {"),
+            format!("{text}extra\n"),
+            format!(
+                "{}\t}}\n",
+                text.strip_suffix("}\n").expect("fixture root close")
+            ),
+            format!(
+                "{}\topaque = payload}}\n",
+                text.strip_suffix("}\n").expect("fixture root close")
+            ),
+            text.replace("\ttype = system\n", ""),
+            text.replace("\thandle = 0\n", "\thandle = 1\n"),
+            text.replace("creator = launchd[1]", "creator = other[2]"),
+            text.replace(
+                "\tcreator euid = 0\n",
+                "\tcreator euid = 0\n\tcreator euid = 0\n",
+            ),
+            text.replace("\tsubdomains = {", "\tother = {"),
+            text.replace(
+                "\tservices = {\n",
+                "\tsubdomains = {\n\t\tuser/502\n\t}\n\tservices = {\n",
+            ),
+            text.replace("\tservices = {", "\tservices = {\n\t\textra = {"),
+            text.replace("\tservices = {", "\tservices = {\n}\n"),
+            text.replace("\t\tPRIVATE_SERVICE", "\tPRIVATE_SERVICE"),
+            text.replace("\t\tPRIVATE_SERVICE", "\t\tPRIVATE{SERVICE"),
+            text.replace(
+                "\tsubdomains = {\n\t\tuser/502\n\t\tuser/62001\n\t}",
+                "\touter = {\n\t\tsubdomains = {\n\t\t\tuser/502\n\t\t\tuser/62001\n\t\t}\n\t}",
+            ),
+            text.replace("\t\tuser/62001\n", "\t\tuser/62001\r\n"),
+            text.replace("\t\tuser/62001\n", "\t\tuser/62001\0\n"),
+        ] {
+            assert!(system_snapshot_users(malformed.as_bytes(), 502).is_err());
+        }
+        let mut invalid_utf8 = valid;
+        invalid_utf8[0] = 0xff;
+        assert!(system_snapshot_users(&invalid_utf8, 502).is_err());
+        assert!(system_snapshot_users(&vec![b'x'; MAX_FRAME - 1], 502).is_err());
+    }
+
+    #[test]
+    fn completed_removal_domain_rejects_ambiguous_or_noncanonical_subdomain_entries() {
+        for entry in [
+            "\t\tuser/502\n",
+            "\t\tuser/062001\n",
+            "\t\tuser/+62001\n",
+            "\t\tuser/-1\n",
+            "\t\tuser/4294967296\n",
+            "\t\tuser/62001/service\n",
+            "\t\tuser/62001 trailing\n",
+            "\t\tUser/62001\n",
+            "\t\tunknown/62001\n",
+            "\t\tpid/0\n",
+            "\t\tuser/62001 = {\n",
+            "\t\t\tuser/62001\n",
+            "\tuser/62001\n",
+            "\n",
+        ] {
+            let bytes = system_domain_fixture(&format!("\t\tuser/502\n{entry}"));
+            assert!(system_snapshot_users(&bytes, 502).is_err(), "{entry:?}");
+        }
+        let users = system_snapshot_users(
+            &system_domain_fixture(
+                "\t\tuser/502\n\t\tpid/62001\n\t\tgui/501\n\t\tloginwindow/99\n",
+            ),
+            502,
+        )
+        .expect("supported non-user children");
+        assert_eq!(users, BTreeSet::from([502]));
+    }
+
+    #[test]
+    fn completed_removal_domain_diagnostics_identify_structure_without_inventory() {
+        let uid = DedicatedUid::new(62001, 502).expect("dedicated fixture");
+        let valid = domain_observation(0, &system_domain_fixture("\t\tuser/502\n"), b"");
+        let invalid = domain_observation(
+            0,
+            &system_domain_fixture("\t\tuser/502\n\t\tPRIVATE_MALFORMED\n"),
+            b"",
+        );
+        for (first, last, position) in [
+            (&invalid, &valid, "initial system snapshot"),
+            (&valid, &invalid, "final system snapshot"),
+        ] {
+            let error = classify_user_domain(uid, 502, first, last)
+                .expect_err("malformed inventory cannot prove absence");
+            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+            assert!(error.message().contains(position));
+            assert!(error.message().contains("subdomain entry is malformed"));
+            assert!(!error.message().contains("PRIVATE"));
+            assert!(error.message().len() < 256);
+        }
+    }
+
+    #[test]
+    fn completed_removal_revocation_command_and_diagnostics_are_exact() {
+        assert!(verify_domain_revocation_command(&domain_observation(0, b"", b"")).is_ok());
+        for (code, stdout, stderr) in [
+            (1, b"".as_slice(), b"PRIVATE_DENIAL".as_slice()),
+            (112, b"".as_slice(), b"".as_slice()),
+            (0, b"PRIVATE_STDOUT".as_slice(), b"".as_slice()),
+            (0, b"".as_slice(), b"PRIVATE_WARNING".as_slice()),
+        ] {
+            let error = verify_domain_revocation_command(&domain_observation(code, stdout, stderr))
+                .expect_err("unexpected command response");
+            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+            assert!(error.message().contains("user revocation failed"));
+            assert!(error.message().contains(&format!("exit={code}")));
+            assert!(!error.message().contains("PRIVATE"));
+            assert!(error.message().len() < 256);
+        }
+        let unknown = DomainObservationFailure::BeforeControl.status(&domain_observation(
+            1,
+            b"",
+            b"PRIVATE_DENIAL",
+        ));
+        assert!(unknown.message().contains("initial system snapshot failed"));
+        assert!(!unknown.message().contains("PRIVATE"));
+    }
+
+    #[test]
+    fn completed_removal_commands_select_only_fixed_typed_targets() {
+        assert_eq!(
+            LaunchctlOperation::PrintSystem.arguments(),
+            ["print", "system"]
+        );
+        for raw_uid in [62000, 62001, 62999] {
+            let uid = DedicatedUid::new(raw_uid, 502).expect("dedicated fixture");
+            assert_eq!(
+                LaunchctlOperation::BootoutUser(uid).arguments(),
+                ["bootout".to_owned(), format!("user/{raw_uid}")]
+            );
+        }
+    }
+
+    #[test]
+    fn completed_removal_capture_drains_both_pipes_before_child_exit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "/bin/dd if=/dev/zero bs=65536 count=4 2>/dev/null; /bin/dd if=/dev/zero bs=65536 count=4 1>&2 2>/dev/null; exit 112"])
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let captured = capture_launchctl(child, Duration::from_secs(5))?;
+        assert_eq!(captured.code, 112);
+        assert_eq!(captured.stdout.len(), 4 * 65536);
+        assert_eq!(captured.stderr.len(), 4 * 65536);
+        Ok(())
+    }
+
+    #[test]
+    fn completed_removal_capture_refuses_timeout_overflow_and_signal()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (program, args, timeout, expected) in [
+            (
+                "/bin/sleep",
+                vec!["10"],
+                Duration::from_millis(30),
+                tonic::Code::DeadlineExceeded,
+            ),
+            (
+                "/usr/bin/yes",
+                vec![],
+                Duration::from_secs(5),
+                tonic::Code::ResourceExhausted,
+            ),
+            (
+                "/bin/sh",
+                vec!["-c", "kill -TERM $$"],
+                Duration::from_secs(5),
+                tonic::Code::FailedPrecondition,
+            ),
+        ] {
+            let child = Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            let result = capture_launchctl(child, timeout);
+            assert_eq!(
+                result.err().ok_or("capture unexpectedly succeeded")?.code(),
+                expected
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn completed_generation_retry_never_authorizes_another_launch() {
+        for phase in [Phase::Running, Phase::Stopped] {
+            assert!(matches!(
+                generation_is_retry(&lease(phase), "current", 1, "digest"),
+                Ok(true)
+            ));
+            assert!(generation_is_retry(&lease(phase), "current", 1, "changed").is_err());
+            assert!(generation_is_retry(&lease(phase), "old", 1, "digest").is_err());
+        }
+        assert!(matches!(
+            generation_is_retry(&lease(Phase::Stopped), "fresh", 1, "digest"),
+            Ok(false)
+        ));
+        // A start after stop keeps the generation with a strictly newer epoch.
+        assert!(matches!(
+            generation_is_retry(&lease(Phase::Stopped), "current", 2, "digest"),
+            Ok(false)
+        ));
+        assert!(generation_is_retry(&lease(Phase::Running), "current", 2, "digest").is_err());
+        assert!(generation_is_retry(&lease(Phase::Stopped), "current", 0, "digest").is_err());
+        assert!(generation_is_retry(&lease(Phase::Stopped), "current", 2, "changed").is_err());
+        assert!(generation_is_retry(&lease(Phase::Stopped), "old", 2, "digest").is_err());
+        for phase in [
+            Phase::AccountPending,
+            Phase::Testing,
+            Phase::Launching,
+            Phase::Quarantined,
+            Phase::Retired,
+        ] {
+            assert!(generation_is_retry(&lease(phase), "current", 1, "digest").is_err());
+            assert!(generation_is_retry(&lease(phase), "fresh", 1, "digest").is_err());
+        }
+    }
+
+    #[test]
+    fn operator_protocol_rejects_host_identity_and_paths() {
+        for value in ["..", "../other", "/private/var", "sandbox\nname", "", "a.b"] {
+            assert!(!logical_name(value));
+        }
+        assert!(logical_name("sandbox-123_abc"));
+        let unknown_uid =
+            br#"{"operation":"inspect","input":{"sandbox_id":"x","runtime_identity":"y","uid":0}}"#;
+        assert!(serde_json::from_slice::<Request>(unknown_uid).is_err());
+        let unknown_outer = br#"{"operation":"inspect","input":{"sandbox_id":"x","runtime_identity":"y"},"host_path":"/"}"#;
+        assert!(serde_json::from_slice::<Request>(unknown_outer).is_err());
+    }
+
+    #[tokio::test]
+    async fn oversized_wire_frame_is_rejected_before_body_allocation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut writer, mut reader) = UnixStream::pair()?;
+        writer.write_u32((MAX_FRAME + 1) as u32).await?;
+        let result = read_frame::<Request>(&mut reader).await;
+        assert!(matches!(result, Err(status) if status.code() == tonic::Code::ResourceExhausted));
+        Ok(())
+    }
+
+    #[test]
+    fn exec_ack_requires_worker_message_and_successful_close()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (reader, mut writer) = pipe()?;
+        writer.write_all(b"appsandbox-supervisor-exec\n")?;
+        drop(writer);
+        assert!(read_launch_ack(reader).is_ok());
+        let (reader, writer) = pipe()?;
+        drop(writer);
+        assert!(read_launch_ack(reader).is_err());
+        let (reader, mut writer) = pipe()?;
+        writer.write_all(b"appsandbox-supervisor-exec\nexec-failed\n")?;
+        drop(writer);
+        assert!(read_launch_ack(reader).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn spawned_command_releases_captured_ack_writer_before_child_exit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let launch = File::open("/dev/null")?;
+        let (life_read, life_write) = pipe()?;
+        let (mut ack_read, ack_write) = pipe()?;
+        // A fixed Bourne-shell child models exec-closing fd5, then stays alive
+        // reading fd4 until this test revokes the lifetime writer. No UID changes
+        // or root-owned paths participate in this descriptor ownership test.
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                "printf 'appsandbox-supervisor-exec\\n' >&5; exec 5>&-; read -r done <&4",
+            ])
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        inherit_fds(&mut command, &launch, &life_read, &ack_write)?;
+        let mut child = spawn_launch_command(command)?;
+        drop(launch);
+        drop(life_read);
+        drop(ack_write);
+        let acknowledgement = read_launch_ack_before(&mut ack_read, Duration::from_secs(2));
+        let child_still_running = child.try_wait()?.is_none();
+        // Always release and reap our child before assertions, including when
+        // a regression caused the acknowledgment reader to time out.
+        drop(life_write);
+        child.wait()?;
+        assert!(
+            acknowledgement.is_ok(),
+            "captured parent writer prevented acknowledgment EOF"
+        );
+        assert!(
+            child_still_running,
+            "test child must outlive acknowledgment"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_paths_enable_ssh_and_fit_darwin_socket_capacity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = Path::new(CONTROL_SOCKET)
+            .parent()
+            .ok_or("control socket has no parent")?;
+        let directory = root
+            .join("leases")
+            .join(uid::MAX_DEDICATED_ID.to_string())
+            .join("f".repeat(32))
+            .join("run");
+        let paths = supervisor_runtime_paths(&directory)?;
+        assert_eq!(paths.ssh, directory.join("ssh.sock"));
+        assert_eq!(paths.health, directory.join("health.sock"));
+        assert_eq!(paths.main_exit, directory.join("main.exit"));
+        assert_eq!(CONTROL_SOCKET.len(), 40);
+        assert_eq!(paths.ssh.as_os_str().as_encoded_bytes().len(), 86);
+        assert_eq!(paths.health.as_os_str().as_encoded_bytes().len(), 89);
+        for path in [
+            Path::new(CONTROL_SOCKET),
+            paths.ssh.as_path(),
+            paths.health.as_path(),
+        ] {
+            assert!(path.as_os_str().as_encoded_bytes().len() < DARWIN_SOCKET_PATH_BYTES);
+            check_socket_path(path)?;
+        }
+        let longest = PathBuf::from(format!("/{}", "a".repeat(102)));
+        assert_eq!(longest.as_os_str().as_encoded_bytes().len() + 1, 104);
+        assert!(check_socket_path(&longest).is_ok());
+        assert!(check_socket_path(&PathBuf::from(format!("/{}", "a".repeat(103)))).is_err());
+        Ok(())
+    }
+}

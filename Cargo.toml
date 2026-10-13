@@ -1,0 +1,78 @@
+[package]
+name = "openshell-driver-appsandbox"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[workspace]
+exclude = [".upstream/OpenShell"]
+
+[features]
+default = ["runtime"]
+runtime = [
+    "dep:openshell-supervisor", "dep:openshell-supervisor-network",
+    "dep:openshell-supervisor-process", "dep:openshell-ocsf",
+    "dep:openshell-policy", "dep:miette", "dep:plist", "dep:quick-xml", "dep:rustls",
+]
+
+[[bin]]
+name = "openshell-driver-appsandbox"
+path = "src/bin/openshell-driver-appsandbox.rs"
+required-features = ["runtime"]
+
+[[bin]]
+name = "appsandbox-supervisor"
+path = "src/bin/appsandbox-supervisor.rs"
+required-features = ["runtime"]
+
+[[bin]]
+name = "appsandbox-helper"
+path = "src/bin/appsandbox-helper.rs"
+required-features = ["runtime"]
+
+[dependencies]
+async-trait = "0.1"
+openshell-core = { path = ".upstream/OpenShell/crates/openshell-core", default-features = false, features = ["jwt"] }
+openshell-isolation-interface = { path = ".upstream/OpenShell/crates/openshell-isolation-interface" }
+openshell-supervisor = { path = ".upstream/OpenShell/crates/openshell-supervisor", default-features = false, optional = true }
+openshell-supervisor-network = { path = ".upstream/OpenShell/crates/openshell-supervisor-network", default-features = false, optional = true }
+openshell-supervisor-process = { path = ".upstream/OpenShell/crates/openshell-supervisor-process", optional = true }
+openshell-ocsf = { path = ".upstream/OpenShell/crates/openshell-ocsf", optional = true }
+openshell-policy = { path = ".upstream/OpenShell/crates/openshell-policy", optional = true }
+miette = { version = "7", optional = true }
+plist = { version = "1", optional = true }
+quick-xml = { version = "0.42", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["std", "logging", "tls12", "aws_lc_rs"], optional = true }
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync", "net"] }
+tonic = { version = "0.14", features = ["transport"] }
+prost = "0.14"
+prost-types = "0.14"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+libc = "0.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false
+
+[lints.clippy]
+unwrap_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"

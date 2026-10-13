@@ -320,8 +320,12 @@ pub fn protected_path(path: &Path, directory: bool) -> Result<(), Status> {
             Component::Normal(part) => current.push(part),
             _ => return Err(Status::invalid_argument("protected path is not canonical")),
         }
-        let metadata = fs::symlink_metadata(&current)
-            .map_err(|_| Status::failed_precondition("protected path cannot be inspected"))?;
+        let metadata = fs::symlink_metadata(&current).map_err(|error| {
+            Status::failed_precondition(format!(
+                "protected path {} cannot be inspected: {error}",
+                current.display()
+            ))
+        })?;
         let must_be_directory = index + 1 != components.len() || directory;
         validate_path_metadata(
             metadata.uid(),
@@ -330,7 +334,13 @@ pub fn protected_path(path: &Path, directory: bool) -> Result<(), Status> {
             metadata.is_dir(),
             metadata.is_file(),
             must_be_directory,
-        )?;
+        )
+        .map_err(|error| {
+            Status::new(
+                error.code(),
+                format!("{}: {}", current.display(), error.message()),
+            )
+        })?;
         verify_no_acl_grants(&current)?;
     }
     Ok(())
@@ -1686,6 +1696,18 @@ mod tests {
         assert!(validate_path_metadata(501, 0o755, false, true, false, true).is_err());
         assert!(validate_path_metadata(0, 0o755, true, true, false, true).is_err());
         assert!(validate_path_metadata(0, 0o755, false, true, false, false).is_err());
+    }
+
+    #[test]
+    fn protected_path_errors_name_the_path() {
+        let error = protected_path(Path::new("/private/tmp"), true)
+            .err()
+            .map(|error| error.message().to_owned());
+        // /private/tmp is world-writable on every macOS install.
+        assert_eq!(
+            error.as_deref(),
+            Some("/private/tmp: path is not a protected root-owned object")
+        );
     }
 
     #[test]

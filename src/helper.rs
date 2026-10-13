@@ -577,9 +577,12 @@ impl HelperClient {
     }
     async fn request(&self, request: Request) -> Result<Response, Status> {
         tokio::time::timeout(OPERATION_TIMEOUT, async {
-            let mut stream = UnixStream::connect(&self.socket)
-                .await
-                .map_err(|_| Status::unavailable("connect root helper"))?;
+            let mut stream = UnixStream::connect(&self.socket).await.map_err(|error| {
+                Status::unavailable(format!(
+                    "connect root helper at {}: {error}",
+                    self.socket.display()
+                ))
+            })?;
             authenticate_peer(&stream, 0)?;
             write_frame(&mut stream, &request).await?;
             match read_frame_with_timeout(&mut stream, OPERATION_TIMEOUT).await? {
@@ -2107,9 +2110,10 @@ fn bounded_file(path: &Path, maximum: usize) -> Result<Vec<u8>, Status> {
         || !metadata.is_file()
         || metadata.len() > maximum as u64
     {
-        return Err(Status::failed_precondition(
-            "unsafe protected file metadata",
-        ));
+        return Err(Status::failed_precondition(format!(
+            "{} is not a root-owned, single-link regular file within {maximum} bytes",
+            path.display()
+        )));
     }
     let mut bytes = Vec::new();
     Read::by_ref(&mut file)
@@ -2117,7 +2121,10 @@ fn bounded_file(path: &Path, maximum: usize) -> Result<Vec<u8>, Status> {
         .read_to_end(&mut bytes)
         .map_err(io_status("read protected file"))?;
     if bytes.len() > maximum {
-        return Err(Status::resource_exhausted("protected file exceeds limit"));
+        return Err(Status::resource_exhausted(format!(
+            "{} exceeds {maximum} bytes",
+            path.display()
+        )));
     }
     Ok(bytes)
 }
@@ -2128,9 +2135,10 @@ fn verify_artifact(artifact: &TrustedArtifact, executable: bool) -> Result<(), S
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     {
-        return Err(Status::failed_precondition(
-            "invalid installed artifact digest",
-        ));
+        return Err(Status::failed_precondition(format!(
+            "pinned digest of {} is not lowercase sha256 hex",
+            artifact.path.display()
+        )));
     }
     let bytes = bounded_file(
         &artifact.path,
@@ -2140,10 +2148,13 @@ fn verify_artifact(artifact: &TrustedArtifact, executable: bool) -> Result<(), S
             MAX_FRAME
         },
     )?;
-    if sha256(&bytes) != artifact.sha256 {
-        return Err(Status::failed_precondition(
-            "installed artifact digest mismatch",
-        ));
+    let measured = sha256(&bytes);
+    if measured != artifact.sha256 {
+        return Err(Status::failed_precondition(format!(
+            "{} sha256 is {measured}, expected {}",
+            artifact.path.display(),
+            artifact.sha256
+        )));
     }
     if executable
         && std::fs::metadata(&artifact.path)
@@ -2152,9 +2163,10 @@ fn verify_artifact(artifact: &TrustedArtifact, executable: bool) -> Result<(), S
             & 0o111
             == 0
     {
-        return Err(Status::failed_precondition(
-            "installed program is not executable",
-        ));
+        return Err(Status::failed_precondition(format!(
+            "{} is not executable",
+            artifact.path.display()
+        )));
     }
     Ok(())
 }
@@ -2174,7 +2186,10 @@ fn verify_bundle(path: &Path) -> Result<(), Status> {
             || meta.mode() & 0o6022 != 0
             || (!meta.is_file() && !meta.is_dir())
         {
-            return Err(Status::failed_precondition("unsafe runner bundle member"));
+            return Err(Status::failed_precondition(format!(
+                "unsafe runner bundle member {}",
+                item.display()
+            )));
         }
         if meta.is_dir() {
             for child in std::fs::read_dir(&item).map_err(io_status("list runner bundle"))? {
@@ -2200,6 +2215,53 @@ fn verify_bundle(path: &Path) -> Result<(), Status> {
 }
 
 impl HelperConfig {
+    /// Name the first field of helper.json that this helper does not support.
+    fn check_fixed_fields(&self) -> Result<(), Status> {
+        let unsupported = |field: &str| {
+            Err(Status::failed_precondition(format!(
+                "{CONFIG_PATH}: unsupported {field}"
+            )))
+        };
+        if self.version != HELPER_CONFIG_VERSION {
+            return unsupported(&format!(
+                "version {}, expected {HELPER_CONFIG_VERSION}",
+                self.version
+            ));
+        }
+        for (field, supported) in [
+            (
+                "operator_uid",
+                self.operator_uid != 0
+                    && !(uid::MIN_DEDICATED_ID..=uid::MAX_DEDICATED_ID)
+                        .contains(&self.operator_uid),
+            ),
+            ("socket", self.socket == Path::new(CONTROL_SOCKET)),
+            (
+                "state_root",
+                self.state_root
+                    == Path::new("/Library/Application Support/OpenShellAppSandbox/state"),
+            ),
+            (
+                "home_root",
+                self.home_root == Path::new("/private/var/lib/openshell-appsandbox/homes"),
+            ),
+        ] {
+            if !supported {
+                return unsupported(field);
+            }
+        }
+        let server_name = gateway_server_name(&self.endpoint).map_err(|error| {
+            Status::failed_precondition(format!("{CONFIG_PATH}: endpoint: {}", error.message()))
+        })?;
+        if server_name != self.tls_server_name {
+            return unsupported(&format!(
+                "tls_server_name {:?}, expected the endpoint host {server_name:?}",
+                self.tls_server_name
+            ));
+        }
+        Ok(())
+    }
+
     fn verify_installed_programs(&self) -> Result<(), Status> {
         let installation = Path::new(INSTALL_ROOT);
         if self.runner_bundle != installation.join("AppSandboxRunner.app")
@@ -2248,29 +2310,11 @@ impl HelperConfig {
     pub fn load_installed() -> Result<Self, Status> {
         require_root()?;
         let bytes = bounded_file(Path::new(CONFIG_PATH), MAX_FRAME)?;
-        let config: Self = serde_json::from_slice(&bytes)
-            .map_err(|_| Status::failed_precondition("invalid helper configuration"))?;
-        if gateway_server_name(&config.endpoint).map_err(|error| {
-            Status::failed_precondition(format!("{CONFIG_PATH}: {}", error.message()))
-        })? != config.tls_server_name
-        {
-            return Err(Status::failed_precondition(format!(
-                "{CONFIG_PATH}: tls_server_name {:?} is not the host of endpoint {:?}",
-                config.tls_server_name, config.endpoint
-            )));
-        }
-        if config.version != HELPER_CONFIG_VERSION
-            || config.operator_uid == 0
-            || (uid::MIN_DEDICATED_ID..=uid::MAX_DEDICATED_ID).contains(&config.operator_uid)
-            || config.socket != Path::new(CONTROL_SOCKET)
-            || config.state_root
-                != Path::new("/Library/Application Support/OpenShellAppSandbox/state")
-            || config.home_root != Path::new("/private/var/lib/openshell-appsandbox/homes")
-        {
-            return Err(Status::failed_precondition(
-                "unsupported helper installation configuration",
-            ));
-        }
+        // helper.json holds paths and digests only; serde errors expose no secret.
+        let config: Self = serde_json::from_slice(&bytes).map_err(|error| {
+            Status::failed_precondition(format!("{CONFIG_PATH} is invalid: {error}"))
+        })?;
+        config.check_fixed_fields()?;
         for path in [&config.state_root, &config.home_root, &config.runner_bundle] {
             crate::account::protected_path(path, true)?;
         }
@@ -4812,6 +4856,116 @@ mod tests {
         Ok(())
     }
 
+    fn installed_config() -> HelperConfig {
+        let digest = "a".repeat(64);
+        let artifact = |path: &str| TrustedArtifact {
+            path: PathBuf::from(path),
+            sha256: digest.clone(),
+        };
+        HelperConfig {
+            version: HELPER_CONFIG_VERSION,
+            operator_uid: 501,
+            socket: PathBuf::from(CONTROL_SOCKET),
+            state_root: PathBuf::from("/Library/Application Support/OpenShellAppSandbox/state"),
+            home_root: PathBuf::from("/private/var/lib/openshell-appsandbox/homes"),
+            helper: artifact("/install/appsandbox-helper"),
+            supervisor: artifact("/install/appsandbox-supervisor"),
+            preflight_control: artifact("/install/appsandbox-preflight-control"),
+            runner: artifact("/install/runner"),
+            inherit_helper: artifact("/install/helper"),
+            assurance: NativeAssuranceHashes {
+                native_probe: digest.clone(),
+                native_ls: digest.clone(),
+                native_capabilities: digest.clone(),
+                inherited_probe: digest.clone(),
+                inherited_ls: digest.clone(),
+                inherited_capabilities: digest.clone(),
+                handler_executable: digest.clone(),
+                handler_info_plist: digest.clone(),
+                handler_code_resources: digest.clone(),
+            },
+            runner_bundle: PathBuf::from("/install/AppSandboxRunner.app"),
+            endpoint: "https://localhost:18780".to_owned(),
+            tls_server_name: "localhost".to_owned(),
+            tls_ca: artifact("/tls/ca.crt"),
+            tls_cert: artifact("/tls/client.crt"),
+            tls_key: artifact("/tls/client.key"),
+        }
+    }
+
+    #[test]
+    fn installed_config_errors_name_the_unsupported_field() -> Result<(), Status> {
+        installed_config().check_fixed_fields()?;
+        type Change = fn(&mut HelperConfig);
+        let cases: [(Change, &str); 7] = [
+            (
+                |config| config.version = 1,
+                "unsupported version 1, expected 2",
+            ),
+            (|config| config.operator_uid = 0, "unsupported operator_uid"),
+            (
+                |config| config.operator_uid = 62000,
+                "unsupported operator_uid",
+            ),
+            (
+                |config| config.socket = "/tmp/control.sock".into(),
+                "unsupported socket",
+            ),
+            (
+                |config| config.home_root = "/tmp".into(),
+                "unsupported home_root",
+            ),
+            (
+                |config| config.endpoint = "http://localhost:18780".into(),
+                "endpoint: gateway endpoint \"http://localhost:18780\"",
+            ),
+            (
+                |config| config.endpoint = "https://127.0.0.1:18780".into(),
+                "unsupported tls_server_name \"localhost\", expected the endpoint host \"127.0.0.1\"",
+            ),
+        ];
+        for (change, expected) in cases {
+            let mut config = installed_config();
+            change(&mut config);
+            let error = config
+                .check_fixed_fields()
+                .err()
+                .ok_or_else(|| Status::internal(format!("accepted {expected}")))?;
+            assert!(
+                error
+                    .message()
+                    .starts_with(&format!("{CONFIG_PATH}: {expected}")),
+                "{}",
+                error.message()
+            );
+        }
+        let mut config = installed_config();
+        config.state_root = "/tmp".into();
+        assert!(config.check_fixed_fields().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn artifact_digest_mismatch_names_the_file_and_both_digests()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let measured = sha256(&std::fs::read("/bin/ls")?);
+        let expected = "0".repeat(64);
+        let error = verify_artifact(
+            &TrustedArtifact {
+                path: PathBuf::from("/bin/ls"),
+                sha256: expected.clone(),
+            },
+            true,
+        )
+        .err()
+        .ok_or("changed artifact was accepted")?;
+        assert_eq!(
+            error.message(),
+            format!("/bin/ls sha256 is {measured}, expected {expected}")
+        );
+        Ok(())
+    }
+
     #[test]
     fn pinned_system_binary_mismatch_reports_both_digests() -> Result<(), Box<dyn std::error::Error>>
     {
@@ -6043,6 +6197,31 @@ mod tests {
         writer.write_u32((MAX_FRAME + 1) as u32).await?;
         let result = read_frame::<Request>(&mut reader).await;
         assert!(matches!(result, Err(status) if status.code() == tonic::Code::ResourceExhausted));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn helper_connect_error_names_socket_and_cause() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let socket = directory.path().join("missing.sock");
+        let error = HelperClient::new(socket.clone())
+            .inspect(HostTarget {
+                sandbox_id: "sandbox".to_owned(),
+                runtime_identity: "runtime".to_owned(),
+            })
+            .await
+            .err()
+            .ok_or("missing helper socket connected")?;
+        assert_eq!(error.code(), tonic::Code::Unavailable);
+        assert!(
+            error.message().starts_with(&format!(
+                "connect root helper at {}: No such file or directory",
+                socket.display()
+            )),
+            "{}",
+            error.message()
+        );
         Ok(())
     }
 

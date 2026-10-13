@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Reviewed SHA-256 values of Apple's base App Sandbox profile,
+# /System/Library/Sandbox/Profiles/application.sb. The strict deny forms in
+# src/descriptor.rs layer onto it, so a profile that grants something they do
+# not deny and the probes do not touch would still qualify. The macOS e2e
+# workflow fails on a host whose major version and profile hash are not listed.
+#
+# One line per entry, sorted: major, the build it was reviewed on, SHA-256.
+# To add one, take application.sb from the failing job's evidence artifact,
+# diff it against the reviewed profile for new grants, and add its line here.
+26 25G241 2cccfaf281f9826be351cbee46ff991b0e10d895b4dd6880d736b6e864193df6

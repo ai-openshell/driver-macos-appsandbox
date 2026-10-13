@@ -1,0 +1,166 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Install the root helper on each supported macOS major, qualify the host, and
+# run the sandbox lifecycle through the stock OpenShell v0.1.3 CLI and gateway.
+# It needs sudo and takes a while, so it runs nightly and on demand, not per PR.
+name: macOS e2e
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: e2e (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    # macos-26 hosted runners may not be available yet.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-14, macos-15]
+        experimental: [false]
+        include:
+          - runner: macos-26
+            experimental: true
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      OPENSHELL_RELEASE: https://github.com/NVIDIA/OpenShell/releases/download/v0.1.3
+      STAGE: /private/var/root/openshell-appsandbox
+      HELPER: /Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The strict deny forms layer onto application.sb, so an unreviewed
+      # profile fails here. The job uploads the file for that review.
+      - name: Record host facts and check application.sb
+        run: |
+          mkdir "$RUNNER_TEMP/evidence"
+          profile=/System/Library/Sandbox/Profiles/application.sb
+          cp "$profile" "$RUNNER_TEMP/evidence/application.sb"
+          major="$(sw_vers -productVersion | cut -d . -f 1)"
+          build="$(sw_vers -buildVersion)"
+          profile_sha256="$(shasum -a 256 "$profile" | cut -c 1-64)"
+          {
+            echo '### Host'
+            echo '```'
+            sw_vers
+            uname -m
+            sysctl kern.bootsessionuuid
+            csrutil status || true
+            csrutil authenticated-root status || true
+            diskutil info / | grep -E 'Sealed|Volume Name|File System Personality' || true
+            echo "application.sb sha256 $profile_sha256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if ! grep -Eq "^$major [0-9A-Z]+ $profile_sha256\$" ci/reviewed-application-sb.txt; then
+            echo "::error::review application.sb for $build (macOS $major, sha256 $profile_sha256) and add it to ci/reviewed-application-sb.txt"
+            exit 1
+          fi
+
+      - name: Install fish
+        run: brew install fish
+
+      - name: Install Rust 1.95.0
+        run: rustup toolchain install 1.95.0 --profile minimal
+
+      - name: Fetch the pinned OpenShell commit
+        run: |
+          git init -q "$RUNNER_TEMP/OpenShell"
+          git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/NVIDIA/OpenShell "$(cat UPSTREAM_REVISION)"
+
+      - name: Build the release installation with ad hoc signing
+        run: |
+          fish scripts/build-driver.fish --local-repo "$RUNNER_TEMP/OpenShell" --target-dir "$CARGO_TARGET_DIR" --release
+          fish build-runner.fish --runtime-dir "$CARGO_TARGET_DIR/release" --output-dir "$RUNNER_TEMP/candidate"
+          echo "MANIFEST_SHA256=$(shasum -a 256 "$RUNNER_TEMP/candidate/artifacts-sha256.txt" | cut -c 1-64)" >> "$GITHUB_ENV"
+
+      - name: Download the OpenShell v0.1.3 CLI and gateway
+        run: |
+          mkdir "$RUNNER_TEMP/openshell"
+          cd "$RUNNER_TEMP/openshell"
+          curl -fsSLO "$OPENSHELL_RELEASE/openshell-aarch64-apple-darwin.tar.gz"
+          curl -fsSLO "$OPENSHELL_RELEASE/openshell-gateway-aarch64-apple-darwin.tar.gz"
+          shasum -a 256 -c <<'EOF'
+          2eda3676aa85ff60551b403847090942e119c89f37c84d1635ac166c6b879826  openshell-aarch64-apple-darwin.tar.gz
+          a0cff0699f4a608a644805dbbf898c42caa59856274ff3cc2cdd6b3af4bacabe  openshell-gateway-aarch64-apple-darwin.tar.gz
+          EOF
+          tar -xzf openshell-aarch64-apple-darwin.tar.gz openshell
+          tar -xzf openshell-gateway-aarch64-apple-darwin.tar.gz openshell-gateway
+          echo "$RUNNER_TEMP/openshell" >> "$GITHUB_PATH"
+
+      - name: Prepare the operator configuration
+        run: fish scripts/setup-operator.fish prepare
+
+      - name: Install and bootstrap the helper from a root-owned copy
+        run: |
+          script_sha256="$(shasum -a 256 scripts/helper-admin.sh | cut -c 1-64)"
+          echo "helper-admin.sh sha256 $script_sha256, manifest sha256 $MANIFEST_SHA256" >> "$GITHUB_STEP_SUMMARY"
+          sudo /usr/bin/install -d -o root -g wheel -m 0700 "$STAGE"
+          sudo /usr/bin/install -o root -g wheel -m 0500 scripts/helper-admin.sh "$STAGE/"
+          echo "$script_sha256  $STAGE/helper-admin.sh" | sudo /usr/bin/shasum -a 256 -c
+          sudo /bin/sh "$STAGE/helper-admin.sh" install --artifacts-dir "$RUNNER_TEMP/candidate" \
+            --expected-manifest-sha256 "$MANIFEST_SHA256" \
+            --credentials-dir "$HOME/Library/Application Support/OpenShellAppSandbox/helper-credentials" \
+            --operator-uid "$(id -u)" --gateway-endpoint https://localhost:18780 --bootstrap
+
+      - name: Qualify the host and start the driver and gateway
+        run: |
+          started=$SECONDS
+          fish scripts/setup-operator.fish start
+          echo "setup-operator start, including the first qualification: $((SECONDS - started)) s" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Qualify the host again
+        run: |
+          started=$SECONDS
+          "$HELPER" qualify | tee "$RUNNER_TEMP/evidence/qualify.txt"
+          echo "appsandbox-helper qualify: $((SECONDS - started)) s" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run the sandbox lifecycle twice
+        run: fish scripts/e2e-lifecycle.fish --repeat 2 --output-dir "$RUNNER_TEMP/evidence/lifecycle"
+
+      # Hosted VM timing is not representative; the hard 15 s gate runs on a physical Mac.
+      - name: Flag create and start above 15 s
+        run: |
+          jq -r '.runs[] | .run as $run | .steps[]
+            | select((.step == "01-create" or .step == "06-start") and .ms > 15000)
+            | "::warning::run \($run) \(.step) took \(.ms) ms, above the 15 s target"' \
+            "$RUNNER_TEMP/evidence/lifecycle/durations.json"
+          {
+            echo '### Lifecycle durations (ms)'
+            echo '```'
+            jq -r '.runs[] | .run as $run | .steps[] | "run \($run) \(.step) \(.ms)"' \
+              "$RUNNER_TEMP/evidence/lifecycle/durations.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop the services and uninstall the helper
+        run: |
+          launchctl bootout "gui/$(id -u)/com.nvidia.openshell.appsandbox.gateway"
+          launchctl bootout "gui/$(id -u)/com.nvidia.openshell.appsandbox.driver"
+          sudo /bin/sh "$STAGE/helper-admin.sh" uninstall
+
+      - name: Collect logs and the qualification record
+        if: always()
+        run: |
+          state='/Library/Application Support/OpenShellAppSandbox/state'
+          for name in helper.log qualification.json; do
+            sudo cp "$state/$name" "$RUNNER_TEMP/evidence/" && sudo chown "$(id -u)" "$RUNNER_TEMP/evidence/$name" || true
+          done
+          cp -R "$HOME/Library/Logs/OpenShellAppSandbox" "$RUNNER_TEMP/evidence/operator-logs" || true
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: macos-e2e-${{ matrix.runner }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: ignore

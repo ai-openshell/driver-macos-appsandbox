@@ -76,7 +76,8 @@ expect_exit 1 uninstall --force --remove-state
 /bin/sh $helper_admin uninstall 2>&1 | string match -q '*requires root*'
 or fail 'uninstall did not report the root requirement'
 
-# Uninstall refuses while any lease is not retired; unreadable leases count.
+# Uninstall refuses while any sandbox lease is not retired; unreadable leases
+# count, and the host-qualification lease does not.
 set -g leases $admin_fixture/leases
 /bin/mkdir $leases
 or exit 1
@@ -93,6 +94,8 @@ printf '%s\n' '{"version":1,"sandbox_id":"b","phase":"running"}' >$leases/b.json
 expect_leases 1
 printf '%s\n' '{"version":1,"sandbox_id":"c","phase":"quarantined"}' >$leases/c.json
 printf '%s\n' 'truncated {' >$leases/d.json
+expect_leases 3
+printf '%s\n' '{"version":2,"sandbox_id":"host-qualification","phase":"stopped"}' >$leases/host-qualification.json
 expect_leases 3
 
 # The generated LaunchDaemon is valid, and its wrapper appends to the log,

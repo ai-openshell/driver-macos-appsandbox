@@ -8,7 +8,8 @@
 # runs under the SIP-protected /bin/sh, sources no other file, calls only system
 # programs and hash-verified installed copies, and refuses to run unless it and
 # every parent directory are root-owned and not group- or world-writable. Copy
-# it out of the checkout and compare it with the reviewed hash before each use:
+# it out of the checkout and compare it with the reviewed hash before each use;
+# a release lists that hash in its notes next to the manifest hash:
 #
 #   sudo /usr/bin/install -d -o root -g wheel -m 0700 /private/var/root/openshell-appsandbox
 #   sudo /usr/bin/install -o root -g wheel -m 0500 scripts/helper-admin.sh /private/var/root/openshell-appsandbox/
@@ -330,12 +331,14 @@ EOF
     done
 }
 
-# Prints how many leases the helper still owns. Unreadable leases count.
+# Prints how many leases the helper still owns. Unreadable leases count. The
+# host-qualification lease never runs a workload and is never retired.
 appsandbox_active_leases() {
     local active lease phase
     active=0
     for lease in "$1"/*.json; do
         [ -e "$lease" ] || [ -L "$lease" ] || continue
+        [ "$lease" = "$1/host-qualification.json" ] && continue
         phase=$(plutil -extract phase raw -o - "$lease" 2>/dev/null) || phase=unreadable
         [ "$phase" = retired ] || active=$((active + 1))
     done
@@ -435,15 +438,18 @@ write_service_definition() {
     chown root:wheel "$prepared_service" && chmod 0644 "$prepared_service" && plutil -lint "$prepared_service" || exit 1
 }
 
+# The helper authenticates taskgated and qualifies the host only as the
+# LaunchDaemon (parent PID 1). The operator then runs appsandbox-helper qualify,
+# as setup-operator.fish start does, and sees the result.
 start_service() {
     "$installation/appsandbox-helper" check-config || exit 1
-    "$installation/appsandbox-helper" check-signing-service || exit 1
     if launchctl print "system/$label" >/dev/null 2>&1; then
         die "A launchd job $label is already loaded."
     fi
     install -o root -g wheel -m 0644 "$prepared_service" "$active_service" || exit 1
     launchctl bootstrap system "$active_service" || exit 1
     printf 'Started LaunchDaemon %s; log: %s\n' "$label" "$helper_log"
+    printf 'Next, as the operator, qualify the host: %s qualify\n' "$installation/appsandbox-helper"
 }
 
 stop_service() {

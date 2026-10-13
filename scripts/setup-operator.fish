@@ -10,8 +10,9 @@
 #   separate supervisor client certificate, write gateway.toml and the
 #   LaunchAgents from deploy/, register the gateway with the CLI, and print
 #   the root install steps.
-# start: once the helper service runs, load the driver and gateway
-#   LaunchAgents and print a sandbox create command.
+# start: once the helper service runs, qualify the host with
+#   `appsandbox-helper qualify`, load the driver and gateway LaunchAgents, and
+#   print a sandbox create command.
 
 argparse h/help 'gateway-bin=' 'cli-bin=' 'tls-dir=' 'port=' -- $argv
 or exit 2
@@ -46,6 +47,10 @@ set -l uid (/usr/bin/id -u)
 if test "$argv[1]" = start
     test -f "$state/gateway.toml"; or fail "Run prepare first; $state/gateway.toml is missing."
     test -x "$install_root/openshell-driver-appsandbox"; or fail 'The helper is not installed.'
+    for attempt in (/usr/bin/seq 60)
+        test -S /private/var/lib/os-asb/run/control.sock; and break
+        /bin/sleep 0.5
+    end
     test -S /private/var/lib/os-asb/run/control.sock
     or fail 'The helper control socket is missing; install with --bootstrap or start the LaunchDaemon.'
     for label in $labels
@@ -53,6 +58,9 @@ if test "$argv[1]" = start
             fail "LaunchAgent already exists: $agents/$label.plist"
         end
     end
+    # A failed qualification refuses every create, so report it before starting services.
+    "$install_root/appsandbox-helper" qualify
+    or fail 'Host qualification failed; fix the reported stage, then rerun start.'
     /bin/mkdir -p -m 0700 "$logs"; and /bin/mkdir -p "$agents"
     or exit 1
     for label in $labels
@@ -70,7 +78,7 @@ if test "$argv[1]" = start
     or exit 1
     printf '%s\n' "Started $labels[1] and $labels[2]; logs are in $logs." \
         "Check the gateway with: openshell --gateway $gateway_name status" \
-        'Create a sandbox (about two minutes for native assurance) with:' \
+        'Create a sandbox with:' \
         "  openshell --gateway $gateway_name sandbox create --from appsandbox:offline --policy "(string escape -- "$state/native-policy.yaml")" --detach --no-tty --no-auto-providers --label openshell.ai/sandbox-attachable=true --label openshell.ai/sandbox-attachable-workspace=default -- /bin/sleep 3600" \
         "Stop the services with: launchctl bootout gui/$uid/$labels[2]; launchctl bootout gui/$uid/$labels[1]"
     exit 0
@@ -177,7 +185,7 @@ or fail 'openshell gateway add failed.'
 set -l stage /private/var/root/openshell-appsandbox
 printf '%s\n' '' "Prepared $state." \
     'Next, an administrator installs and starts the root helper from a root-owned copy of helper-admin.sh.' \
-    'Replace the three placeholders with reviewed values:' \
+    'Replace the three placeholders with reviewed values; a release lists both SHA-256 values in its notes:' \
     "  sudo /usr/bin/install -d -o root -g wheel -m 0700 $stage" \
     "  sudo /usr/bin/install -o root -g wheel -m 0500 "(string escape -- "$repo/scripts/helper-admin.sh")" $stage/" \
     "  echo 'REVIEWED_SCRIPT_SHA256  $stage/helper-admin.sh' | sudo /usr/bin/shasum -a 256 -c" \

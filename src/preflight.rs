@@ -32,10 +32,10 @@ use tokio::task::JoinHandle;
 
 use crate::backend::{
     NativeCapabilityEvidence, NativeCleanupEvidence, NativeInheritSignatureEvidence,
-    NativeLaunchServicesDenial, NativeNetworkEvidence, NativePairedMachDenial,
-    NativePairedPosixDenial, NativePreflightCollector, NativePreflightEvidence,
-    NativeProbeObservation, NativeSignatureEvidence, NativeTaskAccessEvidence,
-    NativeTaskAccessState,
+    NativeLaunchServicesDenial, NativeLaunchServicesStatus, NativeNetworkEvidence,
+    NativePairedMachDenial, NativePairedPosixDenial, NativePreflightCollector,
+    NativePreflightEvidence, NativeProbeObservation, NativeSignatureEvidence,
+    NativeTaskAccessEvidence, NativeTaskAccessState,
 };
 use crate::descriptor::{
     NativeAssuranceHashes, NativeDescriptor, NativeInheritEntitlements, NativeMainEntitlements,
@@ -2130,6 +2130,11 @@ impl InstalledNetworkCollector {
             ));
         }
         Ok(NativeLaunchServicesDenial {
+            status: if launchable {
+                NativeLaunchServicesStatus::MeasuredDenied
+            } else {
+                NativeLaunchServicesStatus::UnreachableNotMeasured
+            },
             control_before_observed: launchable,
             control_after_observed: launchable,
             platform_launch_unsupported: !launchable,
@@ -2164,7 +2169,8 @@ fn require_handler_registration(
 
 /// launchd's "domain does not support specified action". A dedicated lease
 /// account runs in a `user/<uid>` domain without a GUI session, so the platform
-/// refuses every app launch for it, sandboxed or not.
+/// refuses every app launch for it, sandboxed or not. Qualification then
+/// records LaunchServices as unreachable, not measured.
 const LAUNCHD_DOMAIN_UNSUPPORTED: i64 = 125;
 
 /// Returns whether the platform can launch apps for this account. An open
@@ -3146,6 +3152,51 @@ mod tests {
             changed[field] = invalid;
             assert!(validate(&changed).is_err(), "accepted invalid {field}");
         }
+    }
+
+    #[test]
+    fn launch_control_maps_only_domain_unsupported_to_unreachable() {
+        let control = |open_accepted, launchd_error, direct_errno| LaunchServicesRequest {
+            version: 1,
+            event: "ls_request".to_owned(),
+            nonce: ASSURANCE_NONCE.to_owned(),
+            pid: 201,
+            uid: 62000,
+            euid: 62000,
+            request_reached: true,
+            handler_resolved: true,
+            open_accepted,
+            launchd_error,
+            direct_errno,
+            status: "observed".to_owned(),
+        };
+        assert_eq!(
+            require_launch_control(&control(false, 125, Some(0))).ok(),
+            Some(false)
+        );
+        assert_eq!(
+            require_launch_control(&control(true, 0, Some(0))).ok(),
+            Some(true)
+        );
+        for launchd_error in [124, 126, -1, 0] {
+            assert!(
+                require_launch_control(&control(false, launchd_error, Some(0))).is_err(),
+                "accepted launchd error {launchd_error}"
+            );
+        }
+        for direct_errno in [Some(libc::EPERM), Some(libc::EACCES), None] {
+            assert!(require_launch_control(&control(false, 125, direct_errno)).is_err());
+            assert!(require_launch_control(&control(true, 0, direct_errno)).is_err());
+        }
+        let mut unreached = control(false, 125, Some(0));
+        unreached.request_reached = false;
+        assert!(require_launch_control(&unreached).is_err());
+        let mut unresolved = control(true, 0, Some(0));
+        unresolved.handler_resolved = false;
+        assert!(require_launch_control(&unresolved).is_err());
+        let mut unavailable = control(false, 125, Some(0));
+        unavailable.status = "unavailable".to_owned();
+        assert!(require_launch_control(&unavailable).is_err());
     }
 
     fn capability_event(event: &str, child: bool, payload: serde_json::Value) -> serde_json::Value {

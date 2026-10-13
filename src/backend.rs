@@ -146,6 +146,7 @@ pub struct NativePairedMachDenial {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeLaunchServicesDenial {
+    pub status: NativeLaunchServicesStatus,
     pub control_before_observed: bool,
     pub control_after_observed: bool,
     /// Both unsandboxed controls failed with launchd's domain-unsupported
@@ -156,6 +157,19 @@ pub struct NativeLaunchServicesDenial {
     pub handler_resolved: bool,
     pub open_accepted: bool,
     pub sandbox_observed: bool,
+}
+
+/// What host qualification established about LaunchServices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeLaunchServicesStatus {
+    /// The unsandboxed controls launched the owned handler and the strict
+    /// probe's request never arrived.
+    MeasuredDenied,
+    /// launchd refused both unsandboxed controls with error 125: the workload
+    /// has no bootstrap port and the account has no GUI domain, so the rule
+    /// was not measured. The mandatory null bootstrap port carries the claim.
+    UnreachableNotMeasured,
 }
 
 /// Qualified capability controls and current runner-slot observations.
@@ -238,6 +252,12 @@ impl NativeNetworkEvidence {
             || !unix.control_before_observed
             || !unix.control_after_observed
             || unix.sandbox_observed
+            || launch.status
+                != if launch.platform_launch_unsupported {
+                    NativeLaunchServicesStatus::UnreachableNotMeasured
+                } else {
+                    NativeLaunchServicesStatus::MeasuredDenied
+                }
             || launch.control_before_observed == launch.platform_launch_unsupported
             || launch.control_after_observed == launch.platform_launch_unsupported
             || (!launch.platform_launch_unsupported
@@ -839,7 +859,7 @@ impl BoundBoundary for NativeBound {
                 request_attribution: EnforcedProperty::new(false, "no admitted network requests"),
                 privilege_floor: EnforcedProperty::new(
                     true,
-                    "dedicated permanent UID/GID, no extra groups, protected non-set-ID runner",
+                    "dedicated permanent UID/GID, no extra groups, protected non-set-ID runner, and a null bootstrap port, so LaunchServices is unreachable, not measured",
                 ),
             },
             authenticated_supervisor: true,
@@ -1228,6 +1248,7 @@ mod tests {
                 mach_lookup: mach.clone(),
                 mach_register: mach,
                 launch_services: NativeLaunchServicesDenial {
+                    status: NativeLaunchServicesStatus::MeasuredDenied,
                     control_before_observed: true,
                     control_after_observed: true,
                     platform_launch_unsupported: false,
@@ -1319,9 +1340,27 @@ mod tests {
         evidence.network.launch_services.control_after_observed = false;
         evidence.network.launch_services.request_reached = false;
         evidence.network.launch_services.handler_resolved = false;
+        // Unsupported launch must be labelled unreachable, not measured.
+        assert!(
+            evidence
+                .validate_expected_proof(&descriptor, TEST_PROOF_SHA256)
+                .is_err()
+        );
+        evidence.network.launch_services.status =
+            NativeLaunchServicesStatus::UnreachableNotMeasured;
         evidence
             .validate_expected_proof(&descriptor, TEST_PROOF_SHA256)
             .map_err(|error| format!("platform-unsupported launch evidence: {error}"))?;
+        let mut unreachable_without_null_bootstrap = evidence.clone();
+        unreachable_without_null_bootstrap
+            .network
+            .capabilities
+            .bootstrap_port_null = false;
+        assert!(
+            unreachable_without_null_bootstrap
+                .validate_expected_proof(&descriptor, TEST_PROOF_SHA256)
+                .is_err()
+        );
         evidence.network.launch_services.open_accepted = true;
         assert!(
             evidence
@@ -1332,6 +1371,7 @@ mod tests {
         evidence.network.launch_services.request_reached = true;
         evidence.network.launch_services.handler_resolved = true;
         evidence.network.launch_services.platform_launch_unsupported = false;
+        evidence.network.launch_services.status = NativeLaunchServicesStatus::MeasuredDenied;
         assert!(
             evidence
                 .validate_expected_proof(&descriptor, TEST_PROOF_SHA256)

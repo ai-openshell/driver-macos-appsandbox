@@ -88,48 +88,10 @@ git --no-replace-objects -c tar.umask=0002 -C "$_flag_local_repo" archive --form
     --output="$__appsandbox_upstream_stage/upstream.tar" "$revision" \
     Cargo.toml Cargo.lock rust-toolchain.toml LICENSE crates proto scripts
 or exit 1
-# Updating the pin also requires reviewing this digest. It detects local Git
-# attribute/configuration rules that could otherwise alter archive contents.
-set -l expected_archive_sha256 dd416bbfebf9c92b6edf0a599c0c11994f6aa38b3a9a318ea09dfe929c53d88a
-set -l archive_sha256 (shasum -a 256 "$__appsandbox_upstream_stage/upstream.tar" | string split -f 1 ' ')
-if test "$archive_sha256" != "$expected_archive_sha256"
-    printf 'Pinned source archive checksum differs: %s\n' "$archive_sha256" >&2
-    exit 1
-end
 tar -xf "$__appsandbox_upstream_stage/upstream.tar" -C "$expected"
 or exit 1
 printf 'source_commit=%s\n' "$revision"
 printf 'source_tree=%s\n' (git --no-replace-objects -C "$_flag_local_repo" rev-parse "$revision^{tree}")
-printf 'source_archive_sha256=%s\n' "$archive_sha256"
-
-# Patch order is part of the build contract. Do not replace this explicit list
-# with a glob: a newly added patch requires a deliberate ordering decision.
-set -l patches \
-    supervisor-native-composition.patch \
-    supervisor-offline-network.patch
-for available_patch in "$repo_root"/patches/*.patch
-    set -l patch_name (path basename "$available_patch")
-    if not contains -- "$patch_name" $patches
-        printf 'Patch has no declared application order: %s\n' "$patch_name" >&2
-        exit 1
-    end
-end
-for patch_name in $patches
-    set -l patch_file "$repo_root/patches/$patch_name"
-    if not test -f "$patch_file"
-        printf 'Missing maintained patch: %s\n' "$patch_name" >&2
-        exit 1
-    end
-    # Stop repository discovery at the staging directory. git apply must act
-    # on this source tree without consulting the enclosing workspace index.
-    env GIT_CEILING_DIRECTORIES="$__appsandbox_upstream_stage" \
-        git -C "$expected" apply --check --whitespace=error-all "$patch_file"
-    or exit 1
-    env GIT_CEILING_DIRECTORIES="$__appsandbox_upstream_stage" \
-        git -C "$expected" apply --whitespace=error-all "$patch_file"
-    or exit 1
-    printf 'patch=%s sha256=%s\n' "$patch_name" (shasum -a 256 "$patch_file" | string split -f 1 ' ')
-end
 
 # Include every directory, file mode and symlink target. A content-only diff
 # misses executable-bit changes; following symlinks would miss target changes.
@@ -180,6 +142,49 @@ if len(sys.argv) == 3:
             print("  Additional changed entries: " + str(len(changed) - 20), file=sys.stderr)
         sys.exit(1)
 '
+# Updating the pin also requires reviewing this digest. It pins the extracted
+# files and modes, not tar header bytes, which vary between Git versions, and
+# still detects local Git attribute or filter rules that alter file contents.
+set -l expected_source_sha256 34aedf51199ed91c173c72e084728929800c53e710dabdb2ef3f76fdecc16086
+set -l source_inventory (uv --no-cache run --no-project --no-config --no-python-downloads --offline \
+    --python /usr/bin/python3 python -c "$compare_program" "$expected")
+or exit 1
+set -l source_sha256 (string replace -rf '^snapshot_sha256=' '' -- $source_inventory)
+if test "$source_sha256" != "$expected_source_sha256"
+    printf 'Pinned source snapshot checksum differs: %s\n' "$source_sha256" >&2
+    exit 1
+end
+printf 'source_snapshot_sha256=%s\n' "$source_sha256"
+
+# Patch order is part of the build contract. Do not replace this explicit list
+# with a glob: a newly added patch requires a deliberate ordering decision.
+set -l patches \
+    supervisor-native-composition.patch \
+    supervisor-offline-network.patch
+for available_patch in "$repo_root"/patches/*.patch
+    set -l patch_name (path basename "$available_patch")
+    if not contains -- "$patch_name" $patches
+        printf 'Patch has no declared application order: %s\n' "$patch_name" >&2
+        exit 1
+    end
+end
+for patch_name in $patches
+    set -l patch_file "$repo_root/patches/$patch_name"
+    if not test -f "$patch_file"
+        printf 'Missing maintained patch: %s\n' "$patch_name" >&2
+        exit 1
+    end
+    # Stop repository discovery at the staging directory. git apply must act
+    # on this source tree without consulting the enclosing workspace index.
+    env GIT_CEILING_DIRECTORIES="$__appsandbox_upstream_stage" \
+        git -C "$expected" apply --check --whitespace=error-all "$patch_file"
+    or exit 1
+    env GIT_CEILING_DIRECTORIES="$__appsandbox_upstream_stage" \
+        git -C "$expected" apply --whitespace=error-all "$patch_file"
+    or exit 1
+    printf 'patch=%s sha256=%s\n' "$patch_name" (shasum -a 256 "$patch_file" | string split -f 1 ' ')
+end
+
 set -l compare_paths "$expected"
 if test -d "$snapshot"
     set -a compare_paths "$snapshot"

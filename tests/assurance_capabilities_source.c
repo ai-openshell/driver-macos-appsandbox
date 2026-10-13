@@ -107,13 +107,10 @@ static int reply_right_tests(void) {
     attribute_result = KERN_SUCCESS;
     attribute_count = MACH_PORT_RECEIVE_STATUS_COUNT;
     const mach_port_type_t owned_types[] = {MACH_PORT_TYPE_RECEIVE, MACH_PORT_TYPE_SEND_RECEIVE};
-    /* Senders, make-send count, sequence, limit and guard flags are not part
-     * of ownership. A runtime queue with its own SEND, such as libtrace's, is
-     * local while it stays empty and unregistered. */
+    /* Make-send count, sequence, limit and guard flags are not part of
+     * ownership. */
     const mach_port_status_t local_shapes[] = {
         {0},
-        {.mps_srights = 1, .mps_mscount = 1, .mps_qlimit = 5,
-         .mps_flags = MACH_PORT_STATUS_FLAG_GUARDED | MACH_PORT_STATUS_FLAG_STRICT_GUARD},
         {.mps_mscount = 2, .mps_seqno = 7, .mps_qlimit = 1, .mps_flags = 0},
     };
     const struct { mach_port_status_t status; const char *name; } not_local[] = {
@@ -147,6 +144,20 @@ static int reply_right_tests(void) {
                           "truncated attributes are recorded as incomplete");
         attribute_count = MACH_PORT_RECEIVE_STATUS_COUNT;
     }
+    /* A runtime queue with its own SEND, such as libtrace's, is local while it
+     * stays empty and unregistered. Without a SEND in this space, a sender is
+     * another task's channel. */
+    const mach_port_status_t sender = {.mps_srights = 1, .mps_mscount = 1, .mps_qlimit = 5,
+        .mps_flags = MACH_PORT_STATUS_FLAG_GUARDED | MACH_PORT_STATUS_FLAG_STRICT_GUARD};
+    attribute_status = sender;
+    failed += require(cap_local_receive(123, MACH_PORT_TYPE_SEND_RECEIVE, &observed),
+                      "RECEIVE|SEND with its own sender is local");
+    failed += require(!cap_local_receive(123, MACH_PORT_TYPE_RECEIVE, &observed) && observed.complete,
+                      "RECEIVE-only with an outside sender is not local");
+    attribute_status = (mach_port_status_t){.mps_srights = 1};
+    failed += require(!cap_local_receive(123, MACH_PORT_TYPE_RECEIVE, &observed),
+                      "RECEIVE-only with any sender is not local");
+    attribute_status = (mach_port_status_t){0};
     const mach_port_type_t foreign_types[] = {
         0, MACH_PORT_TYPE_SEND, MACH_PORT_TYPE_SEND_ONCE, MACH_PORT_TYPE_DEAD_NAME, MACH_PORT_TYPE_PORT_SET,
         MACH_PORT_TYPE_RECEIVE | MACH_PORT_TYPE_SEND_ONCE, MACH_PORT_TYPE_RECEIVE | MACH_PORT_TYPE_DNREQUEST,

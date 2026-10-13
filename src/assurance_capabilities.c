@@ -385,7 +385,9 @@ static int cap_slot_inventory(const char *nonce, struct cap_inventory *inventory
  * posix_spawn or exec except through the inspected slots. A receive right this
  * task holds, with or without its own SEND, was therefore created by this image.
  * It counts as local only while nothing is queued, no send-once right is
- * outstanding, it is in no port set and it has no notification request.
+ * outstanding, it is in no port set and it has no notification request. A
+ * RECEIVE-only name must also have no sender: with no SEND in this space, any
+ * sender is outside this task.
  * Self task/thread and the ordinary host are matched by live getters, never by
  * port numbers observed in another process. The separately authenticated,
  * held task-access SEND is the only external right admitted by inventory. */
@@ -401,7 +403,8 @@ static bool cap_local_receive(mach_port_t port, mach_port_type_t type,
                             observation->count == MACH_PORT_RECEIVE_STATUS_COUNT;
     const mach_port_status_t *status = &observation->status;
     return observation->complete && status->mps_msgcount == 0 && status->mps_sorights == 0 &&
-           status->mps_pset == 0 && !status->mps_nsrequest && !status->mps_pdrequest;
+           status->mps_pset == 0 && !status->mps_nsrequest && !status->mps_pdrequest &&
+           (type == MACH_PORT_TYPE_SEND_RECEIVE || !status->mps_srights);
 }
 
 /* XNU ipc_kobject types that libSystem creates for the process itself at

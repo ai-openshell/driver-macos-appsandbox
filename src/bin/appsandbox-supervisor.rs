@@ -573,6 +573,11 @@ mod platform {
             ));
         }
         let _ = openshell_core::grpc_client::install_supervisor_auth_bundle(&config.auth_bundle)?;
+        tokio::spawn(report_gateway_attachment(
+            config.health_socket_path.clone(),
+            config.cleanup.clone(),
+            config.descriptor.clone(),
+        ));
         let (tx, _log_push) = openshell_supervisor_process::log_push::spawn_log_push_task(
             config.endpoint.clone(),
             config.sandbox_id.clone(),
@@ -635,6 +640,25 @@ mod platform {
             },
         )
         .await
+    }
+
+    /// The upstream supervisor binds its readiness socket only once its
+    /// gateway session is up. Tell the helper then, so a later exit counts as
+    /// a stop rather than a startup failure.
+    async fn report_gateway_attachment(
+        readiness: std::path::PathBuf,
+        cleanup: helper::HelperCleanupConfig,
+        descriptor: openshell_driver_appsandbox::descriptor::NativeDescriptor,
+    ) {
+        while tokio::net::UnixStream::connect(&readiness).await.is_err() {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        if let Err(error) = helper::report_gateway_attachment(&cleanup, &descriptor).await {
+            tracing::warn!(
+                message = error.message(),
+                "root helper did not record the gateway attachment"
+            );
+        }
     }
 
     pub(super) fn run() -> Result<i32> {

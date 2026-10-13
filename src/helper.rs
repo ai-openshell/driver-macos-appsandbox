@@ -109,8 +109,9 @@ pub struct HostInstance {
     pub generation_id: String,
     pub pid: u32,
     pub running: bool,
-    /// The current generation's supervisor passed the helper's cleanup
-    /// assurance challenge. It stays true after that supervisor exits.
+    /// The current generation's supervisor passed the boundary confirm and
+    /// then started its gateway session. It stays true after that supervisor
+    /// exits.
     pub attached: bool,
     pub resolved_identity: ResolvedWorkloadIdentity,
     pub fence_evidence: Option<DriverFenceEvidence>,
@@ -409,6 +410,8 @@ struct AssuranceRequest {
 enum AssuranceMessage {
     Challenge(AssuranceRequest),
     Qualification(QualificationReport),
+    /// The supervisor's gateway session started.
+    Attached,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -543,19 +546,41 @@ pub async fn submit_qualification(
     descriptor: &NativeDescriptor,
     report: &QualificationReport,
 ) -> Result<(), Status> {
-    let mut stream = connect_assurance(config, descriptor).await?;
-    write_frame(
-        &mut stream,
+    notify_helper(
+        config,
+        descriptor,
         &AssuranceMessage::Qualification(report.clone()),
     )
-    .await?;
+    .await
+}
+
+/// Tell the root helper that this supervisor's gateway session started.
+///
+/// Until then, a supervisor exit is a startup failure, not a stop.
+///
+/// # Errors
+/// Fails if the helper is not the authenticated root peer or rejects it.
+pub async fn report_gateway_attachment(
+    config: &HelperCleanupConfig,
+    descriptor: &NativeDescriptor,
+) -> Result<(), Status> {
+    notify_helper(config, descriptor, &AssuranceMessage::Attached).await
+}
+
+async fn notify_helper(
+    config: &HelperCleanupConfig,
+    descriptor: &NativeDescriptor,
+    message: &AssuranceMessage,
+) -> Result<(), Status> {
+    let mut stream = connect_assurance(config, descriptor).await?;
+    write_frame(&mut stream, message).await?;
     match read_frame(&mut stream).await? {
         AssuranceResponse::Accepted => Ok(()),
         AssuranceResponse::Error { code, message } => {
             Err(Status::new(tonic::Code::from_i32(code), message))
         }
         AssuranceResponse::Evidence(_) => Err(Status::data_loss(
-            "helper answered a qualification report with evidence",
+            "helper answered a supervisor report with evidence",
         )),
     }
 }
@@ -1209,7 +1234,8 @@ struct Lease {
     // epoch. Zero in leases written before epochs were tracked.
     #[serde(default)]
     launch_epoch: u64,
-    // The supervisor of `generation` passed the cleanup assurance challenge.
+    // The supervisor of `generation` passed the cleanup assurance challenge
+    // and then reported that its gateway session started.
     #[serde(default)]
     attached: bool,
     // This fingerprint excludes bearer bytes, which are never persisted.
@@ -4273,12 +4299,40 @@ impl Engine {
                 session_id: descriptor.session_id,
             },
         };
-        self.record_attachment(sandbox_id, persist)?;
         Ok(evidence)
     }
 
-    /// Persist the first passed assurance challenge of the current generation.
-    /// This is the helper's only signal that its supervisor got past startup.
+    /// Record that this generation's supervisor, after passing its boundary
+    /// confirm, started its gateway session.
+    fn gateway_attached(
+        &mut self,
+        sandbox_id: &str,
+        generation: &str,
+        peer: &ProcessIdentity,
+        persist: impl FnOnce(&HelperConfig, &Lease) -> Result<(), Status>,
+    ) -> Result<(), Status> {
+        let lease = self
+            .leases
+            .get(sandbox_id)
+            .ok_or_else(|| Status::permission_denied("assurance lease is absent"))?;
+        let process = self
+            .live
+            .get(sandbox_id)
+            .ok_or_else(|| Status::failed_precondition("supervisor monitor is not registered"))?;
+        if lease.phase != Phase::Running
+            || lease.generation != generation
+            || peer != &process.supervisor
+            || process.nonces.is_empty()
+        {
+            return Err(Status::permission_denied(
+                "gateway attachment does not come from this generation's confirmed supervisor",
+            ));
+        }
+        self.record_attachment(sandbox_id, persist)
+    }
+
+    /// Persist the current generation's gateway attachment once. This is the
+    /// helper's only signal that its supervisor got past startup.
     fn record_attachment(
         &mut self,
         sandbox_id: &str,
@@ -4450,6 +4504,11 @@ async fn serve_assurance(pending: PendingAssurance, engine: Arc<LeaseSlot<Engine
                 Ok(AssuranceMessage::Qualification(outcome)) => receive_qualification_report(
                     engine, report, sandbox_id, generation, peer, outcome,
                 )
+                .await
+                .map(|()| AssuranceResponse::Accepted),
+                Ok(AssuranceMessage::Attached) => run_lease_operation(engine, move |state| {
+                    state.gateway_attached(&sandbox_id, &generation, &peer, persist)
+                })
                 .await
                 .map(|()| AssuranceResponse::Accepted),
                 Err(error) => Err(error),
@@ -7712,6 +7771,80 @@ mod tests {
                 .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn only_the_confirmed_supervisor_reports_its_gateway_attachment()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (descriptor, receipt) = cleanup_fixture()?;
+        let mut lease = lease(Phase::Running);
+        lease.descriptor = Some(descriptor);
+        let supervisor = ProcessIdentity {
+            pid: 100,
+            start_time_micros: 98,
+            uid: 62000,
+            gid: 62000,
+        };
+        let (_assurance_cancel, _) = tokio::sync::oneshot::channel();
+        let process = LiveProcess {
+            child: Command::new("/bin/sleep").arg("30").spawn()?,
+            _liveness: tempfile::tempfile()?,
+            supervisor: supervisor.clone(),
+            cleanup: HelperCleanupConfig {
+                socket: PathBuf::from("/private/var/lib/test/assurance.sock"),
+                receipt_sha256: receipt.digest()?,
+                helper: supervisor.clone(),
+                helper_audit_token: HelperAuditToken { words: [0; 8] },
+            },
+            receipt,
+            nonces: BTreeSet::new(),
+            pending_assurance: None,
+            report: None,
+            _assurance_cancel,
+        };
+        let mut engine = Engine {
+            config: installed_config(),
+            leases: BTreeMap::from([(lease.sandbox_id.clone(), lease.clone())]),
+            live: BTreeMap::from([(lease.sandbox_id.clone(), process)]),
+            last_recovery_attempt: std::time::Instant::now(),
+            _ownership: Arc::new(tempfile::tempfile()?),
+            reserved_uids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
+            operation_fence: None,
+        };
+        let id = lease.sandbox_id.clone();
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let written = |_: &HelperConfig, _: &Lease| Ok(());
+            // Not before the boundary confirm answered a challenge.
+            assert!(
+                engine
+                    .gateway_attached(&id, "current", &supervisor, written)
+                    .is_err()
+            );
+            if let Some(process) = engine.live.get_mut(&id) {
+                process.nonces.insert("a".repeat(32));
+            }
+            let mut other = supervisor.clone();
+            other.start_time_micros += 1;
+            assert!(
+                engine
+                    .gateway_attached(&id, "current", &other, written)
+                    .is_err()
+            );
+            assert!(
+                engine
+                    .gateway_attached(&id, "old", &supervisor, written)
+                    .is_err()
+            );
+            assert!(!engine.leases[&id].attached);
+            engine.gateway_attached(&id, "current", &supervisor, written)?;
+            assert!(engine.leases[&id].attached);
+            Ok(())
+        })();
+        for process in engine.live.values_mut() {
+            let _ = process.child.kill();
+            let _ = process.child.wait();
+        }
+        result
     }
 
     #[test]

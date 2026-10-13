@@ -3308,6 +3308,17 @@ fn launch_descriptor(
     })
 }
 
+/// Consume a generation for a new launch. Its supervisor has not attached yet,
+/// whatever the previous epoch's did.
+fn begin_generation(lease: &mut Lease, generation: &str, epoch: u64, request_digest: String) {
+    lease.generation = generation.to_owned();
+    lease.generations.insert(generation.to_owned());
+    lease.launch_epoch = epoch;
+    lease.attached = false;
+    lease.request_digest = request_digest;
+    lease.phase = Phase::Launching;
+}
+
 /// Quarantine a lease the restarted helper recovers, and return its phase.
 /// The restart killed any supervisor, so its exit is a stop that `start`
 /// recovers, never a startup failure.
@@ -3412,6 +3423,8 @@ impl Engine {
                 continue;
             };
             if lease.phase == Phase::Retired {
+                // Sandboxes retired by older releases kept their key copies.
+                let _ = engine.remove_runtime(&lease);
                 continue;
             }
             let Ok(fence) = LeaseFence::acquire(&engine.config, &id) else {
@@ -3785,12 +3798,12 @@ impl Engine {
                 "leased UID still owns processes",
             ));
         }
-        lease.generation = request.generation_id.clone();
-        lease.generations.insert(request.generation_id.clone());
-        lease.launch_epoch = bundle.auth_epoch.get();
-        lease.attached = false;
-        lease.request_digest = request_digest;
-        lease.phase = Phase::Launching;
+        begin_generation(
+            &mut lease,
+            &request.generation_id,
+            bundle.auth_epoch.get(),
+            request_digest,
+        );
         persist(&self.config, &lease)?;
         self.leases.insert(lease.sandbox_id.clone(), lease.clone());
         match self.start_process(&mut lease, request, bundle, policy, qualification) {
@@ -6668,6 +6681,17 @@ mod tests {
             .remove("attached");
         assert!(!HostInstance::try_from(serde_json::from_value::<Snapshot>(older)?)?.attached);
         Ok(())
+    }
+
+    #[test]
+    fn relaunch_after_an_attached_epoch_starts_unattached() {
+        let mut lease = lease(Phase::Stopped);
+        lease.attached = true;
+        begin_generation(&mut lease, "current", 2, "next".to_owned());
+        assert!(!lease.attached);
+        assert_eq!(lease.phase, Phase::Launching);
+        assert_eq!(lease.launch_epoch, 2);
+        assert!(lease.generations.contains("current"));
     }
 
     #[test]

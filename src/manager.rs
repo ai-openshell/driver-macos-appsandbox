@@ -1537,6 +1537,7 @@ mod tests {
         fail_provision: AtomicBool,
         fail_inspect: Mutex<BTreeSet<String>>,
         exit_on_launch: AtomicBool,
+        attach_before_exit: AtomicBool,
     }
 
     impl FakeHost {
@@ -1560,7 +1561,7 @@ mod tests {
                 generation_id: request.generation_id,
                 pid: if running { 100 } else { 0 },
                 running,
-                attached: running,
+                attached: running || self.attach_before_exit.load(Ordering::Relaxed),
                 resolved_identity: ResolvedWorkloadIdentity {
                     uid: 62_000,
                     gid: 62_000,
@@ -2554,6 +2555,18 @@ mod tests {
         let launched = manager.create(sandbox("one")?).await?;
         assert_eq!(ready_reason(&launched.sandbox), Some("SupervisorExited"));
         assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Failed));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn launch_that_returns_an_attached_exited_supervisor_is_a_stop() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        host.exit_on_launch.store(true, Ordering::Relaxed);
+        host.attach_before_exit.store(true, Ordering::Relaxed);
+        manager.create(sandbox("one")?).await?;
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Stopped));
         Ok(())
     }
 

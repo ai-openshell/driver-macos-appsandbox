@@ -4575,7 +4575,32 @@ fn remove_runtime_directory(
     }
     protected(path)?;
     // remove_dir_all unlinks symlinks inside the tree without following them.
-    std::fs::remove_dir_all(path).map_err(io_status("remove lease runtime directory"))
+    if std::fs::remove_dir_all(path).is_err() {
+        // The account owns `run/` and can set `uchg` there; root clears it.
+        clear_file_flags(path).map_err(io_status("clear lease runtime flags"))?;
+        std::fs::remove_dir_all(path).map_err(io_status("remove lease runtime directory"))?;
+    }
+    Ok(())
+}
+
+unsafe extern "C" {
+    // libSystem's lchflags(2); the libc crate does not bind it for Apple.
+    fn lchflags(path: *const libc::c_char, flags: libc::c_uint) -> libc::c_int;
+}
+
+/// Clear the file flags of a tree without following links.
+fn clear_file_flags(path: &Path) -> std::io::Result<()> {
+    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
+    // SAFETY: name is NUL-terminated; lchflags never follows a final link.
+    if unsafe { lchflags(name.as_ptr(), 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if std::fs::symlink_metadata(path)?.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            clear_file_flags(&entry?.path())?;
+        }
+    }
+    Ok(())
 }
 
 fn container_path(account: &crate::account::AccountLease) -> PathBuf {
@@ -7386,8 +7411,26 @@ mod tests {
             remove_runtime_directory(&runtime, |_| Err(Status::permission_denied("unprotected")));
         assert!(refused.is_err() && generation.join("client.key").exists());
 
-        remove_runtime_directory(&runtime, |_| Ok(()))?;
+        // The account can make its run/ directory and a link immutable. The
+        // link target outside the tree keeps its own flag.
+        let immutable = |path: &Path| -> std::io::Result<()> {
+            let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
+            // SAFETY: name is NUL-terminated and names a fixture path.
+            if unsafe { lchflags(name.as_ptr(), libc::UF_IMMUTABLE) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        };
+        immutable(&outside)?;
+        immutable(&generation.join("run").join("link"))?;
+        immutable(&generation.join("run"))?;
+        let removed = remove_runtime_directory(&runtime, |_| Ok(()));
+        let outside_flags =
+            std::os::darwin::fs::MetadataExt::st_flags(&std::fs::metadata(&outside)?);
+        clear_file_flags(&outside)?;
+        removed?;
         assert!(!runtime.exists());
+        assert_eq!(outside_flags, libc::UF_IMMUTABLE);
         assert_eq!(std::fs::read(&outside)?, b"keep");
         // Missing runtimes are already removed and never reach the check.
         remove_runtime_directory(&runtime, |_| Err(Status::internal("checked")))?;

@@ -1459,18 +1459,22 @@ fn authenticate_system_taskgated() -> Result<(), Status> {
     require_root()?;
     let expected = crate::descriptor::NativeProfileIdentity::pinned()
         .map_err(|_| Status::failed_precondition("invalid native platform contract"))?;
-    if crate::descriptor::NativePlatform::current().map_err(|_| {
+    let current = crate::descriptor::NativePlatform::current().map_err(|_| {
         Status::failed_precondition("cannot measure native signing-service platform")
-    })? != expected.platform
-    {
-        return Err(Status::failed_precondition(
-            "native signing-service platform is not qualified",
-        ));
+    })?;
+    if current != expected.platform {
+        return Err(Status::failed_precondition(format!(
+            "native signing-service platform macOS {} is not qualified; this build supports \
+             macOS {}; requalify for this macOS build",
+            current.describe(),
+            expected.platform.describe()
+        )));
     }
     let contract = expected.taskgated;
     contract
         .validate()
         .map_err(|_| Status::failed_precondition("invalid native signing-service contract"))?;
+    verify_pinned_system_binary(&contract.executable_path, &contract.executable_sha256)?;
     verify_artifact(
         &TrustedArtifact {
             path: PathBuf::from(&contract.executable_path),
@@ -1682,9 +1686,14 @@ mod system_taskgated {
         // SAFETY: kCFNumberSInt32Type writes exactly one initialized i32 slot.
         if unsafe { CFNumberGetValue(platform, 3, (&raw mut platform_id).cast()) } == 0
             || platform_id != 26
-            || actual_hash != contract.executable_cdhash
         {
             return Err(invalid());
+        }
+        if actual_hash != contract.executable_cdhash {
+            return Err(Status::permission_denied(format!(
+                "{} cdhash is {actual_hash}, expected {}; requalify for this macOS build",
+                contract.executable_path, contract.executable_cdhash
+            )));
         }
         Ok(())
     }
@@ -1743,13 +1752,15 @@ mod system_taskgated {
         // describes its mapped load-command region, capped above before access.
         let commands =
             unsafe { std::slice::from_raw_parts(info.dli_fbase.cast::<u8>().add(32), size) };
-        let uuid = uuid::Uuid::from_bytes(macho_image_uuid(commands, count)?);
-        if !uuid
+        let uuid = uuid::Uuid::from_bytes(macho_image_uuid(commands, count)?)
             .hyphenated()
             .to_string()
-            .eq_ignore_ascii_case(expected_uuid)
-        {
-            return Err(invalid());
+            .to_ascii_uppercase();
+        if !uuid.eq_ignore_ascii_case(expected_uuid) {
+            return Err(Status::failed_precondition(format!(
+                "{} UUID is {uuid}, expected {expected_uuid}; requalify for this macOS build",
+                path.to_string_lossy()
+            )));
         }
         Ok(info.dli_fbase as usize)
     }
@@ -1819,11 +1830,18 @@ mod system_taskgated {
             // is loaded. Reject any symbol outside the same pinned image.
             let address = unsafe { libc::dlsym(libc::RTLD_DEFAULT, symbol.as_ptr()) };
             if validate_loaded_image(address, c"/usr/lib/system/libxpc.dylib", LIBXPC_UUID)? != base
-                || format!("{:x}", Sha256::digest(own_bytes::<4096>(address as usize)?)) != expected
             {
                 return Err(Status::failed_precondition(
                     "signing-service lookup code differs from its pinned contract",
                 ));
+            }
+            let measured = format!("{:x}", Sha256::digest(own_bytes::<4096>(address as usize)?));
+            if measured != expected {
+                return Err(Status::failed_precondition(format!(
+                    "libxpc {} code sha256 is {measured}, expected {expected}; requalify for \
+                     this macOS build",
+                    symbol.to_string_lossy()
+                )));
             }
         }
         Ok(base)
@@ -1882,6 +1900,7 @@ mod system_taskgated {
     pub(super) fn authenticate(contract: &NativeTaskgatedContract) -> Result<(), Status> {
         // The authenticated PID 1 reply is only useful with the reviewed
         // server routing rule. Pin its protected executable before lookup.
+        super::verify_pinned_system_binary("/sbin/launchd", LAUNCHD_SHA256)?;
         super::verify_artifact(
             &super::TrustedArtifact {
                 path: "/sbin/launchd".into(),
@@ -1996,13 +2015,23 @@ mod system_taskgated {
                 )
                 .is_err()
             );
+            let mismatch = validate_loaded_image(
+                bootstrap_look_up2 as *const c_void,
+                c"/usr/lib/system/libxpc.dylib",
+                "00000000-0000-0000-0000-000000000000",
+            )
+            .err()
+            .ok_or_else(|| Status::internal("wrong image UUID was accepted"))?;
             assert!(
-                validate_loaded_image(
-                    bootstrap_look_up2 as *const c_void,
-                    c"/usr/lib/system/libxpc.dylib",
-                    "00000000-0000-0000-0000-000000000000",
-                )
-                .is_err()
+                mismatch
+                    .message()
+                    .starts_with("/usr/lib/system/libxpc.dylib UUID is ")
+                    && mismatch.message().ends_with(
+                        ", expected 00000000-0000-0000-0000-000000000000; requalify for this \
+                         macOS build"
+                    ),
+                "{}",
+                mismatch.message()
             );
             assert!(validate_loaded_image(std::ptr::null(), c"/invalid", LIBXPC_UUID).is_err());
             assert!(own_bytes::<8>(0).is_err());
@@ -2482,9 +2511,12 @@ fn qualify_domain_observer() -> Result<(), Status> {
     // arm64e formatter, including its rule that only PID children are omitted.
     // A platform update must fail closed until that implementation is qualified.
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return Err(Status::failed_precondition(
-            "dedicated domain observer platform is not qualified",
-        ));
+        return Err(Status::failed_precondition(format!(
+            "dedicated domain observer runs on {} {}, expected macos aarch64; requalify for \
+             this platform",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )));
     }
     for (path, expected) in [
         (
@@ -2496,12 +2528,18 @@ fn qualify_domain_observer() -> Result<(), Status> {
             "429c472a82bc005aa98e368029d11ec6a998f024e97d603a682c21a77d4a39df",
         ),
     ] {
-        let bytes = bounded_file(Path::new(path), 16 * MAX_FRAME)?;
-        if sha256(&bytes) != expected {
-            return Err(Status::failed_precondition(
-                "dedicated domain observer system binary is not qualified",
-            ));
-        }
+        verify_pinned_system_binary(path, expected)?;
+    }
+    Ok(())
+}
+
+/// Compare a macOS system binary with the digest pinned for the qualified build.
+fn verify_pinned_system_binary(path: &str, expected: &str) -> Result<(), Status> {
+    let measured = sha256(&bounded_file(Path::new(path), 16 * MAX_FRAME)?);
+    if measured != expected {
+        return Err(Status::failed_precondition(format!(
+            "{path} sha256 is {measured}, expected {expected}; requalify for this macOS build"
+        )));
     }
     Ok(())
 }
@@ -4629,6 +4667,24 @@ mod tests {
                 inherited_type
             ));
         }
+    }
+
+    #[test]
+    fn pinned_system_binary_mismatch_reports_both_digests() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let measured = sha256(&std::fs::read("/bin/ls")?);
+        verify_pinned_system_binary("/bin/ls", &measured)?;
+        let expected = "0".repeat(64);
+        let error = verify_pinned_system_binary("/bin/ls", &expected)
+            .err()
+            .ok_or("changed system binary was accepted")?;
+        assert_eq!(
+            error.message(),
+            format!(
+                "/bin/ls sha256 is {measured}, expected {expected}; requalify for this macOS build"
+            )
+        );
+        Ok(())
     }
 
     #[test]

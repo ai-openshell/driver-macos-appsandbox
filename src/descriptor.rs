@@ -99,6 +99,14 @@ impl NativePlatform {
             architecture: "aarch64".to_owned(),
         }
     }
+
+    /// Format as `26.7.1 (25G241, aarch64)` for qualification errors.
+    pub fn describe(&self) -> String {
+        format!(
+            "{} ({}, {})",
+            self.product_version, self.build_version, self.architecture
+        )
+    }
 }
 
 /// Exact signed main entitlements, decoded directly to retain duplicate-key errors.
@@ -383,12 +391,55 @@ impl NativeProfileIdentity {
 
     /// Reject unqualified OS builds and modified policy inputs.
     pub fn validate(&self) -> Result<(), BackendError> {
-        if self != &Self::pinned()? {
-            return Err(invalid(
-                "native platform or profile inputs are not qualified",
-            ));
+        if let Some(difference) = self.difference(&Self::pinned()?) {
+            return Err(invalid(format!(
+                "native platform or profile inputs are not qualified: {difference}"
+            )));
         }
         Ok(())
+    }
+
+    /// Name each field that differs from `expected`, with both values.
+    fn difference(&self, expected: &Self) -> Option<String> {
+        if self == expected {
+            return None;
+        }
+        let mut fields = Vec::new();
+        if self.platform != expected.platform {
+            fields.push(format!(
+                "macOS {} is not the qualified {}",
+                self.platform.describe(),
+                expected.platform.describe()
+            ));
+        }
+        for (name, value, pinned) in [
+            (
+                APPLICATION_PROFILE_PATH,
+                &self.application_profile_sha256,
+                &expected.application_profile_sha256,
+            ),
+            (
+                "strict SBPL forms",
+                &self.sbpl_sha256,
+                &expected.sbpl_sha256,
+            ),
+            (
+                "libsystem_trace UUID",
+                &self.libsystem_trace_uuid,
+                &expected.libsystem_trace_uuid,
+            ),
+        ] {
+            if value != pinned {
+                fields.push(format!("{name} is {value}, expected {pinned}"));
+            }
+        }
+        if fields.is_empty() {
+            fields.push("profile mode or taskgated contract differs".to_owned());
+        }
+        Some(format!(
+            "{}; requalify for this macOS build",
+            fields.join("; ")
+        ))
     }
 
     /// Bind all profile inputs into helper receipts and launch evidence.
@@ -527,10 +578,12 @@ impl NativeDescriptor {
         validate_digest(&self.policy_sha256)?;
         self.installation_root()?;
         self.profile.validate()?;
-        if NativeProfileIdentity::measure(&NativeMainEntitlements::strict())? != self.profile {
-            return Err(invalid(
-                "current native platform differs from the launch descriptor",
-            ));
+        if let Some(difference) = NativeProfileIdentity::measure(&NativeMainEntitlements::strict())?
+            .difference(&self.profile)
+        {
+            return Err(invalid(format!(
+                "current native platform differs from the launch descriptor: {difference}"
+            )));
         }
         let runner = read_protected_file(&self.runner, MAX_RUNNER_BYTES, true)?;
         if sha256_hex(&runner) != self.runner_sha256 {
@@ -977,6 +1030,38 @@ network_middlewares: {}
             assert!(changed.validate().is_err());
             assert_ne!(changed.digest()?, profile.digest()?);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn unqualified_profile_error_reports_measured_and_expected_values()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let profile = NativeProfileIdentity::pinned()?;
+        let changed = NativeProfileIdentity {
+            platform: NativePlatform {
+                product_version: "26.8".to_owned(),
+                build_version: "25H12".to_owned(),
+                ..profile.platform.clone()
+            },
+            application_profile_sha256: "a".repeat(64),
+            ..profile.clone()
+        };
+        let message = changed
+            .validate()
+            .err()
+            .ok_or("changed profile was accepted")?
+            .to_string();
+        for expected in [
+            "macOS 26.8 (25H12, aarch64) is not the qualified 26.7.1 (25G241, aarch64)",
+            &format!(
+                "{APPLICATION_PROFILE_PATH} is {}, expected {APPLICATION_PROFILE_SHA256}",
+                "a".repeat(64)
+            ),
+            "requalify for this macOS build",
+        ] {
+            assert!(message.contains(expected), "{message}");
+        }
+        assert_eq!(profile.difference(&profile), None);
         Ok(())
     }
 

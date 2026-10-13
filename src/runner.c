@@ -474,11 +474,14 @@ static bool pinned_resource_slot_unsupported(void) {
     /* This selector is compiled out on the qualified OS build. A different
      * build, failed identity read, or any other Mach error requires a new
      * qualification; it must not silently weaken copied-capability checks. */
-    return sysctlbyname("kern.osproductversion", product, &product_size, NULL, 0) == 0 &&
-           sysctlbyname("kern.osversion", build, &build_size, NULL, 0) == 0 &&
-           product_size == sizeof("26.7.1") && build_size == sizeof("25G241") &&
-           memcmp(product, "26.7.1", sizeof("26.7.1")) == 0 &&
-           memcmp(build, "25G241", sizeof("25G241")) == 0;
+    if (sysctlbyname("kern.osproductversion", product, &product_size, NULL, 0) != 0 ||
+        sysctlbyname("kern.osversion", build, &build_size, NULL, 0) != 0) return false;
+    if (product_size == sizeof("26.7.1") && build_size == sizeof("25G241") &&
+        memcmp(product, "26.7.1", sizeof("26.7.1")) == 0 &&
+        memcmp(build, "25G241", sizeof("25G241")) == 0) return true;
+    fprintf(stderr, "appsandbox runner: resource-notify slot check is on macOS %.31s (%.31s), "
+            "expected 26.7.1 (25G241); requalify for this macOS build\n", product, build);
+    return false;
 }
 
 static int normalize_special_port(int selector, bool require_empty) {

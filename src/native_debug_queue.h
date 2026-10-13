@@ -8,6 +8,7 @@
 #include <mach-o/loader.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/proc_info.h>
 #include <sys/sysctl.h>
@@ -104,11 +105,16 @@ static inline bool appsandbox_debug_queue_runtime_native(void) {
     char product[32] = {0}, build[32] = {0};
     size_t product_size = sizeof(product), build_size = sizeof(build);
     if (sysctlbyname("kern.osproductversion", product, &product_size, NULL, 0) != 0 ||
-        product_size != sizeof(APPSANDBOX_TRACE_PRODUCT_VERSION) ||
+        sysctlbyname("kern.osversion", build, &build_size, NULL, 0) != 0) return false;
+    if (product_size != sizeof(APPSANDBOX_TRACE_PRODUCT_VERSION) ||
         memcmp(product, APPSANDBOX_TRACE_PRODUCT_VERSION, sizeof(APPSANDBOX_TRACE_PRODUCT_VERSION)) != 0 ||
-        sysctlbyname("kern.osversion", build, &build_size, NULL, 0) != 0 ||
         build_size != sizeof(APPSANDBOX_TRACE_OS_BUILD) ||
-        memcmp(build, APPSANDBOX_TRACE_OS_BUILD, sizeof(APPSANDBOX_TRACE_OS_BUILD)) != 0) return false;
+        memcmp(build, APPSANDBOX_TRACE_OS_BUILD, sizeof(APPSANDBOX_TRACE_OS_BUILD)) != 0) {
+        fprintf(stderr, "appsandbox runner: debug queue runtime is on macOS %.31s (%.31s), expected "
+                APPSANDBOX_TRACE_PRODUCT_VERSION " (" APPSANDBOX_TRACE_OS_BUILD
+                "); requalify for this macOS build\n", product, build);
+        return false;
+    }
     uint32_t count = _dyld_image_count();
     if (count == 0 || count > 8192) return false;
     unsigned matches = 0;
@@ -128,8 +134,16 @@ static inline bool appsandbox_debug_queue_runtime_native(void) {
             if (command->cmdsize < sizeof(*command) || command->cmdsize > remaining ||
                 command->cmdsize % 8 != 0) return false;
             if (command->cmd == LC_UUID) {
-                if (command->cmdsize != sizeof(struct uuid_command) || ++uuid_commands != 1 ||
-                    memcmp(((const struct uuid_command *)command)->uuid, expected_uuid, 16) != 0) return false;
+                if (command->cmdsize != sizeof(struct uuid_command) || ++uuid_commands != 1) return false;
+                const uint8_t *uuid = ((const struct uuid_command *)command)->uuid;
+                if (memcmp(uuid, expected_uuid, 16) != 0) {
+                    fprintf(stderr, "appsandbox runner: libsystem_trace UUID is "
+                            "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X, expected "
+                            APPSANDBOX_TRACE_RUNTIME_UUID "; requalify for this macOS build\n",
+                            uuid[0], uuid[1], uuid[2], uuid[3], uuid[4], uuid[5], uuid[6], uuid[7],
+                            uuid[8], uuid[9], uuid[10], uuid[11], uuid[12], uuid[13], uuid[14], uuid[15]);
+                    return false;
+                }
             }
             cursor += command->cmdsize;
             remaining -= command->cmdsize;

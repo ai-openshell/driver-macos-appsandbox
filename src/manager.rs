@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 //! Durable lifecycle state for native OpenShell sandboxes.
 //!
 //! The manager records a launch intent before asking the privileged helper to
@@ -340,9 +343,10 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                 candidate.lifecycle = match (candidate.lifecycle, instance.running) {
                     (_, true) => Lifecycle::Running,
                     // Every requested stop passes through Stopping. A
-                    // supervisor that exits on its own, including before it
-                    // attaches to the gateway, is a failure, not a stop.
-                    (Lifecycle::Running, false) => Lifecycle::Failed,
+                    // supervisor that exits on its own before it attaches is a
+                    // startup failure; after attaching (for example when the
+                    // helper restarts) it is a stop that `start` recovers.
+                    (Lifecycle::Running, false) if !instance.attached => Lifecycle::Failed,
                     (_, false) => Lifecycle::Stopped,
                 };
             }
@@ -513,6 +517,8 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         // stopped instance here means the supervisor already exited.
         candidate.lifecycle = if instance.running {
             Lifecycle::Running
+        } else if instance.attached {
+            Lifecycle::Stopped
         } else {
             Lifecycle::Failed
         };
@@ -1550,6 +1556,7 @@ mod tests {
                 generation_id: request.generation_id,
                 pid: if running { 100 } else { 0 },
                 running,
+                attached: running,
                 resolved_identity: ResolvedWorkloadIdentity {
                     uid: 62_000,
                     gid: 62_000,
@@ -2448,6 +2455,7 @@ mod tests {
         manager.create(sandbox("one")?).await?;
         if let Some(instance) = host.instances.lock().await.get_mut("one") {
             instance.running = false;
+            instance.attached = false;
             instance.pid = 0;
         }
         manager.refresh_all().await?;
@@ -2485,6 +2493,25 @@ mod tests {
         }
         manager.refresh_all().await?;
         manager.start(start_request("generation-two")?).await?;
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Running));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn attached_supervisor_exit_is_a_recoverable_stop() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        manager.create(sandbox("one")?).await?;
+        if let Some(instance) = host.instances.lock().await.get_mut("one") {
+            instance.running = false;
+            instance.pid = 0;
+        }
+        manager.refresh_all().await?;
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Stopped));
+        manager
+            .start(start_request_at("generation-one", 2)?)
+            .await?;
         assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Running));
         Ok(())
     }

@@ -1935,9 +1935,11 @@ mod system_taskgated {
         let mut bootstrap_after = SendRight { task, name: 0 };
         let mut endpoint = SendRight { task, name: 0 };
         let mut inherited = SendRight { task, name: 0 };
-        // The caller checked that launchd (PID 1) started this root daemon,
-        // so its bootstrap port is the system domain. No user can register a
-        // name there. Numeric names never enter the launch proof.
+        // The lookup alone is not trusted: a root process orphaned from a
+        // sudo shell also has parent PID 1 and keeps the caller's bootstrap,
+        // where a user agent could register this name. What authenticates
+        // taskgated is the equality below with slot 9, which launchd sets
+        // once for every process. Numeric names never enter the launch proof.
         // SAFETY: all calls query our own task and write valid output slots.
         let bootstrap_status = unsafe { task_get_special_port(task, 4, &mut bootstrap.name) };
         let lookup_status = if bootstrap_status == 0 {
@@ -3095,8 +3097,9 @@ fn write_record(config: &HelperConfig, record: &QualificationRecord) -> Result<S
     Ok(sha256(&bytes))
 }
 
-/// The helper's lookup of the system taskgated is sound only in launchd's
-/// system domain, which root set up. `sudo` from a terminal is refused.
+/// Refuse the common `sudo` case, which keeps the caller's bootstrap port.
+/// The parent PID does not prove the system domain; the taskgated lookup is
+/// authenticated by its equality with the inherited slot 9.
 fn require_launch_daemon(uid: u32, parent: i32) -> Result<(), Status> {
     if uid != 0 || parent != 1 {
         return Err(Status::failed_precondition(format!(

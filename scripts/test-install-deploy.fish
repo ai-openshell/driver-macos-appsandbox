@@ -2,9 +2,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Check the deploy/ templates that setup-operator.fish renders. Nothing is
-# loaded into launchd; the log wrapper runs against /bin/echo in a temporary
-# directory.
+# Check the deploy/ templates that setup-operator.fish renders, and the
+# operator scripts' syntax. Nothing is loaded into launchd; the log wrapper runs
+# against /bin/echo in a temporary directory.
 set -l deploy (path resolve (status dirname)/../deploy)
 function fail
     printf 'test-install-deploy: %s\n' $argv >&2
@@ -46,4 +46,19 @@ for label in com.nvidia.openshell.appsandbox.driver com.nvidia.openshell.appsand
     test -f $log.1; and test (string collect <$log) = next
     or fail "wrapper did not rotate an oversized log: $plist"
 end
-printf '%s\n' 'deploy templates, placeholders and LaunchAgent log wrappers passed.'
+
+# The lifecycle script refuses bad arguments before it looks for a gateway or
+# creates its output directory.
+set -l scripts (path resolve (status dirname))
+for script in setup-operator e2e-lifecycle
+    fish --no-execute $scripts/$script.fish
+    or fail "syntax check failed: $script.fish"
+end
+set -l output $deploy_fixture/lifecycle
+for arguments in '' '--repeat 2' "--output-dir $output --repeat 0" \
+    "--output-dir $output --budget-create-seconds 1.5" "--output-dir $output extra"
+    fish $scripts/e2e-lifecycle.fish (string split -n ' ' -- $arguments) 2>/dev/null
+    test $status -eq 2; or fail "e2e-lifecycle accepted: $arguments"
+end
+test -e $output; and fail 'e2e-lifecycle created its output after an argument error'
+printf '%s\n' 'deploy templates, placeholders, LaunchAgent log wrappers and operator scripts passed.'

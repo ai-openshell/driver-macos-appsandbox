@@ -1882,7 +1882,7 @@ impl NativePreflightCollector for LocalPreflightCollector {
     ) -> Result<NativeLaunchEvidence, BackendError> {
         let qualification = launch_qualification(descriptor)?;
         let os_build = NativePlatform::current()?.build_version;
-        let boot_session_uuid = boot_session_uuid()?;
+        let boot_session_uuid = crate::descriptor::current_boot_session()?;
         if os_build != qualification.os_build
             || boot_session_uuid != qualification.boot_session_uuid
         {
@@ -1918,38 +1918,6 @@ impl NativePreflightCollector for LocalPreflightCollector {
             watcher,
         })
     }
-}
-
-/// The live boot session; a reboot changes it and requires requalification.
-#[cfg(target_os = "macos")]
-fn boot_session_uuid() -> Result<String, BackendError> {
-    let name = c"kern.bootsessionuuid";
-    let mut bytes = [0_u8; 64];
-    let mut length = bytes.len();
-    // SAFETY: the name is NUL-terminated and bytes/length describe a writable
-    // buffer. A null newp requests a read; the length is rechecked below.
-    let status = unsafe {
-        libc::sysctlbyname(
-            name.as_ptr(),
-            bytes.as_mut_ptr().cast(),
-            &mut length,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    let value = bytes
-        .get(..length)
-        .filter(|_| status == 0)
-        .and_then(|value| std::ffi::CStr::from_bytes_with_nul(value).ok())
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| denied("cannot read the live boot session"))?;
-    Ok(value.to_owned())
-}
-
-#[cfg(not(target_os = "macos"))]
-fn boot_session_uuid() -> Result<String, BackendError> {
-    Err(denied("the live boot session requires macOS"))
 }
 
 /// Measured probe output, saved even when complete assurance is unavailable.

@@ -20,11 +20,11 @@ mod platform {
     use clap::Parser;
     use miette::{IntoDiagnostic as _, Result, WrapErr as _, miette};
     use openshell_core::sandbox_env;
-    use openshell_driver_appsandbox::backend::{
-        AppSandboxBackendFactory, NativePreflightEvidence, qualify_host,
+    use openshell_driver_appsandbox::backend::{AppSandboxBackendFactory, qualify_host};
+    use openshell_driver_appsandbox::descriptor::BACKEND_NAME;
+    use openshell_driver_appsandbox::helper::{
+        self, LAUNCH_VERSION, LaunchMode, QualificationReport, SupervisorLaunchConfig,
     };
-    use openshell_driver_appsandbox::descriptor::{BACKEND_NAME, NativeDescriptor};
-    use openshell_driver_appsandbox::helper::{self, HelperCleanupConfig, SupervisorLaunchConfig};
     use openshell_driver_appsandbox::launch_proof::{
         AuthenticatedNativeLaunchProof, SUPERVISOR_PROOF_FD,
     };
@@ -44,38 +44,8 @@ mod platform {
 
     const MAX_LAUNCH_BYTES: u64 = 1024 * 1024;
     const MAX_COMMAND_BYTES: usize = 128 * 1024;
-    const LAUNCH_VERSION: u32 = 3;
-
-    /// What the helper launched this supervisor to do.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum LaunchMode {
-        /// Run a workload for the gateway.
-        Sandbox,
-        /// Run the host assurance suite once, report it, and exit.
-        #[expect(
-            dead_code,
-            reason = "constructed once the launch document carries its mode"
-        )]
-        Qualify,
-    }
-
     fn launch_mode(config: &SupervisorLaunchConfig) -> LaunchMode {
-        // Replace with `config.mode` once the launch document carries it.
-        let _ = config;
-        LaunchMode::Sandbox
-    }
-
-    /// Send qualification evidence to the helper over the assurance socket.
-    async fn submit_qualification(
-        cleanup: &HelperCleanupConfig,
-        descriptor: &NativeDescriptor,
-        evidence: &NativePreflightEvidence,
-    ) -> Result<()> {
-        // Replace with the helper's assurance-socket client once it exists.
-        let _ = (cleanup, descriptor, evidence);
-        Err(miette!(
-            "this helper cannot receive host qualification evidence"
-        ))
+        config.mode
     }
 
     #[derive(Parser)]
@@ -356,8 +326,7 @@ mod platform {
             .validate_helper_identity()
             .map_err(|_| miette!("cleanup helper identity is inconsistent"))?;
         cleanup
-            .receipt
-            .validate(&config.descriptor)
+            .validate_receipt(&config.descriptor, config.mode)
             .map_err(|_| miette!("cleanup qualification does not match this launch"))?;
         Ok(())
     }
@@ -549,16 +518,28 @@ mod platform {
         launch_proof: AuthenticatedNativeLaunchProof,
     ) -> Result<i32> {
         let collector = preflight_collector(&config, &launch_proof)?;
-        let evidence = qualify_host(
+        let report = match qualify_host(
             collector.as_ref(),
             &config.descriptor,
             config.operator_uid,
             &launch_proof,
         )
         .await
-        .map_err(|error| miette!("host qualification failed: {error}"))?;
-        submit_qualification(&config.cleanup, &config.descriptor, &evidence).await?;
-        Ok(0)
+        {
+            Ok(evidence) => QualificationReport::Passed(Box::new(evidence)),
+            // The helper records the reason; `appsandbox-helper qualify` prints it.
+            Err(error) => QualificationReport::Failed {
+                stage: "supervisor".to_owned(),
+                message: error.to_string(),
+            },
+        };
+        helper::submit_qualification(&config.cleanup, &config.descriptor, &report)
+            .await
+            .map_err(|error| miette!("helper rejected host qualification: {}", error.message()))?;
+        Ok(i32::from(matches!(
+            report,
+            QualificationReport::Failed { .. }
+        )))
     }
 
     async fn supervise(

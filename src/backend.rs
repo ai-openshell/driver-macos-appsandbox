@@ -495,29 +495,17 @@ pub async fn qualify_host(
     Ok(evidence)
 }
 
-/// Binding from a launch descriptor to the root-owned host-qualification record.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HostQualificationRef {
-    pub sha256: String,
-    pub os_build: String,
-    pub boot_session_uuid: String,
-    pub cleanup_receipt_sha256: String,
-}
+pub use crate::descriptor::HostQualificationRef;
 
 /// The host-qualification binding of this launch.
 ///
 /// # Errors
 ///
-/// Fails closed until the descriptor carries `qualification`.
+/// Never fails; kept for its callers.
 pub fn launch_qualification(
     descriptor: &NativeDescriptor,
 ) -> Result<&HostQualificationRef, BackendError> {
-    // Replace with `Ok(&descriptor.qualification)` once the descriptor has it.
-    let _ = descriptor;
-    Err(confirmation_error(
-        "native descriptor has no host-qualification binding",
-    ))
+    Ok(&descriptor.qualification)
 }
 
 /// Installed bytes this launch hashed before confirming.
@@ -1314,7 +1302,20 @@ mod tests {
                 handler_info_plist: "8".repeat(64),
                 handler_code_resources: "9".repeat(64),
             },
-            profile: NativeProfileIdentity::pinned()?,
+            profile: NativeProfileIdentity::strict(
+                crate::descriptor::NativePlatform {
+                    product_version: "26.7.1".to_owned(),
+                    build_version: "25G241".to_owned(),
+                    architecture: "aarch64".to_owned(),
+                },
+                "f".repeat(64),
+            )?,
+            qualification: HostQualificationRef {
+                sha256: "9".repeat(64),
+                os_build: "25G241".to_owned(),
+                boot_session_uuid: "6B2D7E57-58E0-4A43-8A43-0E3C2F1D7F21".to_owned(),
+                cleanup_receipt_sha256: "8".repeat(64),
+            },
             container_dir: PathBuf::from("/Users/native/Library/Containers/runner/Data"),
             policy_path: PathBuf::from("/Library/OpenShell/policy.yaml"),
             policy_sha256: "b".repeat(64),

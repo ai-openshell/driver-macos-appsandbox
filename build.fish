@@ -11,7 +11,7 @@ cp $root/build/probe-native $root/build/AppSandboxProbe.app/Contents/MacOS/helpe
 or exit 1
 cp $root/Info.plist $root/build/AppSandboxProbe.app/Contents/Info.plist
 or exit 1
-codesign --force --sign - --identifier dev.ucs.openshell.appsandbox.probe $root/build/probe-native
+codesign --force --sign - --identifier com.nvidia.openshell.appsandbox.probe $root/build/probe-native
 or exit 1
 codesign --force --sign - --entitlements $root/helper-entitlements.plist $root/build/AppSandboxProbe.app/Contents/MacOS/helper
 or exit 1

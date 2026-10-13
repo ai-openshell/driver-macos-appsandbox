@@ -25,7 +25,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parent
 BUNDLE = ROOT / "build/AppSandboxProbe.app"
-IDENTIFIER = "dev.ucs.openshell.appsandbox.probe"
+IDENTIFIER = "com.nvidia.openshell.appsandbox.probe"
 
 
 def invoke(command, *, pass_fds=()):

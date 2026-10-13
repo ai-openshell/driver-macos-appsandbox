@@ -16,7 +16,7 @@
 #include <unistd.h>
 
 static NSString *const AssuranceScheme = @"openshell-assurance-v1-c8d67f7a";
-static NSString *const AssuranceInstallation = @"/Library/PrivilegedHelperTools/dev.ucs.openshell.appsandbox";
+static NSString *const AssuranceInstallation = @"/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox";
 
 static BOOL valid_nonce(const char *value) {
     if (strlen(value) != 32) return NO;

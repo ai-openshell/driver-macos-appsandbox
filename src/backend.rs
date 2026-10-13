@@ -460,12 +460,12 @@ impl NativePreflightEvidence {
         }
         self.signature.entitlements.validate()?;
         if self.signature.runner_sha256 != descriptor.runner_sha256
-            || self.signature.identifier != "org.openshell.appsandbox.runner"
+            || self.signature.identifier != "com.nvidia.openshell.appsandbox.runner"
             || self.signature.verification_exit_code != 0
             || !is_digest(&self.signature.entitlements_sha256)
             || self.signature.entitlements.sbpl_digest()? != self.profile.sbpl_sha256
             || self.signature.inherit_helper.sha256 != descriptor.inherit_helper_sha256
-            || self.signature.inherit_helper.identifier != "org.openshell.appsandbox.runner.helper"
+            || self.signature.inherit_helper.identifier != "com.nvidia.openshell.appsandbox.runner.helper"
             || self.signature.inherit_helper.verification_exit_code != 0
             || !is_digest(&self.signature.inherit_helper.entitlements_sha256)
             || self.signature.preflight_control_sha256 != descriptor.preflight_control_sha256
@@ -1223,13 +1223,13 @@ mod tests {
             control,
             signature: NativeSignatureEvidence {
                 runner_sha256: descriptor.runner_sha256.clone(),
-                identifier: "org.openshell.appsandbox.runner".to_owned(),
+                identifier: "com.nvidia.openshell.appsandbox.runner".to_owned(),
                 entitlements: NativeMainEntitlements::strict(),
                 entitlements_sha256: "a".repeat(64),
                 verification_exit_code: 0,
                 inherit_helper: NativeInheritSignatureEvidence {
                     sha256: descriptor.inherit_helper_sha256.clone(),
-                    identifier: "org.openshell.appsandbox.runner.helper".to_owned(),
+                    identifier: "com.nvidia.openshell.appsandbox.runner.helper".to_owned(),
                     entitlements: NativeInheritEntitlements {},
                     entitlements_sha256: "b".repeat(64),
                     verification_exit_code: 0,

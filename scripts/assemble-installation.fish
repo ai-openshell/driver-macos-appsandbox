@@ -79,7 +79,7 @@ end
 or exit 1
 
 /usr/bin/codesign --force --sign "$identity" --timestamp=none \
-    --identifier org.openshell.appsandbox.runner.helper \
+    --identifier com.nvidia.openshell.appsandbox.runner.helper \
     --entitlements "$root/helper-entitlements.plist" "$bundle/Contents/MacOS/helper"
 or exit 1
 for name in AssuranceProbe AssuranceLS AssuranceCapabilities
@@ -92,7 +92,7 @@ end
     --entitlements "$root/strict-runner-entitlements.plist" "$bundle"
 or exit 1
 /usr/bin/codesign --force --sign "$identity" --timestamp=none \
-    --identifier org.openshell.appsandbox.preflight-control "$output/appsandbox-preflight-control"
+    --identifier com.nvidia.openshell.appsandbox.preflight-control "$output/appsandbox-preflight-control"
 or exit 1
 for name in assurance-probe assurance-ls assurance-capabilities appsandbox-preflight-control
     /usr/bin/codesign --verify --strict "$output/$name"

@@ -63,12 +63,12 @@ sudo fish scripts/install-helper.fish \
     --credentials-dir "$helper_credentials" \
     --operator-uid "$operator_uid"
 
-sudo /Library/PrivilegedHelperTools/dev.ucs.openshell.appsandbox/appsandbox-helper check-config
+sudo /Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper check-config
 ```
 
 Take `expected_manifest_sha256` from the reviewed candidate evidence. Do not derive it from the current artifact directory at installation time. The installer checks the complete manifest against that expected hash, copies all listed files into the protected installation tree, and verifies the copies before configuring the helper.
 
-Installation writes root-owned configuration and puts the unused plist directly at `/Library/Application Support/OpenShellAppSandbox/dev.ucs.openshell.appsandbox.plist.disabled`, outside launchd's boot scan. It creates no sandbox account and starts no service. It refuses an existing installation, an active plist, or unsafe system-parent permissions. `check-config` validates installed inputs; it does not prove that a sandbox can run.
+Installation writes root-owned configuration and puts the unused plist directly at `/Library/Application Support/OpenShellAppSandbox/com.nvidia.openshell.appsandbox.plist.disabled`, outside launchd's boot scan. It creates no sandbox account and starts no service. It refuses an existing installation, an active plist, or unsafe system-parent permissions. `check-config` validates installed inputs; it does not prove that a sandbox can run.
 
 Service startup requires a separate deployment procedure with a matching OpenShell gateway, gateway TLS/JWT configuration, and CLI registration. The local experiment runs the helper and operator services in dedicated tmux sessions and does not bootstrap the inactive plist. The gateway selects the external compute driver through `--compute-driver appsandbox --compute-driver-socket PATH`. The operator's driver uses `--bind-socket PATH`, `--helper-socket /private/var/lib/os-asb/run/control.sock`, and an operator-private `--state-dir`. Its `--resource-admission-config` argument is a JSON value and must match the gateway's admission configuration. A listening compute socket or a running supervisor is not evidence of sandbox readiness.
 

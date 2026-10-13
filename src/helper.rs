@@ -50,7 +50,7 @@ const MAX_FRAME: usize = 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(180);
 const CONTROL_SOCKET: &str = "/private/var/lib/os-asb/run/control.sock";
-const INSTALL_ROOT: &str = "/Library/PrivilegedHelperTools/dev.ucs.openshell.appsandbox";
+const INSTALL_ROOT: &str = "/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox";
 const HELPER_CONFIG_VERSION: u32 = 2;
 // Darwin's sockaddr_un.sun_path includes the terminating NUL in 104 bytes.
 const DARWIN_SOCKET_PATH_BYTES: usize = 104;
@@ -3751,7 +3751,7 @@ async fn serve_assurance(pending: PendingAssurance, engine: Arc<LeaseSlot<Engine
 fn container_path(account: &crate::account::AccountLease) -> PathBuf {
     account
         .home
-        .join("Library/Containers/org.openshell.appsandbox.runner/Data")
+        .join("Library/Containers/com.nvidia.openshell.appsandbox.runner/Data")
 }
 
 struct SupervisorRuntimePaths {
@@ -3813,7 +3813,7 @@ fn prepare_container(account: &crate::account::AccountLease) -> Result<(), Statu
     for component in [
         c"Library",
         c"Containers",
-        c"org.openshell.appsandbox.runner",
+        c"com.nvidia.openshell.appsandbox.runner",
         c"Data",
     ] {
         // SAFETY: the parent FD and NUL-terminated fixed component are valid.

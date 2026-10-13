@@ -40,12 +40,12 @@ if test "$_flag_operator_uid" -ge 62000; and test "$_flag_operator_uid" -le 6299
 end
 set -l artifacts (path resolve "$_flag_artifacts_dir")
 set -l credentials (path resolve "$_flag_credentials_dir")
-set -l installation '/Library/PrivilegedHelperTools/dev.ucs.openshell.appsandbox'
+set -l installation '/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox'
 set -l configuration '/Library/Application Support/OpenShellAppSandbox'
 set -l runtime /private/var/lib/os-asb/run
 set -l homes /private/var/lib/openshell-appsandbox/homes
-set -l active_service /Library/LaunchDaemons/dev.ucs.openshell.appsandbox.plist
-set -l service "$configuration/dev.ucs.openshell.appsandbox.plist.disabled"
+set -l active_service /Library/LaunchDaemons/com.nvidia.openshell.appsandbox.plist
+set -l service "$configuration/com.nvidia.openshell.appsandbox.plist.disabled"
 
 # A second install needs an explicit maintenance procedure. Never overwrite a
 # live helper or remove its account leases during an install retry.
@@ -126,9 +126,9 @@ printf '%s\n' \
     '<?xml version="1.0" encoding="UTF-8"?>' \
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
     '<plist version="1.0"><dict>' \
-    '  <key>Label</key><string>dev.ucs.openshell.appsandbox</string>' \
+    '  <key>Label</key><string>com.nvidia.openshell.appsandbox</string>' \
     '  <key>ProgramArguments</key><array>' \
-    '    <string>/Library/PrivilegedHelperTools/dev.ucs.openshell.appsandbox/appsandbox-helper</string>' \
+    '    <string>/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper</string>' \
     '    <string>serve</string>' \
     '  </array>' \
     '  <key>UserName</key><string>root</string>' \

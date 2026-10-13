@@ -50,7 +50,7 @@ printf '%s\n' \
     '<?xml version="1.0" encoding="UTF-8"?>' \
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
     '<plist version="1.0"><dict>' \
-    '<key>CFBundleIdentifier</key><string>dev.ucs.openshell.assurance-handler</string>' \
+    '<key>CFBundleIdentifier</key><string>com.nvidia.openshell.assurance-handler</string>' \
     '<key>CFBundleExecutable</key><string>AssuranceHandler</string>' \
     '<key>CFBundlePackageType</key><string>APPL</string>' \
     '<key>CFBundleVersion</key><string>1</string>' \

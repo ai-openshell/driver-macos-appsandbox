@@ -23,7 +23,7 @@
 #include <unistd.h>
 
 #define NONCE_BYTES 32
-#define SERVICE_PREFIX "dev.ucs.openshell.assurance."
+#define SERVICE_PREFIX "com.nvidia.openshell.assurance."
 #define SOCKET_PREFIX ".oasb-"
 #define SOCKET_SUFFIX ".sock"
 

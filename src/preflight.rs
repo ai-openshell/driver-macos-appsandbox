@@ -2924,7 +2924,7 @@ fn parse_main_signing_metadata(
     let entitlements: NativeMainEntitlements = parse_entitlement_plist(bytes)?;
     entitlements.validate()?;
     let identifier = parse_signing_identifier(metadata)?;
-    if identifier != "org.openshell.appsandbox.runner" {
+    if identifier != "com.nvidia.openshell.appsandbox.runner" {
         return Err(denied(
             "native main signing identifier differs from the fixed runner",
         ));
@@ -2938,7 +2938,7 @@ fn parse_inherit_signing_metadata(
 ) -> Result<(String, NativeInheritEntitlements), BackendError> {
     let entitlements = parse_inherit_entitlements(bytes)?;
     let identifier = parse_signing_identifier(metadata)?;
-    if identifier != "org.openshell.appsandbox.runner.helper" {
+    if identifier != "com.nvidia.openshell.appsandbox.runner.helper" {
         return Err(denied(
             "native inheritance signing identifier differs from the fixed helper",
         ));
@@ -3225,7 +3225,7 @@ mod tests {
     #[test]
     fn handler_registration_requires_owned_path_identity_and_success() {
         let handler = Path::new(
-            "/Library/PrivilegedHelperTools/dev.ucs.openshell.appsandbox/AssuranceHandler.app",
+            "/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/AssuranceHandler.app",
         );
         let record = serde_json::json!({
             "version": 1, "event": "ls_registration", "nonce": ASSURANCE_NONCE,
@@ -4057,8 +4057,8 @@ mod tests {
 </array></dict></plist>"#;
     const INHERIT_ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict></dict></plist>"#;
-    const MAIN_IDENTIFIER: &[u8] = b"Identifier=org.openshell.appsandbox.runner\n";
-    const INHERIT_IDENTIFIER: &[u8] = b"Identifier=org.openshell.appsandbox.runner.helper\n";
+    const MAIN_IDENTIFIER: &[u8] = b"Identifier=com.nvidia.openshell.appsandbox.runner\n";
+    const INHERIT_IDENTIFIER: &[u8] = b"Identifier=com.nvidia.openshell.appsandbox.runner.helper\n";
 
     #[test]
     fn typed_main_entitlements_preserve_exact_order_and_reject_tampering() {

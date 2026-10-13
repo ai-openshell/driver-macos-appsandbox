@@ -10,9 +10,9 @@ cp $root/build/cpu-native $app/Contents/MacOS/probe
 or exit 1
 cp $root/Info.plist $app/Contents/Info.plist
 or exit 1
-plutil -replace CFBundleIdentifier -string dev.ucs.openshell.appsandbox.cpu $app/Contents/Info.plist
+plutil -replace CFBundleIdentifier -string com.nvidia.openshell.appsandbox.cpu $app/Contents/Info.plist
 or exit 1
-codesign --force --sign - --identifier dev.ucs.openshell.appsandbox.cpu $root/build/cpu-native
+codesign --force --sign - --identifier com.nvidia.openshell.appsandbox.cpu $root/build/cpu-native
 or exit 1
 codesign --force --sign - --entitlements $root/entitlements.plist $app
 or exit 1

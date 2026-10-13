@@ -42,7 +42,10 @@ use crate::{
     helper::{HostInstance, HostLaunchRequest, HostRuntime, HostTarget},
 };
 
-const RECORD_VERSION: u32 = 1;
+// Version 2 added `launch_epoch`. Version 1 records still load, defaulting
+// the epoch to zero, and are rewritten as version 2 on their next change.
+const RECORD_VERSION: u32 = 2;
+const MIN_RECORD_VERSION: u32 = 1;
 const MAX_RECORD_BYTES: u64 = 1024 * 1024;
 const MAX_RETAINED_SANDBOXES: usize = 1024;
 const MAX_GENERATIONS: usize = 4096;
@@ -81,6 +84,13 @@ struct Record {
     specification: Vec<u8>,
     // Encoded DriverSandboxStatus populated only from helper observations.
     status: Vec<u8>,
+}
+
+/// Format probe that reads only `version`, so a newer record fails with its
+/// version rather than with an unknown-field error.
+#[derive(Deserialize)]
+struct RecordVersion {
+    version: u32,
 }
 
 impl Record {
@@ -189,7 +199,16 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         {
             let state = manager.state.lock().await;
             for record in state.records.values() {
-                manager.validate_record(record)?;
+                manager.validate_record(record).map_err(|error| {
+                    Status::new(
+                        error.code(),
+                        format!(
+                            "sandbox record {}: {}",
+                            manager.record_path(&record.sandbox_id).display(),
+                            error.message()
+                        ),
+                    )
+                })?;
             }
         }
         let weak = Arc::downgrade(&manager);
@@ -249,10 +268,12 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         check_config_provenance(self.admission.allow_driver_config, provenance)
     }
 
+    fn record_path(&self, sandbox_id: &str) -> PathBuf {
+        self.directory.join(format!("sandbox-{sandbox_id}.json"))
+    }
+
     async fn persist(&self, record: &Record) -> Result<(), Status> {
-        let path = self
-            .directory
-            .join(format!("sandbox-{}.json", record.sandbox_id));
+        let path = self.record_path(&record.sandbox_id);
         let bytes =
             serde_json::to_vec(record).map_err(|_| Status::internal("serialize sandbox state"))?;
         // The operation task owns the lifecycle guard and cannot be cancelled
@@ -372,7 +393,12 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         let mut first_error = None;
         for id in ids {
             if let Err(error) = self.refresh_one(&mut state, &id).await {
-                tracing::warn!(sandbox_id = %id, code = ?error.code(), "sandbox reconciliation failed");
+                tracing::warn!(
+                    sandbox_id = %id,
+                    code = ?error.code(),
+                    message = %error.message(),
+                    "sandbox reconciliation failed"
+                );
                 let _ = self.events.send(Err(error.clone()));
                 first_error.get_or_insert(error);
             }
@@ -1142,35 +1168,45 @@ fn open_store(directory: &Path) -> Result<OpenedStore, Status> {
     if !directory.is_absolute() {
         return Err(Status::invalid_argument("state directory must be absolute"));
     }
-    std::fs::create_dir_all(directory).map_err(|_| Status::internal("create state directory"))?;
+    let io_error = |operation: &str, path: &Path, error: std::io::Error| {
+        Status::internal(format!("{operation} {}: {error}", path.display()))
+    };
+    std::fs::create_dir_all(directory)
+        .map_err(|error| io_error("create state directory", directory, error))?;
     let metadata = std::fs::symlink_metadata(directory)
-        .map_err(|_| Status::internal("inspect state directory"))?;
+        .map_err(|error| io_error("inspect state directory", directory, error))?;
     // SAFETY: geteuid has no arguments and returns the calling process identity.
     let owner = unsafe { libc::geteuid() };
     if !metadata.is_dir() || metadata.uid() != owner {
-        return Err(Status::permission_denied(
-            "state directory must be owned by the driver user",
-        ));
+        return Err(Status::permission_denied(format!(
+            "state directory {} must be a directory owned by the driver user",
+            directory.display()
+        )));
     }
     std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
-        .map_err(|_| Status::internal("protect state directory"))?;
+        .map_err(|error| io_error("protect state directory", directory, error))?;
+    let lock = directory.join("manager.lock");
     let ownership = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(directory.join("manager.lock"))
-        .map_err(|_| Status::internal("open manager lock"))?;
+        .open(&lock)
+        .map_err(|error| io_error("open manager lock", &lock, error))?;
     // SAFETY: flock receives a valid retained descriptor and no pointers.
     if unsafe { libc::flock(ownership.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err(Status::failed_precondition(
-            "another driver manager owns this state directory",
-        ));
+        return Err(Status::failed_precondition(format!(
+            "another driver manager owns state directory {}",
+            directory.display()
+        )));
     }
     let mut records = BTreeMap::new();
-    for entry in std::fs::read_dir(directory).map_err(|_| Status::internal("list sandbox state"))? {
-        let entry = entry.map_err(|_| Status::internal("read sandbox state entry"))?;
+    for entry in std::fs::read_dir(directory)
+        .map_err(|error| io_error("list sandbox state", directory, error))?
+    {
+        let entry =
+            entry.map_err(|error| io_error("read sandbox state entry", directory, error))?;
         let path = entry.path();
         if path.extension().and_then(|extension| extension.to_str()) != Some("json")
             || !path
@@ -1186,8 +1222,7 @@ fn open_store(directory: &Path) -> Result<OpenedStore, Status> {
             ));
         }
         let bytes = read_private_file(&path, owner)?;
-        let record: Record = serde_json::from_slice(&bytes)
-            .map_err(|_| Status::data_loss("malformed sandbox record"))?;
+        let record = decode_record(&path, &bytes)?;
         validate_identifier(&record.sandbox_id, "stored sandbox id")?;
         if path
             .file_stem()
@@ -1196,18 +1231,23 @@ fn open_store(directory: &Path) -> Result<OpenedStore, Status> {
             != Some(record.sandbox_id.as_str())
             || records.insert(record.sandbox_id.clone(), record).is_some()
         {
-            return Err(Status::data_loss(
-                "sandbox record filename or identity is invalid",
-            ));
+            return Err(Status::data_loss(format!(
+                "sandbox record {} does not match its sandbox id",
+                path.display()
+            )));
         }
     }
     let workspaces_path = directory.join("workspaces.json");
     let workspaces: BTreeSet<String> = if workspaces_path
         .try_exists()
-        .map_err(|_| Status::internal("inspect workspace state"))?
+        .map_err(|error| io_error("inspect workspace state", &workspaces_path, error))?
     {
-        serde_json::from_slice(&read_private_file(&workspaces_path, owner)?)
-            .map_err(|_| Status::data_loss("malformed workspace state"))?
+        serde_json::from_slice(&read_private_file(&workspaces_path, owner)?).map_err(|error| {
+            Status::data_loss(format!(
+                "malformed workspace state {}: {error}",
+                workspaces_path.display()
+            ))
+        })?
     } else {
         BTreeSet::new()
     };
@@ -1217,31 +1257,76 @@ fn open_store(directory: &Path) -> Result<OpenedStore, Status> {
     Ok((ownership, records, workspaces))
 }
 
+/// Decode one record, naming its file and format in every failure.
+fn decode_record(path: &Path, bytes: &[u8]) -> Result<Record, Status> {
+    let malformed = |error: serde_json::Error| {
+        Status::data_loss(format!(
+            "malformed sandbox record {}: {error}",
+            path.display()
+        ))
+    };
+    let RecordVersion { version } = serde_json::from_slice(bytes).map_err(malformed)?;
+    if version > RECORD_VERSION {
+        return Err(Status::data_loss(format!(
+            "sandbox record {} has format v{version}; this driver reads up to \
+             v{RECORD_VERSION}; upgrade the driver or restore the matching installation",
+            path.display()
+        )));
+    }
+    if version < MIN_RECORD_VERSION {
+        return Err(Status::data_loss(format!(
+            "sandbox record {} has unsupported format v{version}",
+            path.display()
+        )));
+    }
+    let mut record: Record = serde_json::from_slice(bytes).map_err(malformed)?;
+    record.version = RECORD_VERSION;
+    Ok(record)
+}
+
 fn read_private_file(path: &Path, owner: u32) -> Result<Vec<u8>, Status> {
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
-        .map_err(|_| Status::permission_denied("open private state file"))?;
-    let metadata = file
-        .metadata()
-        .map_err(|_| Status::internal("inspect private state file"))?;
+        .map_err(|error| {
+            Status::permission_denied(format!(
+                "open private state file {}: {error}",
+                path.display()
+            ))
+        })?;
+    let metadata = file.metadata().map_err(|error| {
+        Status::internal(format!(
+            "inspect private state file {}: {error}",
+            path.display()
+        ))
+    })?;
     if !metadata.is_file()
         || metadata.uid() != owner
         || metadata.mode() & 0o077 != 0
         || metadata.len() > MAX_RECORD_BYTES
     {
-        return Err(Status::permission_denied(
-            "state file ownership, permissions, or size is invalid",
-        ));
+        return Err(Status::permission_denied(format!(
+            "state file {} must be a regular file owned by the driver user, \
+             without group or other access, and at most {MAX_RECORD_BYTES} bytes",
+            path.display()
+        )));
     }
     let mut bytes = Vec::new();
     Read::by_ref(&mut file)
         .take(MAX_RECORD_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| Status::internal("read private state file"))?;
+        .map_err(|error| {
+            Status::internal(format!(
+                "read private state file {}: {error}",
+                path.display()
+            ))
+        })?;
     if bytes.len() as u64 > MAX_RECORD_BYTES {
-        return Err(Status::resource_exhausted("state record is oversized"));
+        return Err(Status::resource_exhausted(format!(
+            "state file {} is oversized",
+            path.display()
+        )));
     }
     Ok(bytes)
 }
@@ -1262,6 +1347,9 @@ fn atomic_write_with_hook(
         .parent()
         .ok_or_else(|| Status::internal("state file has no directory"))?;
     let temporary = directory.join(format!(".{}.tmp", Uuid::new_v4()));
+    let failed = |operation: &str, error: std::io::Error| {
+        Status::internal(format!("{operation} {}: {error}", path.display()))
+    };
     let result = (|| {
         let mut file = OpenOptions::new()
             .write(true)
@@ -1269,16 +1357,17 @@ fn atomic_write_with_hook(
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&temporary)
-            .map_err(|_| Status::internal("create temporary state file"))?;
+            .map_err(|error| failed("create temporary state file", error))?;
         file.write_all(bytes)
-            .map_err(|_| Status::internal("write sandbox state"))?;
+            .map_err(|error| failed("write sandbox state", error))?;
         file.sync_all()
-            .map_err(|_| Status::internal("sync sandbox state"))?;
+            .map_err(|error| failed("sync sandbox state", error))?;
         before_rename()?;
-        std::fs::rename(&temporary, path).map_err(|_| Status::internal("replace sandbox state"))?;
+        std::fs::rename(&temporary, path)
+            .map_err(|error| failed("replace sandbox state", error))?;
         File::open(directory)
             .and_then(|directory| directory.sync_all())
-            .map_err(|_| Status::internal("sync state directory"))
+            .map_err(|error| failed("sync state directory", error))
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
@@ -1290,14 +1379,24 @@ fn remove_durable(path: &Path) -> Result<(), Status> {
     match std::fs::remove_file(path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(Status::internal("remove sandbox record")),
+        Err(error) => {
+            return Err(Status::internal(format!(
+                "remove sandbox record {}: {error}",
+                path.display()
+            )));
+        }
     }
     let directory = path
         .parent()
         .ok_or_else(|| Status::internal("state file has no directory"))?;
     File::open(directory)
         .and_then(|directory| directory.sync_all())
-        .map_err(|_| Status::internal("sync state removal"))
+        .map_err(|error| {
+            Status::internal(format!(
+                "sync state removal {}: {error}",
+                directory.display()
+            ))
+        })
 }
 
 #[cfg(test)]
@@ -2270,6 +2369,68 @@ mod tests {
         );
         assert!(!state.records.contains_key("c"));
         assert!(state.records.contains_key("a"));
+        Ok(())
+    }
+
+    fn rewrite_record(
+        path: &Path,
+        change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+    ) -> Result<(), Status> {
+        let bytes = std::fs::read(path).map_err(|_| Status::internal("read test record"))?;
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| Status::internal("decode test record"))?;
+        change(
+            value
+                .as_object_mut()
+                .ok_or_else(|| Status::internal("test record is not an object"))?,
+        );
+        let bytes = serde_json::to_vec(&value).map_err(|_| Status::internal("encode record"))?;
+        atomic_write(path, &bytes)
+    }
+
+    #[tokio::test]
+    async fn record_versions_load_older_and_name_the_file_on_failure() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let path = directory.path().join("sandbox-one.json");
+        manager(directory.path(), Arc::clone(&host))
+            .await?
+            .create(sandbox("one")?)
+            .await?;
+        rewrite_record(&path, |record| {
+            record.insert("version".into(), 1.into());
+            record.remove("launch_epoch");
+        })?;
+        {
+            let reopened = manager(directory.path(), Arc::clone(&host)).await?;
+            let state = reopened.state.lock().await;
+            let record = state
+                .records
+                .get("one")
+                .ok_or_else(|| Status::internal("version 1 record not loaded"))?;
+            assert_eq!(record.version, RECORD_VERSION);
+            assert_eq!(record.launch_epoch, 0);
+        }
+        rewrite_record(&path, |record| {
+            record.insert("version".into(), 3.into());
+            record.insert("added_in_v3".into(), true.into());
+        })?;
+        let newer = manager(directory.path(), Arc::clone(&host))
+            .await
+            .err()
+            .ok_or_else(|| Status::internal("newer record format loaded"))?;
+        assert_eq!(newer.code(), tonic::Code::DataLoss);
+        assert!(newer.message().contains(&path.display().to_string()));
+        assert!(newer.message().contains("format v3"));
+        rewrite_record(&path, |record| {
+            record.insert("version".into(), 2.into());
+        })?;
+        let malformed = manager(directory.path(), Arc::clone(&host))
+            .await
+            .err()
+            .ok_or_else(|| Status::internal("record with unknown field loaded"))?;
+        assert!(malformed.message().contains(&path.display().to_string()));
+        assert!(malformed.message().contains("added_in_v3"));
         Ok(())
     }
 }

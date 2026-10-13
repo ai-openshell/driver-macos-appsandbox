@@ -344,9 +344,13 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                     (_, true) => Lifecycle::Running,
                     // Every requested stop passes through Stopping. A
                     // supervisor that exits on its own before it attaches is a
-                    // startup failure; after attaching (for example when the
-                    // helper restarts) it is a stop that `start` recovers.
-                    (Lifecycle::Running, false) if !instance.attached => Lifecycle::Failed,
+                    // startup failure, also after an interrupted Provision call;
+                    // after attaching (for example when the helper restarts) it
+                    // is a stop that `start` recovers. Starting may still show
+                    // the previous run, so it is not judged here.
+                    (Lifecycle::Running | Lifecycle::Provisioning, false) if !instance.attached => {
+                        Lifecycle::Failed
+                    }
                     (_, false) => Lifecycle::Stopped,
                 };
             }
@@ -2513,6 +2517,31 @@ mod tests {
             .start(start_request_at("generation-one", 2)?)
             .await?;
         assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Running));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_provision_reports_a_preattach_exit_as_failed() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        host.fail_provision.store(true, Ordering::Relaxed);
+        assert!(manager.create(sandbox("one")?).await.is_err());
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Provisioning));
+        // The helper finished the launch the driver lost, and the supervisor
+        // then exited before attaching.
+        let request = {
+            let state = manager.state.lock().await;
+            let record = state
+                .records
+                .get("one")
+                .ok_or_else(|| Status::internal("record is missing"))?;
+            launch_request(record, authentication("generation-one")?)?
+        };
+        host.exit_on_launch.store(true, Ordering::Relaxed);
+        host.launch(request).await?;
+        manager.refresh_all().await?;
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Failed));
         Ok(())
     }
 

@@ -2413,7 +2413,7 @@ pub fn configure(operator_uid: u32, gateway_endpoint: &str) -> Result<(), Status
         tls_server_name,
         tls_ca: artifact(credentials.join("ca.crt"), false)?,
         tls_cert: artifact(credentials.join("client.crt"), false)?,
-        tls_key: artifact(credentials.join("client.key.fixture"), false)?,
+        tls_key: artifact(credentials.join("client.key"), false)?,
     };
     config.verify_installed_programs()?;
     let bytes = serde_json::to_vec_pretty(&config)
@@ -3411,7 +3411,7 @@ impl Engine {
         for (name, source) in [
             ("ca.crt", &self.config.tls_ca),
             ("client.crt", &self.config.tls_cert),
-            ("client.key.fixture", &self.config.tls_key),
+            ("client.key", &self.config.tls_key),
         ] {
             verify_artifact(source, false)?;
             let path = generation_directory.join(name);

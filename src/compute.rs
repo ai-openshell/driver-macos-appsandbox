@@ -144,7 +144,7 @@ impl<R: RuntimeControl> AppSandboxComputeDriver<R> {
     fn capabilities(&self) -> GetCapabilitiesResponse {
         GetCapabilitiesResponse {
             driver_name: "appsandbox".into(),
-            driver_version: "0.1.0".into(),
+            driver_version: env!("CARGO_PKG_VERSION").into(),
             default_image: "appsandbox:offline".into(),
             gateway_manages_lifecycle: true,
             supports_sandbox_authentication: false,
@@ -155,7 +155,7 @@ impl<R: RuntimeControl> AppSandboxComputeDriver<R> {
             extension: Some(extension_metadata(
                 ExtensionFamily::Compute,
                 "openshell-driver-appsandbox",
-                "0.1.0",
+                env!("CARGO_PKG_VERSION"),
                 std::iter::empty(),
             )),
             resource_admission_policy: self.admission.acknowledgement(),
@@ -612,6 +612,14 @@ mod tests {
             .await?
             .into_inner();
         assert_eq!(capabilities.default_image, "appsandbox:offline");
+        assert_eq!(capabilities.driver_version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            capabilities
+                .extension
+                .as_ref()
+                .map(|extension| extension.implementation_version.as_str()),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
         assert!(capabilities.gateway_manages_lifecycle);
         assert!(!capabilities.supports_sandbox_authentication);
         assert!(!capabilities.driver_reports_runtime_readiness);

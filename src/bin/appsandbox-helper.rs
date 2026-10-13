@@ -19,8 +19,11 @@ enum Operation {
     Serve,
     /// Validate installed paths, file ownership, signatures, and pinned hashes.
     CheckConfig,
-    /// Authenticate the current root signing-service context without serving.
-    CheckSigningService,
+    /// Qualify this host now, as the operator, and print the result.
+    Qualify,
+    /// Remove the host-qualification lease and account, as root, with the
+    /// helper service stopped.
+    RetireQualification,
     /// Pin an installation without creating accounts or starting services.
     Configure {
         #[arg(long)]
@@ -71,7 +74,8 @@ fn main() -> std::process::ExitCode {
             gateway_endpoint,
         } => helper::configure(operator_uid, &gateway_endpoint),
         Operation::CheckConfig => HelperConfig::load_installed().map(|_| ()),
-        Operation::CheckSigningService => helper::check_signing_service(),
+        Operation::Qualify => helper::request_host_qualification(),
+        Operation::RetireQualification => helper::retire_qualification(),
         Operation::Serve => run_service(),
     };
     match result {
@@ -103,16 +107,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn signing_service_check_accepts_no_configuration_or_launch_arguments()
-    -> Result<(), clap::Error> {
-        let parsed = Arguments::try_parse_from(["appsandbox-helper", "check-signing-service"])?;
-        assert!(matches!(parsed.command, Operation::CheckSigningService));
-        for extra in ["serve", "--operator-uid", "--config"] {
-            assert!(
-                Arguments::try_parse_from(["appsandbox-helper", "check-signing-service", extra])
-                    .is_err()
-            );
+    fn qualification_commands_accept_no_arguments() -> Result<(), clap::Error> {
+        let parsed = Arguments::try_parse_from(["appsandbox-helper", "qualify"])?;
+        assert!(matches!(parsed.command, Operation::Qualify));
+        let parsed = Arguments::try_parse_from(["appsandbox-helper", "retire-qualification"])?;
+        assert!(matches!(parsed.command, Operation::RetireQualification));
+        for command in ["qualify", "retire-qualification"] {
+            for extra in ["serve", "--operator-uid", "--config"] {
+                assert!(Arguments::try_parse_from(["appsandbox-helper", command, extra]).is_err());
+            }
         }
+        assert!(Arguments::try_parse_from(["appsandbox-helper", "check-signing-service"]).is_err());
         Ok(())
     }
 

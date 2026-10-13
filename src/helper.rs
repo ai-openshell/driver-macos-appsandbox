@@ -65,6 +65,13 @@ const LEASE_VERSION: u32 = 2;
 const DARWIN_SOCKET_PATH_BYTES: usize = 104;
 /// The helper never reads configuration from an operator-selected path.
 pub const CONFIG_PATH: &str = "/Library/Application Support/OpenShellAppSandbox/helper.json";
+/// Launch document format; version 3 added `mode`.
+pub const LAUNCH_VERSION: u32 = 3;
+/// Reserved sandbox ID of the persistent host-qualification lease. Control
+/// socket requests never name it; its lease file is `leases/host-qualification.json`.
+pub const QUALIFICATION_ID: &str = "host-qualification";
+/// Root-owned host-qualification record, relative to the state root.
+pub const QUALIFICATION_RECORD: &str = "qualification.json";
 
 /// Logical workload input; host paths and account credentials are helper-owned.
 #[derive(Clone, Serialize, Deserialize)]
@@ -121,6 +128,7 @@ pub trait HostRuntime: Send + Sync + 'static {
 #[serde(deny_unknown_fields)]
 pub struct SupervisorLaunchConfig {
     pub version: u32,
+    pub mode: LaunchMode,
     /// Pending only in the initial root-worker document; supervisor entry
     /// requires the digest of the sealed proof inherited on descriptor 6.
     pub task_access_proof_sha256: Option<String>,
@@ -153,6 +161,17 @@ pub struct SupervisorLaunchConfig {
     pub ocsf_schema: String,
     pub log_level: String,
     pub cleanup: HelperCleanupConfig,
+}
+
+/// What the helper launched a supervisor to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchMode {
+    /// Confirm the per-sandbox subset, then run the gateway's workload.
+    Sandbox,
+    /// Run the full assurance suite once, report it with
+    /// [`submit_qualification`], and exit. No gateway, credentials or workload.
+    Qualify,
 }
 
 /// Kernel-observed process identity; a start time distinguishes PID reuse.
@@ -298,7 +317,9 @@ pub struct WatcherProof {
 #[serde(deny_unknown_fields)]
 pub struct HelperCleanupConfig {
     pub socket: PathBuf,
-    pub receipt: CleanupReceipt,
+    /// Digest of the host qualification's cleanup receipt. In a qualification
+    /// launch it names the receipt measured for that launch's own descriptor.
+    pub receipt_sha256: String,
     pub helper: ProcessIdentity,
     pub helper_audit_token: HelperAuditToken,
 }
@@ -328,6 +349,36 @@ impl HelperCleanupConfig {
         }
         self.helper_audit_token.validate_process(&self.helper)
     }
+
+    /// Check the receipt reference before collecting any evidence.
+    ///
+    /// A sandbox launch must name the receipt of the host qualification its
+    /// descriptor names. A qualification launch's receipt binds its own
+    /// descriptor, which [`collect_cleanup_evidence`] checks on arrival.
+    ///
+    /// # Errors
+    /// Rejects a malformed digest or a receipt of another qualification.
+    pub fn validate_receipt(
+        &self,
+        descriptor: &NativeDescriptor,
+        mode: LaunchMode,
+    ) -> Result<(), Status> {
+        let named = match mode {
+            LaunchMode::Sandbox => {
+                self.receipt_sha256 == descriptor.qualification.cleanup_receipt_sha256
+            }
+            LaunchMode::Qualify => {
+                descriptor.qualification.cleanup_receipt_sha256
+                    == crate::descriptor::RECEIPT_MEASURED_BY_THIS_LAUNCH
+            }
+        };
+        if !valid_digest(&self.receipt_sha256) || !named {
+            return Err(Status::failed_precondition(
+                "cleanup receipt is not the host qualification's",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -341,6 +392,19 @@ struct AssuranceRequest {
     session_id: openshell_core::SandboxSessionId,
 }
 
+/// One supervisor message on the assurance socket.
+#[derive(Serialize, Deserialize)]
+#[serde(
+    tag = "message",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+enum AssuranceMessage {
+    Challenge(AssuranceRequest),
+    Qualification(QualificationReport),
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(
     tag = "result",
@@ -351,7 +415,40 @@ struct AssuranceRequest {
 #[allow(clippy::large_enum_variant)] // Decoded once per confirmation and consumed immediately.
 enum AssuranceResponse {
     Evidence(crate::backend::NativeCleanupEvidence),
+    Accepted,
     Error { code: i32, message: String },
+}
+
+/// Outcome a `LaunchMode::Qualify` supervisor reports to the root helper.
+///
+/// The helper writes it to `state/qualification.json`. A failure names the
+/// stage that failed, and `appsandbox-helper qualify` prints it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "result",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum QualificationReport {
+    Passed(Box<crate::backend::NativePreflightEvidence>),
+    Failed { stage: String, message: String },
+}
+
+async fn connect_assurance(
+    config: &HelperCleanupConfig,
+    descriptor: &NativeDescriptor,
+) -> Result<UnixStream, Status> {
+    config.validate_helper_identity()?;
+    verify_assurance_socket(&config.socket, descriptor.gid)?;
+    let stream = tokio::time::timeout(IO_TIMEOUT, UnixStream::connect(&config.socket))
+        .await
+        .map_err(|_| Status::deadline_exceeded("cleanup assurance connection timed out"))?
+        .map_err(io_status("connect cleanup assurance"))?;
+    config
+        .helper_audit_token
+        .validate_peer(socket_peer_audit_token(&stream)?)?;
+    Ok(stream)
 }
 
 /// Obtain measured cleanup results and a fresh observation of this supervisor.
@@ -362,6 +459,10 @@ enum AssuranceResponse {
 /// listener can inspect its caller and serves only after persisting Running
 /// and registering the actual supervisor in its live monitor map.
 ///
+/// The returned receipt is the host qualification's. It is either the one the
+/// descriptor names or, in a qualification launch, one measured for exactly
+/// this descriptor.
+///
 /// # Errors
 /// Rejects a mutable socket path, stale receipt, changed peer, replayed nonce,
 /// or monitor that is absent or no longer watches this process.
@@ -370,21 +471,12 @@ pub async fn collect_cleanup_evidence(
     descriptor: &NativeDescriptor,
     nonce: &str,
 ) -> Result<crate::backend::NativeCleanupEvidence, Status> {
-    config.receipt.validate(descriptor)?;
-    config.validate_helper_identity()?;
-    if !valid_nonce(nonce) {
+    if !valid_nonce(nonce) || !valid_digest(&config.receipt_sha256) {
         return Err(Status::permission_denied(
             "invalid cleanup challenge identity",
         ));
     }
-    verify_assurance_socket(&config.socket, descriptor.gid)?;
-    let mut stream = tokio::time::timeout(IO_TIMEOUT, UnixStream::connect(&config.socket))
-        .await
-        .map_err(|_| Status::deadline_exceeded("cleanup assurance connection timed out"))?
-        .map_err(io_status("connect cleanup assurance"))?;
-    config
-        .helper_audit_token
-        .validate_peer(socket_peer_audit_token(&stream)?)?;
+    let mut stream = connect_assurance(config, descriptor).await?;
     let supervisor = observed_process(std::process::id() as i32)?;
     if supervisor.uid != descriptor.uid || supervisor.gid != descriptor.gid {
         return Err(Status::permission_denied(
@@ -395,21 +487,24 @@ pub async fn collect_cleanup_evidence(
         version: 1,
         nonce: nonce.to_owned(),
         descriptor_sha256: descriptor_digest(descriptor)?,
-        receipt_sha256: config.receipt.digest()?,
+        receipt_sha256: config.receipt_sha256.clone(),
         generation: descriptor.generation.as_str().to_owned(),
         session_id: descriptor.session_id,
     };
-    write_frame(&mut stream, &request).await?;
-    let response: AssuranceResponse = read_frame(&mut stream).await?;
-    let evidence = match response {
+    write_frame(&mut stream, &AssuranceMessage::Challenge(request.clone())).await?;
+    let evidence = match read_frame(&mut stream).await? {
         AssuranceResponse::Evidence(evidence) => evidence,
         AssuranceResponse::Error { code, message } => {
             return Err(Status::new(tonic::Code::from_i32(code), message));
         }
+        AssuranceResponse::Accepted => {
+            return Err(Status::data_loss("cleanup assurance omitted its evidence"));
+        }
     };
-    evidence.receipt.validate(descriptor)?;
     let proof = &evidence.watcher;
     if evidence.receipt.digest()? != request.receipt_sha256
+        || (request.receipt_sha256 != descriptor.qualification.cleanup_receipt_sha256
+            && evidence.receipt.validate(descriptor).is_err())
         || proof.version != 1
         || proof.nonce != request.nonce
         || proof.descriptor_sha256 != request.descriptor_sha256
@@ -428,11 +523,48 @@ pub async fn collect_cleanup_evidence(
     Ok(evidence)
 }
 
+/// Report a qualification launch's outcome to the root helper.
+///
+/// Call once from a `LaunchMode::Qualify` supervisor, after
+/// [`collect_cleanup_evidence`] answered its challenge. The helper rechecks
+/// the evidence against the qualification descriptor and the challenge it
+/// answered, then writes the record.
+///
+/// # Errors
+/// Fails if the helper is not the authenticated root peer or rejects the report.
+pub async fn submit_qualification(
+    config: &HelperCleanupConfig,
+    descriptor: &NativeDescriptor,
+    report: &QualificationReport,
+) -> Result<(), Status> {
+    let mut stream = connect_assurance(config, descriptor).await?;
+    write_frame(
+        &mut stream,
+        &AssuranceMessage::Qualification(report.clone()),
+    )
+    .await?;
+    match read_frame(&mut stream).await? {
+        AssuranceResponse::Accepted => Ok(()),
+        AssuranceResponse::Error { code, message } => {
+            Err(Status::new(tonic::Code::from_i32(code), message))
+        }
+        AssuranceResponse::Evidence(_) => Err(Status::data_loss(
+            "helper answered a qualification report with evidence",
+        )),
+    }
+}
+
 fn descriptor_digest(descriptor: &NativeDescriptor) -> Result<String, Status> {
     descriptor
         .encode()
         .map(|value| sha256(&value.payload))
         .map_err(|_| Status::invalid_argument("invalid native descriptor"))
+}
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 fn valid_nonce(nonce: &str) -> bool {
     (32..=128).contains(&nonce.len())
@@ -444,17 +576,16 @@ fn valid_nonce(nonce: &str) -> bool {
 fn validate_assurance_request(
     request: &AssuranceRequest,
     descriptor: &NativeDescriptor,
-    receipt: &CleanupReceipt,
+    receipt_sha256: &str,
     supervisor: &ProcessIdentity,
     peer: &ProcessIdentity,
     used_nonces: &BTreeSet<String>,
 ) -> Result<(), Status> {
-    receipt.validate(descriptor)?;
     if request.version != 1
         || request.generation != descriptor.generation.as_str()
         || request.session_id != descriptor.session_id
         || request.descriptor_sha256 != descriptor_digest(descriptor)?
-        || request.receipt_sha256 != receipt.digest()?
+        || request.receipt_sha256 != receipt_sha256
         || !valid_nonce(&request.nonce)
         || used_nonces.contains(&request.nonce)
         || peer != supervisor
@@ -526,6 +657,8 @@ enum Request {
     Stop(HostTarget),
     Delete(HostTarget),
     Inspect(HostTarget),
+    /// Run host qualification now and wait for its result.
+    Qualify,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -576,9 +709,19 @@ impl TryFrom<Snapshot> for HostInstance {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
 enum Response {
-    Instance { value: Option<Snapshot> },
+    Instance {
+        value: Option<Snapshot>,
+    },
     Done,
-    Error { code: i32, message: String },
+    /// The record written by the requested run, without its evidence.
+    Qualified {
+        sha256: String,
+        record: Box<QualificationRecord>,
+    },
+    Error {
+        code: i32,
+        message: String,
+    },
 }
 
 /// Client which authenticates root on every new local connection.
@@ -591,7 +734,10 @@ impl HelperClient {
         Self { socket }
     }
     async fn request(&self, request: Request) -> Result<Response, Status> {
-        tokio::time::timeout(OPERATION_TIMEOUT, async {
+        self.request_within(request, OPERATION_TIMEOUT).await
+    }
+    async fn request_within(&self, request: Request, limit: Duration) -> Result<Response, Status> {
+        tokio::time::timeout(limit, async {
             let mut stream = UnixStream::connect(&self.socket).await.map_err(|error| {
                 Status::unavailable(format!(
                     "connect root helper at {}: {error}",
@@ -600,7 +746,7 @@ impl HelperClient {
             })?;
             authenticate_peer(&stream, 0)?;
             write_frame(&mut stream, &request).await?;
-            match read_frame_with_timeout(&mut stream, OPERATION_TIMEOUT).await? {
+            match read_frame_with_timeout(&mut stream, limit).await? {
                 Response::Error { code, message } => {
                     Err(Status::new(tonic::Code::from_i32(code), message))
                 }
@@ -621,6 +767,58 @@ impl HelperClient {
             Response::Done => Ok(()),
             _ => Err(Status::data_loss("unexpected helper response")),
         }
+    }
+
+    /// Run host qualification and return the record digest and summary.
+    ///
+    /// A failed qualification is a successful call; inspect `record.result`.
+    ///
+    /// # Errors
+    /// Fails if the helper is unreachable or cannot write a record.
+    pub async fn qualify(&self) -> Result<(String, QualificationRecord), Status> {
+        // A run includes the cleanup rehearsal and, after install, the first
+        // LaunchServices seed; it is bounded inside the helper.
+        match self
+            .request_within(Request::Qualify, 4 * OPERATION_TIMEOUT)
+            .await?
+        {
+            Response::Qualified { sha256, record } => Ok((sha256, *record)),
+            _ => Err(Status::data_loss(
+                "unexpected helper qualification response",
+            )),
+        }
+    }
+}
+
+/// Ask the installed helper to qualify this host, as the operator, and print
+/// the result. This adds no authority: the operator already controls launches.
+///
+/// # Errors
+/// Returns the failed stage and reason, or why the helper was unreachable.
+pub fn request_host_qualification() -> Result<(), Status> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| Status::internal("build qualification client runtime"))?;
+    let (sha256, record) =
+        runtime.block_on(HelperClient::new(PathBuf::from(CONTROL_SOCKET)).qualify())?;
+    let inputs = &record.inputs;
+    println!(
+        "macOS {} ({}, {}), boot session {}",
+        inputs.os_product_version, inputs.os_build, inputs.architecture, inputs.boot_session_uuid
+    );
+    println!(
+        "record sha256 {sha256}, took {} ms",
+        record.finished_at.saturating_sub(record.started_at)
+    );
+    match record.result {
+        QualificationResult::Passed => {
+            println!("host qualification passed");
+            Ok(())
+        }
+        QualificationResult::Failed { stage, message } => Err(Status::failed_precondition(
+            format!("host qualification failed at {stage}: {message}"),
+        )),
     }
 }
 #[async_trait]
@@ -1264,8 +1462,12 @@ struct LiveProcess {
     _liveness: File,
     supervisor: ProcessIdentity,
     cleanup: HelperCleanupConfig,
+    /// The host qualification's receipt, which `cleanup.receipt_sha256` names.
+    receipt: CleanupReceipt,
     nonces: BTreeSet<String>,
     pending_assurance: Option<PendingAssurance>,
+    /// A qualification launch's report, taken once by the qualification run.
+    report: Option<tokio::sync::oneshot::Receiver<QualificationReport>>,
     _assurance_cancel: tokio::sync::oneshot::Sender<()>,
 }
 struct PendingAssurance {
@@ -1273,6 +1475,7 @@ struct PendingAssurance {
     cancel: tokio::sync::oneshot::Receiver<()>,
     sandbox_id: String,
     generation: String,
+    report: Option<tokio::sync::oneshot::Sender<QualificationReport>>,
 }
 struct Engine {
     config: HelperConfig,
@@ -1387,6 +1590,9 @@ struct EngineRegistry {
     ownership: Arc<File>,
     reserved_uids: Arc<std::sync::Mutex<BTreeSet<u32>>>,
     scheduler: LeaseScheduler<Engine>,
+    /// `None` while a qualification runs or before the first one finishes.
+    qualification: tokio::sync::watch::Sender<Option<Arc<Qualified>>>,
+    qualifying: std::sync::Mutex<bool>,
 }
 impl EngineRegistry {
     fn from_engine(engine: Engine) -> Self {
@@ -1412,6 +1618,8 @@ impl EngineRegistry {
             scheduler: LeaseScheduler {
                 slots: std::sync::Mutex::new(slots),
             },
+            qualification: tokio::sync::watch::Sender::new(None),
+            qualifying: std::sync::Mutex::new(false),
         }
     }
 
@@ -1507,47 +1715,17 @@ fn require_root() -> Result<(), Status> {
     Ok(())
 }
 
-/// Authenticate the current root process's signing-service endpoint.
-///
-/// This check does not load installation configuration or open the helper
-/// engine. Maintenance can run a protected staged helper before publishing its
-/// artifacts, without creating accounts, acquiring the owner lock, or serving
-/// requests. The service startup and launch paths use the same authentication.
-///
-/// # Errors
-/// Fails if the caller is not root or the platform, signing identity, or
-/// inherited task-access endpoint does not match the pinned contract.
-pub fn check_signing_service() -> Result<(), Status> {
-    authenticate_system_taskgated()
-}
-
 fn authenticate_system_taskgated() -> Result<(), Status> {
     require_root()?;
-    let expected = crate::descriptor::NativeProfileIdentity::pinned()
-        .map_err(|_| Status::failed_precondition("invalid native platform contract"))?;
-    let current = crate::descriptor::NativePlatform::current().map_err(|_| {
-        Status::failed_precondition("cannot measure native signing-service platform")
-    })?;
-    if current != expected.platform {
-        return Err(Status::failed_precondition(format!(
-            "native signing-service platform macOS {} is not qualified; this build supports \
-             macOS {}; requalify for this macOS build",
-            current.describe(),
-            expected.platform.describe()
-        )));
-    }
-    let contract = expected.taskgated;
+    // SAFETY: getuid and getppid have no arguments or side effects.
+    require_launch_daemon(unsafe { libc::getuid() }, unsafe { libc::getppid() })?;
+    crate::descriptor::NativePlatform::current()
+        .and_then(|platform| platform.validate())
+        .map_err(|error| Status::failed_precondition(error.to_string()))?;
+    let contract = crate::descriptor::NativeTaskgatedContract::pinned();
     contract
         .validate()
         .map_err(|_| Status::failed_precondition("invalid native signing-service contract"))?;
-    verify_pinned_system_binary(&contract.executable_path, &contract.executable_sha256)?;
-    verify_artifact(
-        &TrustedArtifact {
-            path: PathBuf::from(&contract.executable_path),
-            sha256: contract.executable_sha256.clone(),
-        },
-        true,
-    )?;
     #[cfg(target_os = "macos")]
     {
         system_taskgated::authenticate(&contract)
@@ -1558,53 +1736,13 @@ fn authenticate_system_taskgated() -> Result<(), Status> {
     ))
 }
 
-// Parse only the bounded load-command bytes of a loader-authenticated image.
-// Exact command exhaustion and one LC_UUID prevent accepting an ambiguous pin.
-#[cfg(any(target_os = "macos", test))]
-fn macho_image_uuid(commands: &[u8], count: u32) -> Result<[u8; 16], Status> {
-    let invalid = || Status::failed_precondition("invalid Security framework load commands");
-    if count as usize > commands.len() / 8 {
-        return Err(invalid());
-    }
-    let mut remaining = commands;
-    let mut found = None;
-    for _ in 0..count {
-        let header = remaining.get(..8).ok_or_else(invalid)?;
-        let command = u32::from_le_bytes(header[..4].try_into().map_err(|_| invalid())?);
-        let size = u32::from_le_bytes(header[4..8].try_into().map_err(|_| invalid())?) as usize;
-        if size < 8 || !size.is_multiple_of(8) {
-            return Err(invalid());
-        }
-        let record = remaining.get(..size).ok_or_else(invalid)?;
-        if command == 0x1b {
-            if size != 24 || found.is_some() {
-                return Err(invalid());
-            }
-            found = Some(record[8..24].try_into().map_err(|_| invalid())?);
-        }
-        remaining = remaining.get(size..).ok_or_else(invalid)?;
-    }
-    if !remaining.is_empty() {
-        return Err(invalid());
-    }
-    found.ok_or_else(invalid)
-}
-
 #[cfg(target_os = "macos")]
 mod system_taskgated {
-    use super::{Status, macho_image_uuid};
+    use super::Status;
     use crate::descriptor::NativeTaskgatedContract;
-    use sha2::{Digest, Sha256};
-    use std::ffi::{CStr, CString, c_char, c_void};
+    use std::ffi::{CString, c_char, c_void};
 
     type CfRef = *const c_void;
-
-    // These private lookup semantics apply only to the pinned client and
-    // server. With these combined flags, routine 207 requires the selected
-    // service to belong to the system domain. Never fall back to plain lookup.
-    const LOOKUP_FLAGS: u64 = (1 << 3) | (1 << 7);
-    const LIBXPC_UUID: &str = "E26A36A6-4B8F-321C-AE17-54353F9EEE84";
-    const LAUNCHD_SHA256: &str = "429c472a82bc005aa98e368029d11ec6a998f024e97d603a682c21a77d4a39df";
 
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
@@ -1622,9 +1760,6 @@ mod system_taskgated {
             encoding: u32,
         ) -> CfRef;
         fn CFDictionaryGetValue(dictionary: CfRef, key: CfRef) -> CfRef;
-        fn CFDataGetTypeID() -> usize;
-        fn CFDataGetLength(data: CfRef) -> isize;
-        fn CFDataGetBytePtr(data: CfRef) -> *const u8;
         fn CFNumberGetTypeID() -> usize;
         fn CFNumberGetValue(number: CfRef, number_type: isize, value: *mut c_void) -> u8;
     }
@@ -1635,28 +1770,14 @@ mod system_taskgated {
         fn SecRequirementCreateWithString(text: CfRef, flags: u32, requirement: *mut CfRef) -> i32;
         fn SecStaticCodeCheckValidity(code: CfRef, flags: u32, requirement: CfRef) -> i32;
         fn SecCodeCopySigningInformation(code: CfRef, flags: u32, info: *mut CfRef) -> i32;
-        static kSecCodeInfoUnique: CfRef;
         static kSecCodeInfoPlatformIdentifier: CfRef;
     }
 
     unsafe extern "C" {
-        fn bootstrap_look_up2(
-            bootstrap: u32,
-            name: *const c_char,
-            service: *mut u32,
-            target_pid: i32,
-            flags: u64,
-        ) -> i32;
+        fn bootstrap_look_up(bootstrap: u32, name: *const c_char, service: *mut u32) -> i32;
         fn task_get_special_port(task: u32, selector: i32, port: *mut u32) -> i32;
         fn mach_port_type(task: u32, name: u32, kind: *mut u32) -> i32;
         fn mach_port_deallocate(task: u32, name: u32) -> i32;
-        fn mach_vm_read_overwrite(
-            task: u32,
-            address: u64,
-            size: u64,
-            output: u64,
-            copied: *mut u64,
-        ) -> i32;
     }
 
     struct CfOwned(CfRef);
@@ -1679,259 +1800,67 @@ mod system_taskgated {
         }
     }
 
-    fn validate_signing_identity(contract: &NativeTaskgatedContract) -> Result<(), Status> {
+    /// Require a valid Apple platform signature that meets `requirement`.
+    ///
+    /// On a sealed system volume this identifies Apple's own program without
+    /// pinning its bytes, so any qualified macOS build passes.
+    pub(super) fn verify_apple_program(path: &str, requirement: &str) -> Result<(), Status> {
         let invalid = || {
-            Status::permission_denied("Taskgated signing identity differs from its pinned contract")
+            Status::permission_denied(format!(
+                "{path} is not an Apple platform program meeting \"{requirement}\""
+            ))
         };
-        let path = contract.executable_path.as_bytes();
-        let requirement =
-            CString::new(contract.designated_requirement.as_str()).map_err(|_| invalid())?;
+        let path_bytes = path.as_bytes();
+        let requirement_text = CString::new(requirement).map_err(|_| invalid())?;
         // SAFETY: bounded byte slices and the CString remain live for these
         // copying constructors. Null allocator selects the system allocator.
-        let path = CfOwned::new(unsafe {
+        let url = CfOwned::new(unsafe {
             CFURLCreateFromFileSystemRepresentation(
                 std::ptr::null(),
-                path.as_ptr(),
-                path.len() as isize,
+                path_bytes.as_ptr(),
+                path_bytes.len() as isize,
                 0,
             )
         })?;
         let text = CfOwned::new(unsafe {
-            CFStringCreateWithCString(std::ptr::null(), requirement.as_ptr(), 0x0800_0100)
+            CFStringCreateWithCString(std::ptr::null(), requirement_text.as_ptr(), 0x0800_0100)
         })?;
         let mut code = std::ptr::null();
-        let mut requirement = std::ptr::null();
+        let mut compiled = std::ptr::null();
         // SAFETY: object inputs have the API's required types; output storage
         // is valid. Successful calls return uniquely retained CF references.
-        let code_status = unsafe { SecStaticCodeCreateWithPath(path.0, 0, &mut code) };
+        if unsafe { SecStaticCodeCreateWithPath(url.0, 0, &mut code) } != 0 {
+            return Err(invalid());
+        }
         let code = CfOwned::new(code)?;
-        if code_status != 0 {
+        if unsafe { SecRequirementCreateWithString(text.0, 0, &mut compiled) } != 0 {
             return Err(invalid());
         }
-        let requirement_status =
-            unsafe { SecRequirementCreateWithString(text.0, 0, &mut requirement) };
-        let requirement = CfOwned::new(requirement)?;
-        if requirement_status != 0 {
-            return Err(invalid());
-        }
+        let compiled = CfOwned::new(compiled)?;
         // kSecCSNoNetworkAccess and kSecCSStrictValidate are public Security
         // flags. Root validation never fetches signing material over a network.
-        if unsafe { SecStaticCodeCheckValidity(code.0, (1 << 29) | (1 << 4), requirement.0) } != 0 {
+        if unsafe { SecStaticCodeCheckValidity(code.0, (1 << 29) | (1 << 4), compiled.0) } != 0 {
             return Err(invalid());
         }
         let mut info = std::ptr::null();
         // SAFETY: kSecCSSigningInformation asks for a retained CF dictionary.
-        let info_status = unsafe { SecCodeCopySigningInformation(code.0, 1 << 1, &mut info) };
+        if unsafe { SecCodeCopySigningInformation(code.0, 1 << 1, &mut info) } != 0 {
+            return Err(invalid());
+        }
         let info = CfOwned::new(info)?;
-        if info_status != 0 {
-            return Err(invalid());
-        }
-        // SAFETY: these keys are exported CFStrings, and returned objects stay
-        // alive while their owning dictionary is retained. Check types first.
-        let hash = unsafe { CFDictionaryGetValue(info.0, kSecCodeInfoUnique) };
+        // SAFETY: the key is an exported CFString; the returned object stays
+        // alive while its owning dictionary is retained. Check its type first.
         let platform = unsafe { CFDictionaryGetValue(info.0, kSecCodeInfoPlatformIdentifier) };
-        if hash.is_null()
-            || platform.is_null()
-            || unsafe {
-                CFGetTypeID(hash) != CFDataGetTypeID()
-                    || CFGetTypeID(platform) != CFNumberGetTypeID()
-                    || CFDataGetLength(hash) != 20
-            }
-        {
+        if platform.is_null() || unsafe { CFGetTypeID(platform) != CFNumberGetTypeID() } {
             return Err(invalid());
         }
-        // SAFETY: hash was checked as twenty-byte CFData. The dictionary keeps
-        // its bytes alive; a nonempty CFData must provide a non-null pointer.
-        let pointer = unsafe { CFDataGetBytePtr(hash) };
-        if pointer.is_null() {
-            return Err(invalid());
-        }
-        let bytes = unsafe { std::slice::from_raw_parts(pointer, 20) };
-        let actual_hash: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         let mut platform_id = 0_i32;
         // SAFETY: kCFNumberSInt32Type writes exactly one initialized i32 slot.
+        // The identifier tracks the OS release; only non-platform code has 0.
         if unsafe { CFNumberGetValue(platform, 3, (&raw mut platform_id).cast()) } == 0
-            || platform_id != 26
+            || platform_id == 0
         {
             return Err(invalid());
-        }
-        if actual_hash != contract.executable_cdhash {
-            return Err(Status::permission_denied(format!(
-                "{} cdhash is {actual_hash}, expected {}; requalify for this macOS build",
-                contract.executable_path, contract.executable_cdhash
-            )));
-        }
-        Ok(())
-    }
-
-    fn validate_security_framework(contract: &NativeTaskgatedContract) -> Result<(), Status> {
-        validate_loaded_image(
-            SecStaticCodeCheckValidity as *const c_void,
-            c"/System/Library/Frameworks/Security.framework/Versions/A/Security",
-            &contract.security_framework_uuid,
-        )?;
-        Ok(())
-    }
-
-    fn validate_loaded_image(
-        symbol: *const c_void,
-        path: &CStr,
-        expected_uuid: &str,
-    ) -> Result<usize, Status> {
-        let invalid = || {
-            Status::failed_precondition(
-                "loaded signing-service image differs from its pinned contract",
-            )
-        };
-        let mut info = std::mem::MaybeUninit::<libc::Dl_info>::uninit();
-        // SAFETY: dladdr receives a loaded function address and valid output.
-        if symbol.is_null() || unsafe { libc::dladdr(symbol, info.as_mut_ptr()) } == 0 {
-            return Err(invalid());
-        }
-        // SAFETY: successful dladdr initializes Dl_info.
-        let info = unsafe { info.assume_init() };
-        if info.dli_fbase.is_null() || info.dli_fname.is_null() {
-            return Err(invalid());
-        }
-        // SAFETY: dyld supplies a process-lifetime NUL-terminated image name.
-        if unsafe { CStr::from_ptr(info.dli_fname) } != path {
-            return Err(invalid());
-        }
-        // SAFETY: dyld identifies the base of a live system Mach-O image. Its
-        // fixed header is mapped; bounds below cap the load-command inspection.
-        let header = unsafe { std::slice::from_raw_parts(info.dli_fbase.cast::<u8>(), 32) };
-        let field = |offset| -> Result<u32, Status> {
-            Ok(u32::from_le_bytes(
-                header
-                    .get(offset..offset + 4)
-                    .ok_or_else(invalid)?
-                    .try_into()
-                    .map_err(|_| invalid())?,
-            ))
-        };
-        let count = field(16)?;
-        let size = field(20)? as usize;
-        if field(0)? != 0xfeed_facf || size == 0 || size > 1024 * 1024 {
-            return Err(invalid());
-        }
-        // SAFETY: the loader accepted this trusted system header. sizeofcmds
-        // describes its mapped load-command region, capped above before access.
-        let commands =
-            unsafe { std::slice::from_raw_parts(info.dli_fbase.cast::<u8>().add(32), size) };
-        let uuid = uuid::Uuid::from_bytes(macho_image_uuid(commands, count)?)
-            .hyphenated()
-            .to_string()
-            .to_ascii_uppercase();
-        if !uuid.eq_ignore_ascii_case(expected_uuid) {
-            return Err(Status::failed_precondition(format!(
-                "{} UUID is {uuid}, expected {expected_uuid}; requalify for this macOS build",
-                path.to_string_lossy()
-            )));
-        }
-        Ok(info.dli_fbase as usize)
-    }
-
-    // Read private offsets through our own Mach task so an unmapped or changed
-    // pointer returns an error instead of being dereferenced. Every caller uses
-    // a fixed, small array; no address or size comes from an operator request.
-    fn own_bytes<const N: usize>(address: usize) -> Result<[u8; N], Status> {
-        let mut bytes = [0; N];
-        let mut copied = 0;
-        #[allow(deprecated)]
-        // SAFETY: the task is ours, the output spans N writable bytes, and the
-        // kernel validates the source range without a Rust pointer dereference.
-        let status = unsafe {
-            mach_vm_read_overwrite(
-                libc::mach_task_self_,
-                address as u64,
-                N as u64,
-                bytes.as_mut_ptr() as u64,
-                &mut copied,
-            )
-        };
-        if address == 0 || status != 0 || copied != N as u64 {
-            return Err(Status::failed_precondition(
-                "cannot inspect signing-service lookup implementation",
-            ));
-        }
-        Ok(bytes)
-    }
-
-    fn offset(address: usize, displacement: usize) -> Result<usize, Status> {
-        if address == 0 {
-            return Err(Status::failed_precondition(
-                "null signing-service runtime pointer",
-            ));
-        }
-        address
-            .checked_add(displacement)
-            .ok_or_else(|| Status::failed_precondition("signing-service runtime address overflow"))
-    }
-
-    fn validate_lookup_implementation() -> Result<usize, Status> {
-        let base = validate_loaded_image(
-            bootstrap_look_up2 as *const c_void,
-            c"/usr/lib/system/libxpc.dylib",
-            LIBXPC_UUID,
-        )?;
-        for (symbol, expected) in [
-            (
-                c"bootstrap_look_up2",
-                "fc6164db091aebf9389c4ca9557c4139788d4f62d335cb3d5aceeb2e3a059e18",
-            ),
-            (
-                c"_xpc_domain_routine",
-                "05141c2a533246bb1306af80d525fe43668d46deab2e9b09fa6e7df2b7378794",
-            ),
-            (
-                c"_xpc_pipe_interface_routine",
-                "29034186c3133cef0f6d7f24710b4196eb619058a0c1b8d768b18d8ed600b4b0",
-            ),
-            (
-                c"xpc_dictionary_get_audit_token",
-                "2790a6a1ae39955afee8337dda7c6d4193385814d856eb09749661ed33b94ab8",
-            ),
-        ] {
-            // SAFETY: fixed NUL-terminated symbols; no caller-controlled image
-            // is loaded. Reject any symbol outside the same pinned image.
-            let address = unsafe { libc::dlsym(libc::RTLD_DEFAULT, symbol.as_ptr()) };
-            if validate_loaded_image(address, c"/usr/lib/system/libxpc.dylib", LIBXPC_UUID)? != base
-            {
-                return Err(Status::failed_precondition(
-                    "signing-service lookup code differs from its pinned contract",
-                ));
-            }
-            let measured = format!("{:x}", Sha256::digest(own_bytes::<4096>(address as usize)?));
-            if measured != expected {
-                return Err(Status::failed_precondition(format!(
-                    "libxpc {} code sha256 is {measured}, expected {expected}; requalify for \
-                     this macOS build",
-                    symbol.to_string_lossy()
-                )));
-            }
-        }
-        Ok(base)
-    }
-
-    fn audited_lookup_mode(flags0: u8, flags4: u8, bypass: u8, direct: u8) -> bool {
-        flags0 & 1 == 0 && flags4 & 1 == 0 && bypass == 0 && direct == 0
-    }
-
-    fn validate_lookup_mode(base: usize) -> Result<(), Status> {
-        // This layout belongs to LIBXPC_UUID alone. The accepted path checks
-        // the received Mach audit token for PID 1 and EUID 0 before returning
-        // a right. Direct lookup or either audit bypass is outside the proof.
-        let cell = usize::from_le_bytes(own_bytes(offset(base, 0x6600_3090)?)?);
-        let runtime = usize::from_le_bytes(own_bytes(offset(cell, 0x18)?)?);
-        let direct_cell = usize::from_le_bytes(own_bytes(offset(base, 0x6600_3098)?)?);
-        let [flags0] = own_bytes(runtime)?;
-        let [flags4] = own_bytes(offset(runtime, 4)?)?;
-        let [bypass] = own_bytes(offset(runtime, 0x58)?)?;
-        let [direct] = own_bytes(direct_cell)?;
-        if !audited_lookup_mode(flags0, flags4, bypass, direct) {
-            return Err(Status::permission_denied(
-                "signing-service lookup lacks the pinned launchd audit checks",
-            ));
         }
         Ok(())
     }
@@ -1964,20 +1893,7 @@ mod system_taskgated {
     }
 
     pub(super) fn authenticate(contract: &NativeTaskgatedContract) -> Result<(), Status> {
-        // The authenticated PID 1 reply is only useful with the reviewed
-        // server routing rule. Pin its protected executable before lookup.
-        super::verify_pinned_system_binary("/sbin/launchd", LAUNCHD_SHA256)?;
-        super::verify_artifact(
-            &super::TrustedArtifact {
-                path: "/sbin/launchd".into(),
-                sha256: LAUNCHD_SHA256.to_owned(),
-            },
-            true,
-        )?;
-        validate_security_framework(contract)?;
-        validate_signing_identity(contract)?;
-        let lookup_image = validate_lookup_implementation()?;
-        validate_lookup_mode(lookup_image)?;
+        verify_apple_program(&contract.executable_path, &contract.designated_requirement)?;
         let service_name = CString::new(contract.service_name.as_str())
             .map_err(|_| Status::failed_precondition("invalid fixed signing-service name"))?;
         #[allow(deprecated)]
@@ -1987,28 +1903,16 @@ mod system_taskgated {
         let mut bootstrap_after = SendRight { task, name: 0 };
         let mut endpoint = SendRight { task, name: 0 };
         let mut inherited = SendRight { task, name: 0 };
-        // Keep the original bootstrap so offline signature validation can use
-        // its trust services. The pinned privileged lookup either selects the
-        // system domain or rejects a shadow; it never accepts a user service.
-        // Getter and lookup references stay held together in this namespace;
-        // numeric names never enter the launch proof.
+        // The caller checked that launchd (PID 1) started this root daemon,
+        // so its bootstrap port is the system domain. No user can register a
+        // name there. Numeric names never enter the launch proof.
         // SAFETY: all calls query our own task and write valid output slots.
         let bootstrap_status = unsafe { task_get_special_port(task, 4, &mut bootstrap.name) };
         let lookup_status = if bootstrap_status == 0 {
-            unsafe {
-                bootstrap_look_up2(
-                    bootstrap.name,
-                    service_name.as_ptr(),
-                    &mut endpoint.name,
-                    0,
-                    LOOKUP_FLAGS,
-                )
-            }
+            unsafe { bootstrap_look_up(bootstrap.name, service_name.as_ptr(), &mut endpoint.name) }
         } else {
             bootstrap_status
         };
-        validate_lookup_mode(lookup_image)?;
-        validate_signing_identity(contract)?;
         let bootstrap_after_status =
             unsafe { task_get_special_port(task, 4, &mut bootstrap_after.name) };
         let inherited_status = unsafe { task_get_special_port(task, 9, &mut inherited.name) };
@@ -2047,65 +1951,22 @@ mod system_taskgated {
         use super::*;
 
         #[test]
-        #[ignore = "requires the qualified macOS build; run on a qualified host"]
-        fn pinned_signing_identity_matches_host() -> Result<(), Status> {
+        fn system_programs_pass_signature_checks_on_any_qualified_build() -> Result<(), Status> {
             let contract = NativeTaskgatedContract::pinned();
-            validate_signing_identity(&contract)?;
-            validate_security_framework(&contract)?;
-            let image = validate_lookup_implementation()?;
-            validate_lookup_mode(image)
-        }
-
-        #[test]
-        fn lookup_mode_rejects_each_audit_bypass_and_direct_mode() {
-            assert!(audited_lookup_mode(0, 0, 0, 0));
-            assert!(audited_lookup_mode(2, 2, 0, 0));
-            for flags in [
-                (1, 0, 0, 0),
-                (0, 1, 0, 0),
-                (0, 0, 1, 0),
-                (0, 0, 0, 1),
-                (0, 0, 2, 0),
-                (0, 0, 0, 2),
-            ] {
-                assert!(!audited_lookup_mode(flags.0, flags.1, flags.2, flags.3));
+            verify_apple_program(&contract.executable_path, &contract.designated_requirement)?;
+            for (path, requirement) in super::super::DOMAIN_OBSERVER_PROGRAMS {
+                verify_apple_program(path, requirement)?;
             }
-        }
-
-        #[test]
-        fn lookup_pin_rejects_wrong_image_and_invalid_runtime_addresses() -> Result<(), Status> {
-            assert!(
-                validate_loaded_image(
-                    SecStaticCodeCheckValidity as *const c_void,
-                    c"/usr/lib/system/libxpc.dylib",
-                    LIBXPC_UUID,
-                )
-                .is_err()
-            );
-            let mismatch = validate_loaded_image(
-                bootstrap_look_up2 as *const c_void,
-                c"/usr/lib/system/libxpc.dylib",
-                "00000000-0000-0000-0000-000000000000",
-            )
-            .err()
-            .ok_or_else(|| Status::internal("wrong image UUID was accepted"))?;
-            assert!(
-                mismatch
-                    .message()
-                    .starts_with("/usr/lib/system/libxpc.dylib UUID is ")
-                    && mismatch.message().ends_with(
-                        ", expected 00000000-0000-0000-0000-000000000000; requalify for this \
-                         macOS build"
-                    ),
-                "{}",
-                mismatch.message()
-            );
-            assert!(validate_loaded_image(std::ptr::null(), c"/invalid", LIBXPC_UUID).is_err());
-            assert!(own_bytes::<8>(0).is_err());
-            assert!(own_bytes::<8>(usize::MAX).is_err());
-            assert!(offset(0, 8).is_err());
-            assert!(offset(usize::MAX, 8).is_err());
-            assert_eq!(offset(8, 8)?, 16);
+            for (path, requirement) in [
+                (
+                    "/usr/libexec/taskgated",
+                    "identifier com.apple.xpc.launchd and anchor apple",
+                ),
+                ("/bin/ls", "identifier com.apple.taskgated and anchor apple"),
+                ("/nonexistent/taskgated", "anchor apple"),
+            ] {
+                assert!(verify_apple_program(path, requirement).is_err(), "{path}");
+            }
             Ok(())
         }
     }
@@ -2342,6 +2203,16 @@ impl HelperConfig {
     /// Rejects unsafe paths, mutable installed artifacts, or a different helper
     /// executable. This method performs no account or process mutation.
     pub fn load_installed() -> Result<Self, Status> {
+        let config = Self::load_for_worker()?;
+        config.verify_installed_programs()?;
+        Ok(config)
+    }
+
+    /// Load the configuration in a hidden worker the daemon just started.
+    ///
+    /// The daemon hashed every installed program for this operation, and only
+    /// root can change them, so the worker does not hash them again.
+    fn load_for_worker() -> Result<Self, Status> {
         require_root()?;
         let bytes = bounded_file(Path::new(CONFIG_PATH), MAX_FRAME)?;
         // helper.json holds paths and digests only; serde errors expose no secret.
@@ -2358,7 +2229,6 @@ impl HelperConfig {
             .ok_or_else(|| Status::failed_precondition("invalid helper socket path"))?;
         crate::account::protected_path(socket_parent, true)?;
         check_socket_path(&config.socket)?;
-        config.verify_installed_programs()?;
         for credentials in [&config.tls_ca, &config.tls_cert, &config.tls_key] {
             verify_artifact(credentials, false)?;
         }
@@ -2654,42 +2524,36 @@ fn observe_user_domain(
     classify_user_domain(uid, operator_uid, &before, &after)
 }
 
-fn qualify_domain_observer() -> Result<(), Status> {
-    // launchctl text is not an API. These whole-file hashes pin the reviewed
-    // arm64e formatter, including its rule that only PID children are omitted.
-    // A platform update must fail closed until that implementation is qualified.
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return Err(Status::failed_precondition(format!(
-            "dedicated domain observer runs on {} {}, expected macos aarch64; requalify for \
-             this platform",
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        )));
-    }
-    for (path, expected) in [
-        (
-            "/bin/launchctl",
-            "75366a423ec567808b7d0a0ff41c533f28572ee68aa50c31d7f9351489baffe4",
-        ),
-        (
-            "/sbin/launchd",
-            "429c472a82bc005aa98e368029d11ec6a998f024e97d603a682c21a77d4a39df",
-        ),
-    ] {
-        verify_pinned_system_binary(path, expected)?;
-    }
-    Ok(())
-}
+/// launchd and launchctl as Apple ships them; qualification also checks the
+/// observer's behavior on each build.
+const DOMAIN_OBSERVER_PROGRAMS: [(&str, &str); 2] = [
+    (
+        "/bin/launchctl",
+        "identifier com.apple.xpc.launchctl and anchor apple",
+    ),
+    (
+        "/sbin/launchd",
+        "identifier com.apple.xpc.launchd and anchor apple",
+    ),
+];
 
-/// Compare a macOS system binary with the digest pinned for the qualified build.
-fn verify_pinned_system_binary(path: &str, expected: &str) -> Result<(), Status> {
-    let measured = sha256(&bounded_file(Path::new(path), 16 * MAX_FRAME)?);
-    if measured != expected {
-        return Err(Status::failed_precondition(format!(
-            "{path} sha256 is {measured}, expected {expected}; requalify for this macOS build"
-        )));
+fn qualify_domain_observer() -> Result<(), Status> {
+    // launchctl text is not an API. The strict parser fails closed on a
+    // format change, and qualification checks that a bootstrapped domain
+    // appears and a booted-out one disappears on this build.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        for (path, requirement) in DOMAIN_OBSERVER_PROGRAMS {
+            system_taskgated::verify_apple_program(path, requirement)?;
+        }
+        Ok(())
     }
-    Ok(())
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    Err(Status::failed_precondition(format!(
+        "dedicated domain observer runs on {} {}, expected macos aarch64",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )))
 }
 
 fn system_snapshot_users(stdout: &[u8], operator_uid: u32) -> Result<BTreeSet<u32>, &'static str> {
@@ -3024,6 +2888,301 @@ fn persist(config: &HelperConfig, lease: &Lease) -> Result<(), Status> {
         .map_err(io_status("sync lease store"))
 }
 
+/// Host facts a qualification measured. Any change requires requalification.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QualificationInputs {
+    pub os_product_version: String,
+    pub os_build: String,
+    pub architecture: String,
+    pub boot_session_uuid: String,
+    /// Digest of the helper configuration this daemon loaded.
+    pub helper_config_sha256: String,
+    pub application_profile_sha256: String,
+    pub sbpl_sha256: String,
+}
+
+impl QualificationInputs {
+    fn measure(config: &HelperConfig) -> Result<Self, Status> {
+        let invalid = |error: openshell_isolation_interface::contract::BackendError| {
+            Status::failed_precondition(error.to_string())
+        };
+        let profile = crate::descriptor::NativeProfileIdentity::measure(
+            &crate::descriptor::NativeMainEntitlements::strict(),
+        )
+        .map_err(invalid)?;
+        Ok(Self {
+            os_product_version: profile.platform.product_version,
+            os_build: profile.platform.build_version,
+            architecture: profile.platform.architecture,
+            boot_session_uuid: crate::descriptor::current_boot_session().map_err(invalid)?,
+            helper_config_sha256: sha256(
+                &serde_json::to_vec(config)
+                    .map_err(|_| Status::internal("encode helper configuration"))?,
+            ),
+            application_profile_sha256: profile.application_profile_sha256,
+            sbpl_sha256: profile.sbpl_sha256,
+        })
+    }
+
+    fn sha256(&self) -> Result<String, Status> {
+        serde_json::to_vec(self)
+            .map(|bytes| sha256(&bytes))
+            .map_err(|_| Status::internal("encode qualification inputs"))
+    }
+
+    fn platform(&self) -> crate::descriptor::NativePlatform {
+        crate::descriptor::NativePlatform {
+            product_version: self.os_product_version.clone(),
+            build_version: self.os_build.clone(),
+            architecture: self.architecture.clone(),
+        }
+    }
+}
+
+/// Whether the host passed, or the first stage that failed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QualificationResult {
+    Passed,
+    Failed { stage: String, message: String },
+}
+
+/// `state/qualification.json`: root-owned, mode 0600, replaced atomically.
+///
+/// It holds no secrets. The full evidence lets a reviewer recheck a passed
+/// record offline.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QualificationRecord {
+    pub version: u32,
+    pub inputs: QualificationInputs,
+    pub result: QualificationResult,
+    pub evidence_sha256: Option<String>,
+    pub cleanup_receipt_sha256: Option<String>,
+    /// Unix time in milliseconds.
+    pub started_at: u64,
+    pub finished_at: u64,
+    pub evidence: Option<crate::backend::NativePreflightEvidence>,
+}
+
+/// The current record and, if it passed, the receipt every launch names.
+struct Qualified {
+    sha256: String,
+    record: QualificationRecord,
+    receipt: Option<CleanupReceipt>,
+}
+
+/// Stage label and cause of a failed qualification step.
+type Staged<T> = Result<T, (&'static str, Status)>;
+
+fn at<T>(stage: &'static str, result: Result<T, Status>) -> Staged<T> {
+    result.map_err(|error| (stage, error))
+}
+
+fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+/// What a create does with the current record and the live host inputs.
+#[derive(Debug, PartialEq, Eq)]
+enum Admission {
+    Admit,
+    Requalify,
+    Refuse(String),
+}
+
+fn admission(record: &QualificationRecord, live: &QualificationInputs) -> Admission {
+    match &record.result {
+        QualificationResult::Failed { stage, message } => Admission::Refuse(format!(
+            "host qualification failed at {stage}: {message}; fix it and run appsandbox-helper \
+             qualify"
+        )),
+        QualificationResult::Passed if &record.inputs == live => Admission::Admit,
+        QualificationResult::Passed => Admission::Requalify,
+    }
+}
+
+/// Replace the record through `.new` and rename. A `.new` left by a crash is
+/// discarded first; readers only ever see a complete record.
+fn replace_record(
+    path: &Path,
+    bytes: &[u8],
+    write: impl FnOnce(&Path, &[u8]) -> Result<(), Status>,
+) -> Result<(), Status> {
+    let mut staged = path.as_os_str().to_owned();
+    staged.push(".new");
+    let staged = PathBuf::from(staged);
+    match std::fs::remove_file(&staged) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_status("discard torn qualification record")(error)),
+    }
+    write(&staged, bytes)?;
+    std::fs::rename(&staged, path).map_err(io_status("replace qualification record"))?;
+    File::open(
+        path.parent()
+            .ok_or_else(|| Status::internal("qualification record has no parent"))?,
+    )
+    .and_then(|directory| directory.sync_all())
+    .map_err(io_status("sync qualification record"))
+}
+
+fn write_record(config: &HelperConfig, record: &QualificationRecord) -> Result<String, Status> {
+    let bytes = serde_json::to_vec_pretty(record)
+        .map_err(|_| Status::internal("encode qualification record"))?;
+    if bytes.len() > 2 * MAX_FRAME {
+        return Err(Status::resource_exhausted(
+            "qualification record exceeds its size limit",
+        ));
+    }
+    replace_record(
+        &config.state_root.join(QUALIFICATION_RECORD),
+        &bytes,
+        |path, bytes| write_new(path, bytes, 0, 0o600),
+    )?;
+    Ok(sha256(&bytes))
+}
+
+/// The helper's lookup of the system taskgated is sound only in launchd's
+/// system domain, which root set up. `sudo` from a terminal is refused.
+fn require_launch_daemon(uid: u32, parent: i32) -> Result<(), Status> {
+    if uid != 0 || parent != 1 {
+        return Err(Status::failed_precondition(format!(
+            "helper runs as UID {uid} with parent PID {parent}; run the helper as the \
+             com.nvidia.openshell.appsandbox LaunchDaemon"
+        )));
+    }
+    Ok(())
+}
+
+/// Require `diskutil info -plist /` to report a sealed snapshot root volume.
+fn require_sealed_volume(plist: &[u8]) -> Result<(), Status> {
+    let value = plist::Value::from_reader_xml(plist)
+        .map_err(|_| Status::failed_precondition("cannot read the root volume description"))?;
+    let info = value.as_dictionary();
+    let sealed = info.and_then(|info| info.get("Sealed")?.as_string()) == Some("Yes");
+    let snapshot = info.and_then(|info| info.get("APFSSnapshot")?.as_boolean()) == Some(true);
+    if !sealed || !snapshot {
+        return Err(Status::failed_precondition(
+            "the root volume is not a sealed system snapshot",
+        ));
+    }
+    Ok(())
+}
+
+/// Require full System Integrity Protection, not a custom configuration.
+fn require_sip(status: &[u8]) -> Result<(), Status> {
+    if status != b"System Integrity Protection status: enabled.\n" {
+        return Err(Status::failed_precondition(
+            "System Integrity Protection is not fully enabled",
+        ));
+    }
+    Ok(())
+}
+
+/// Host facts that make the signature-only checks as strong as the hash pins
+/// they replaced. There is no override.
+fn check_host_preconditions(inputs: &QualificationInputs) -> Result<(), Status> {
+    inputs
+        .platform()
+        .validate()
+        .map_err(|error| Status::failed_precondition(error.to_string()))?;
+    // SAFETY: getuid and getppid have no arguments or side effects.
+    require_launch_daemon(unsafe { libc::getuid() }, unsafe { libc::getppid() })?;
+    require_sealed_volume(&fixed_command(
+        "/usr/sbin/diskutil",
+        &["info".into(), "-plist".into(), "/".into()],
+    )?)?;
+    require_sip(&fixed_command("/usr/bin/csrutil", &["status".into()])?)
+}
+
+/// A qualification starts a fresh launch history. Gateway replay protection
+/// does not apply: this lease never serves the gateway.
+fn reset_qualification_history(lease: &mut Lease) -> Result<(), Status> {
+    if lease.sandbox_id != QUALIFICATION_ID {
+        return Err(Status::internal(
+            "only the host-qualification lease resets its launch history",
+        ));
+    }
+    lease.generations.clear();
+    Ok(())
+}
+
+/// The domain observer must see a bootstrapped domain, then its removal.
+fn require_domain_control(
+    present: UserDomainState,
+    removed: UserDomainState,
+) -> Result<(), Status> {
+    if present != UserDomainState::Present || removed != UserDomainState::Absent {
+        return Err(Status::failed_precondition(format!(
+            "domain observer saw {present:?} after bootstrap and {removed:?} after bootout, \
+             expected Present then Absent"
+        )));
+    }
+    Ok(())
+}
+
+/// Which qualification a launch uses.
+#[derive(Clone, Copy)]
+enum LaunchQualification<'a> {
+    /// A qualification launch measuring these inputs.
+    Measure(&'a QualificationInputs),
+    /// A sandbox launch under this passed record.
+    Passed(&'a Qualified, &'a CleanupReceipt),
+}
+
+/// Launch credentials for a qualification supervisor. It never contacts the
+/// gateway, so the tokens are placeholders that no server accepts.
+fn qualification_bundle(generation: &str) -> Result<SupervisorAuthBundle, Status> {
+    let invalid = |_| Status::internal("build qualification launch identity");
+    let placeholder = || openshell_core::jwt::SecretJwt::parse(QUALIFICATION_ID).map_err(invalid);
+    Ok(SupervisorAuthBundle {
+        session_id: openshell_core::SandboxSessionId::new(),
+        runtime_generation: openshell_core::sandbox_generation::SandboxGenerationId::parse(
+            generation,
+        )
+        .map_err(|_| Status::internal("build qualification generation"))?,
+        session_rotation: openshell_core::jwt::SessionRotation::new(1).map_err(invalid)?,
+        auth_epoch: openshell_core::jwt::CredentialEpoch::new(1).map_err(invalid)?,
+        gateway_token: placeholder()?,
+        gateway_expires_at: 0,
+        sandbox_token: placeholder()?,
+        sandbox_expires_at: 0,
+        ssh_host_private_key: None,
+    })
+}
+
+/// The one policy the native profile supports.
+fn qualification_policy() -> Result<String, Status> {
+    let policy = SandboxPolicy {
+        version: 1,
+        filesystem: Some(openshell_core::proto::sandbox::v1::FilesystemPolicy {
+            include_workdir: true,
+            read_only: crate::descriptor::NATIVE_READ_ONLY_ROOTS
+                .map(str::to_owned)
+                .to_vec(),
+            read_write: crate::descriptor::NATIVE_READ_WRITE_ROOTS
+                .map(str::to_owned)
+                .to_vec(),
+        }),
+        ..SandboxPolicy::default()
+    };
+    openshell_policy::serialize_sandbox_policy(&policy)
+        .map_err(|_| Status::internal("serialize qualification policy"))
+}
+
+fn log_step(sandbox_id: &str, step: &'static str, started: std::time::Instant) {
+    tracing::info!(
+        sandbox_id,
+        step,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "launch step"
+    );
+}
+
 impl Engine {
     fn open(config: HelperConfig) -> Result<Self, Status> {
         let lock = config.state_root.join("owner.lock");
@@ -3204,21 +3363,30 @@ impl Engine {
         })
     }
 
-    fn request(&mut self, request: Request) -> Result<Response, Status> {
+    fn request(
+        &mut self,
+        request: Request,
+        qualified: Option<&Qualified>,
+    ) -> Result<Response, Status> {
         self.reap()?;
+        let qualified =
+            || qualified.ok_or_else(|| Status::internal("launch lacks a host qualification"));
         match request {
             Request::Provision(request) => {
-                self.launch(request, true)
+                self.launch(request, true, qualified()?)
                     .map(|instance| Response::Instance {
                         value: Some(instance.into()),
                     })
             }
             Request::Start(request) => {
-                self.launch(request, false)
+                self.launch(request, false, qualified()?)
                     .map(|instance| Response::Instance {
                         value: Some(instance.into()),
                     })
             }
+            Request::Qualify => Err(Status::internal(
+                "host qualification is not a lease request",
+            )),
             Request::Inspect(target) => {
                 let value = match self.target(&target)? {
                     Some(lease) if lease.phase != Phase::Retired => {
@@ -3294,11 +3462,64 @@ impl Engine {
         })
     }
 
+    /// Allocate, persist and create a fresh dedicated account lease.
+    fn provision_lease(
+        &mut self,
+        target: &HostTarget,
+        generation: &str,
+        request_digest: &str,
+    ) -> Result<Lease, Status> {
+        let mut reserved = self
+            .reserved_uids
+            .lock()
+            .map_err(|_| Status::internal("reserved UID registry poisoned"))?;
+        provision_capacity(&reserved)?;
+        let account =
+            crate::account::allocate(&self.config.home_root, self.config.operator_uid, &reserved)?;
+        // Retired and pending UIDs remain reserved across every lease
+        // engine. Never release this reservation after a partial error.
+        reserved.insert(account.uid);
+        drop(reserved);
+        let mut lease = Lease {
+            version: LEASE_VERSION,
+            sandbox_id: target.sandbox_id.clone(),
+            runtime_identity: target.runtime_identity.clone(),
+            account,
+            phase: Phase::AccountPending,
+            generation: generation.to_owned(),
+            generations: BTreeSet::new(),
+            launch_epoch: 0,
+            attached: false,
+            request_digest: request_digest.to_owned(),
+            descriptor: None,
+            test_nonce: None,
+            cleanup: None,
+        };
+        persist(&self.config, &lease)?;
+        self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+        if let Err(error) =
+            crate::account::create(&lease.account).and_then(|()| prepare_container(&lease.account))
+        {
+            lease.phase = Phase::Quarantined;
+            persist(&self.config, &lease)?;
+            self.leases.insert(lease.sandbox_id.clone(), lease);
+            return Err(error);
+        }
+        lease.phase = Phase::Stopped;
+        persist(&self.config, &lease)?;
+        self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+        Ok(lease)
+    }
+
     fn launch(
         &mut self,
         request: HostLaunchRequest,
         provision: bool,
+        qualified: &Qualified,
     ) -> Result<HostInstance, Status> {
+        let receipt = qualified.receipt.as_ref().ok_or_else(|| {
+            Status::failed_precondition("host qualification has no cleanup receipt")
+        })?;
         if !logical_name(&request.sandbox_id)
             || !logical_name(&request.sandbox_name)
             || !logical_name(&request.runtime_identity)
@@ -3349,51 +3570,13 @@ impl Engine {
             sandbox_id: request.sandbox_id.clone(),
             runtime_identity: request.runtime_identity.clone(),
         };
-        let mut lease = match self.target(&target)? {
+        let lease = match self.target(&target)? {
             Some(lease) => lease,
             None if provision => {
-                let mut reserved = self
-                    .reserved_uids
-                    .lock()
-                    .map_err(|_| Status::internal("reserved UID registry poisoned"))?;
-                provision_capacity(&reserved)?;
-                let account = crate::account::allocate(
-                    &self.config.home_root,
-                    self.config.operator_uid,
-                    &reserved,
-                )?;
-                // Retired and pending UIDs remain reserved across every lease
-                // engine. Never release this reservation after a partial error.
-                reserved.insert(account.uid);
-                drop(reserved);
-                let mut lease = Lease {
-                    version: LEASE_VERSION,
-                    sandbox_id: request.sandbox_id.clone(),
-                    runtime_identity: request.runtime_identity.clone(),
-                    account,
-                    phase: Phase::AccountPending,
-                    generation: request.generation_id.clone(),
-                    generations: BTreeSet::new(),
-                    launch_epoch: 0,
-                    attached: false,
-                    request_digest: request_digest.clone(),
-                    descriptor: None,
-                    test_nonce: None,
-                    cleanup: None,
-                };
-                persist(&self.config, &lease)?;
-                self.leases.insert(lease.sandbox_id.clone(), lease.clone());
-                if let Err(error) = crate::account::create(&lease.account)
-                    .and_then(|()| prepare_container(&lease.account))
-                {
-                    lease.phase = Phase::Quarantined;
-                    persist(&self.config, &lease)?;
-                    self.leases.insert(lease.sandbox_id.clone(), lease);
-                    return Err(error);
-                }
-                lease.phase = Phase::Stopped;
-                persist(&self.config, &lease)?;
-                self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+                let step = std::time::Instant::now();
+                let lease =
+                    self.provision_lease(&target, &request.generation_id, &request_digest)?;
+                log_step(&target.sandbox_id, "provision account", step);
                 lease
             }
             None => return Err(Status::not_found("native account lease not found")),
@@ -3412,6 +3595,30 @@ impl Engine {
         if retry {
             return self.snapshot(&lease);
         }
+        self.start_generation(
+            lease,
+            request,
+            authentication.supervisor,
+            request_digest,
+            policy_yaml.as_bytes(),
+            LaunchQualification::Passed(qualified, receipt),
+        )
+    }
+
+    /// Check the stopped account, consume a generation, and launch it.
+    fn start_generation(
+        &mut self,
+        mut lease: Lease,
+        request: HostLaunchRequest,
+        bundle: SupervisorAuthBundle,
+        request_digest: String,
+        policy: &[u8],
+        qualification: LaunchQualification<'_>,
+    ) -> Result<HostInstance, Status> {
+        let target = HostTarget {
+            sandbox_id: lease.sandbox_id.clone(),
+            runtime_identity: lease.runtime_identity.clone(),
+        };
         if lease.phase != Phase::Stopped || self.live.contains_key(&lease.sandbox_id) {
             return Err(Status::failed_precondition(
                 "native account is already running",
@@ -3435,13 +3642,13 @@ impl Engine {
         }
         lease.generation = request.generation_id.clone();
         lease.generations.insert(request.generation_id.clone());
-        lease.launch_epoch = epoch;
+        lease.launch_epoch = bundle.auth_epoch.get();
         lease.attached = false;
         lease.request_digest = request_digest;
         lease.phase = Phase::Launching;
         persist(&self.config, &lease)?;
         self.leases.insert(lease.sandbox_id.clone(), lease.clone());
-        match self.start_process(&mut lease, request, authentication, policy_yaml.as_bytes()) {
+        match self.start_process(&mut lease, request, bundle, policy, qualification) {
             Ok(process) => {
                 self.live.insert(lease.sandbox_id.clone(), process);
                 lease.phase = Phase::Running;
@@ -3465,17 +3672,124 @@ impl Engine {
         }
     }
 
+    /// Launch the qualification supervisor on the reserved lease.
+    ///
+    /// Returns its report channel. The account persists across runs, so its
+    /// LaunchServices database is seeded only once.
+    fn qualify(
+        &mut self,
+        inputs: &QualificationInputs,
+    ) -> Staged<tokio::sync::oneshot::Receiver<QualificationReport>> {
+        at("taskgated", authenticate_system_taskgated())?;
+        let target = HostTarget {
+            sandbox_id: QUALIFICATION_ID.to_owned(),
+            runtime_identity: QUALIFICATION_ID.to_owned(),
+        };
+        let generation = format!("q{}", Uuid::new_v4().simple());
+        let request_digest = sha256(generation.as_bytes());
+        let mut lease = match at("account", self.target(&target))? {
+            Some(lease) if lease.phase == Phase::Retired => {
+                return Err((
+                    "account",
+                    Status::failed_precondition(
+                        "the host-qualification account was retired; reinstall the helper",
+                    ),
+                ));
+            }
+            // A previous run may have left it quarantined; clean it first.
+            Some(_) => {
+                at("account", self.stop(&target))?;
+                at("account", self.target(&target))?
+                    .ok_or_else(|| ("account", Status::data_loss("qualification lease vanished")))?
+            }
+            None => at(
+                "account",
+                self.provision_lease(&target, &generation, &request_digest),
+            )?,
+        };
+        at("account", reset_qualification_history(&mut lease))?;
+        let uid = at(
+            "account",
+            DedicatedUid::new(lease.account.uid, self.config.operator_uid)
+                .map_err(|_| Status::data_loss("invalid qualification UID")),
+        )?;
+        at("domain observer", self.check_domain_observer(uid))?;
+        let bundle = at("launch", qualification_bundle(&generation))?;
+        let policy = at("launch", qualification_policy())?;
+        let request = HostLaunchRequest {
+            sandbox_id: QUALIFICATION_ID.to_owned(),
+            sandbox_name: QUALIFICATION_ID.to_owned(),
+            runtime_identity: QUALIFICATION_ID.to_owned(),
+            generation_id: generation,
+            workspace: QUALIFICATION_ID.to_owned(),
+            launch_authentication: Vec::new(),
+            // The qualification supervisor never starts a workload.
+            command: vec!["/usr/bin/true".to_owned()],
+            policy: Vec::new(),
+            log_level: "info".to_owned(),
+        };
+        at(
+            "launch",
+            self.start_generation(
+                lease,
+                request,
+                bundle,
+                request_digest,
+                policy.as_bytes(),
+                LaunchQualification::Measure(inputs),
+            ),
+        )?;
+        self.live
+            .get_mut(QUALIFICATION_ID)
+            .and_then(|process| process.report.take())
+            .ok_or_else(|| {
+                (
+                    "launch",
+                    Status::internal("qualification has no report channel"),
+                )
+            })
+    }
+
+    /// Bootstrap the qualification account's domain and boot it out; the
+    /// observer must report it present, then absent.
+    fn check_domain_observer(&self, uid: DedicatedUid) -> Result<(), Status> {
+        let fence = self.fence()?;
+        fixed_command_with_fence(
+            "/bin/launchctl",
+            &["bootstrap".into(), format!("user/{}", uid.get()).into()],
+            Some(fence),
+        )?;
+        let present = observe_user_domain(uid, self.config.operator_uid, fence);
+        let revoked = revoke_user_domain(uid, fence);
+        let removed = observe_user_domain(uid, self.config.operator_uid, fence)?;
+        revoked?;
+        require_domain_control(present?, removed)
+    }
+
     fn start_process(
         &mut self,
         lease: &mut Lease,
         request: HostLaunchRequest,
-        authentication: SandboxLaunchAuthentication,
+        bundle: SupervisorAuthBundle,
         policy: &[u8],
+        qualification: LaunchQualification<'_>,
     ) -> Result<LiveProcess, Status> {
+        let sandbox_id = lease.sandbox_id.clone();
+        let (inputs, mode) = match qualification {
+            LaunchQualification::Measure(inputs) => (inputs, LaunchMode::Qualify),
+            LaunchQualification::Passed(qualified, _) => {
+                (&qualified.record.inputs, LaunchMode::Sandbox)
+            }
+        };
+        let step = std::time::Instant::now();
         self.config.verify_installed_programs()?;
+        log_step(&sandbox_id, "verify installed programs", step);
+        let step = std::time::Instant::now();
         // Authenticate before entering the dedicated bootstrap namespace. The
         // immutable inherited slot is checked again by the root proof writer.
         authenticate_system_taskgated()?;
+        log_step(&sandbox_id, "authenticate taskgated", step);
+        let step = std::time::Instant::now();
         let lease_directory = runtime_directory(&self.config, lease.account.uid)?;
         if !lease_directory.exists() {
             create_directory(&lease_directory, lease.account.gid, 0o750)?;
@@ -3489,21 +3803,24 @@ impl Engine {
         let runtime_paths = supervisor_runtime_paths(&runtime)?;
         let policy_path = generation_directory.join("policy.yaml");
         write_new(&policy_path, policy, lease.account.gid, 0o640)?;
+        // Qualification never contacts the gateway, so it gets no credentials.
         let mut tls_paths = Vec::new();
-        for (name, source) in [
-            ("ca.crt", &self.config.tls_ca),
-            ("client.crt", &self.config.tls_cert),
-            ("client.key", &self.config.tls_key),
-        ] {
-            verify_artifact(source, false)?;
-            let path = generation_directory.join(name);
-            write_new(
-                &path,
-                &bounded_file(&source.path, MAX_FRAME)?,
-                lease.account.gid,
-                0o640,
-            )?;
-            tls_paths.push(path);
+        if mode == LaunchMode::Sandbox {
+            for (name, source) in [
+                ("ca.crt", &self.config.tls_ca),
+                ("client.crt", &self.config.tls_cert),
+                ("client.key", &self.config.tls_key),
+            ] {
+                verify_artifact(source, false)?;
+                let path = generation_directory.join(name);
+                write_new(
+                    &path,
+                    &bounded_file(&source.path, MAX_FRAME)?,
+                    lease.account.gid,
+                    0o640,
+                )?;
+                tls_paths.push(path);
+            }
         }
         let container = container_path(&lease.account);
         let environment = BTreeMap::from([
@@ -3516,11 +3833,28 @@ impl Engine {
             ("LOGNAME".to_owned(), lease.account.name.clone()),
             ("LANG".to_owned(), "en_US.UTF-8".to_owned()),
         ]);
+        let reference = match qualification {
+            LaunchQualification::Measure(inputs) => crate::descriptor::HostQualificationRef {
+                sha256: inputs.sha256()?,
+                os_build: inputs.os_build.clone(),
+                boot_session_uuid: inputs.boot_session_uuid.clone(),
+                cleanup_receipt_sha256: crate::descriptor::RECEIPT_MEASURED_BY_THIS_LAUNCH
+                    .to_owned(),
+            },
+            LaunchQualification::Passed(qualified, receipt) => {
+                crate::descriptor::HostQualificationRef {
+                    sha256: qualified.sha256.clone(),
+                    os_build: inputs.os_build.clone(),
+                    boot_session_uuid: inputs.boot_session_uuid.clone(),
+                    cleanup_receipt_sha256: receipt.digest()?,
+                }
+            }
+        };
         let descriptor = NativeDescriptor {
             version: crate::descriptor::DESCRIPTOR_VERSION,
             sandbox_id: lease.sandbox_id.clone(),
-            generation: authentication.supervisor.runtime_generation.clone(),
-            session_id: authentication.supervisor.session_id,
+            generation: bundle.runtime_generation.clone(),
+            session_id: bundle.session_id,
             uid: lease.account.uid,
             gid: lease.account.gid,
             runner: self.config.runner.path.clone(),
@@ -3529,55 +3863,62 @@ impl Engine {
             policy_path,
             policy_sha256: sha256(policy),
             environment,
-            profile: crate::descriptor::NativeProfileIdentity::pinned()
-                .map_err(|_| Status::failed_precondition("unsupported strict profile"))?,
+            profile: crate::descriptor::NativeProfileIdentity::strict(
+                inputs.platform(),
+                inputs.application_profile_sha256.clone(),
+            )
+            .map_err(|_| Status::failed_precondition("unsupported strict profile"))?,
+            qualification: reference,
             inherit_helper_sha256: self.config.inherit_helper.sha256.clone(),
             helper_sha256: self.config.helper.sha256.clone(),
             supervisor_sha256: self.config.supervisor.sha256.clone(),
             preflight_control_sha256: self.config.preflight_control.sha256.clone(),
             assurance: self.config.assurance.clone(),
         };
-        descriptor.validate(self.config.operator_uid).map_err(|_| {
-            Status::failed_precondition("native launch descriptor failed validation")
-        })?;
+        descriptor
+            .validate(self.config.operator_uid)
+            .map_err(|error| {
+                Status::failed_precondition(format!(
+                    "native launch descriptor failed validation: {error}"
+                ))
+            })?;
         lease.descriptor = Some(descriptor.clone());
-        lease.phase = Phase::Testing;
         lease.cleanup = None;
-        let test_nonce = Uuid::new_v4().simple().to_string();
-        lease.test_nonce = Some(test_nonce.clone());
-        persist(&self.config, lease)?;
-        self.leases.insert(lease.sandbox_id.clone(), lease.clone());
-        let receipt = crate::cleanup_test::run(
-            &self.config,
-            &lease.account,
-            &descriptor,
-            &test_nonce,
-            self.fence()?,
-        )?;
-        receipt.validate(&descriptor)?;
-        if receipt.test_nonce != test_nonce {
-            return Err(Status::permission_denied(
-                "cleanup receipt names a different test invocation",
-            ));
-        }
-        write_new(
-            &generation_directory.join("cleanup-receipt.json"),
-            &serde_json::to_vec(&receipt)
-                .map_err(|_| Status::internal("encode cleanup receipt"))?,
-            lease.account.gid,
-            0o640,
-        )?;
+        log_step(&sandbox_id, "prepare generation", step);
+        let receipt = match qualification {
+            LaunchQualification::Passed(_, receipt) => receipt.clone(),
+            LaunchQualification::Measure(_) => {
+                let step = std::time::Instant::now();
+                let receipt = self.rehearse_cleanup(lease, &descriptor).map_err(|error| {
+                    Status::new(
+                        error.code(),
+                        format!("cleanup rehearsal failed: {}", error.message()),
+                    )
+                })?;
+                write_new(
+                    &generation_directory.join("cleanup-receipt.json"),
+                    &serde_json::to_vec(&receipt)
+                        .map_err(|_| Status::internal("encode cleanup receipt"))?,
+                    lease.account.gid,
+                    0o640,
+                )?;
+                log_step(&sandbox_id, "cleanup rehearsal", step);
+                receipt
+            }
+        };
+        let step = std::time::Instant::now();
         let assurance_socket = generation_directory.join("assurance.sock");
         check_socket_path(&assurance_socket)?;
         let listener = bind_assurance_socket(&assurance_socket, lease.account.gid)?;
         let (assurance_cancel, cancel) = tokio::sync::oneshot::channel();
         let cleanup = HelperCleanupConfig {
             socket: assurance_socket,
-            receipt,
+            receipt_sha256: receipt.digest()?,
             helper: observed_process(std::process::id() as i32)?,
             helper_audit_token: current_audit_token()?,
         };
         cleanup.validate_helper_identity()?;
+        cleanup.validate_receipt(&descriptor, mode)?;
         lease.cleanup = Some(cleanup.clone());
         lease.test_nonce = None;
         lease.phase = Phase::Launching;
@@ -3585,7 +3926,8 @@ impl Engine {
         self.leases.insert(lease.sandbox_id.clone(), lease.clone());
         let mut tls = tls_paths.into_iter();
         let launch = SupervisorLaunchConfig {
-            version: 2,
+            version: LAUNCH_VERSION,
+            mode,
             task_access_proof_sha256: None,
             system_taskgated_authenticated: true,
             operator_uid: self.config.operator_uid,
@@ -3605,7 +3947,7 @@ impl Engine {
             health_socket_path: runtime_paths.health,
             main_exit_marker: runtime_paths.main_exit,
             descriptor: descriptor.clone(),
-            auth_bundle: authentication.supervisor,
+            auth_bundle: bundle,
             tls_ca: tls.next(),
             tls_cert: tls.next(),
             tls_key: tls.next(),
@@ -3630,6 +3972,8 @@ impl Engine {
             ],
             Some(self.fence()?),
         )?;
+        log_step(&sandbox_id, "launchctl bootstrap", step);
+        let step = std::time::Instant::now();
         let mut command = Command::new("/bin/launchctl");
         command.args([
             "asuser".as_ref(),
@@ -3652,7 +3996,7 @@ impl Engine {
         drop(launch_file);
         drop(life_read);
         drop(ack_write);
-        let supervisor = match read_supervisor_ack(ack_read, &descriptor, &test_nonce) {
+        let supervisor = match read_supervisor_ack(ack_read, &descriptor, &cleanup.receipt_sha256) {
             Ok(supervisor) => supervisor,
             Err(error) => {
                 drop(life_write);
@@ -3676,6 +4020,14 @@ impl Engine {
                 "supervisor exited during platform launch",
             ));
         }
+        log_step(&sandbox_id, "launch-child and supervisor exec", step);
+        let (report, reported) = match mode {
+            LaunchMode::Qualify => {
+                let (sender, receiver) = tokio::sync::oneshot::channel();
+                (Some(sender), Some(receiver))
+            }
+            LaunchMode::Sandbox => (None, None),
+        };
         // Successful exec is enough to return Create. Waiting for gateway Ready
         // here deadlocks a gateway that is itself waiting for Create to return.
         Ok(LiveProcess {
@@ -3683,15 +4035,46 @@ impl Engine {
             _liveness: life_write,
             supervisor,
             cleanup,
+            receipt,
             nonces: BTreeSet::new(),
             pending_assurance: Some(PendingAssurance {
                 listener,
                 cancel,
                 sandbox_id: lease.sandbox_id.clone(),
                 generation: lease.generation.clone(),
+                report,
             }),
+            report: reported,
             _assurance_cancel: assurance_cancel,
         })
+    }
+
+    /// Run the root cleanup rehearsal against the qualification descriptor.
+    /// The protected lease stays in Testing for the whole measurement.
+    fn rehearse_cleanup(
+        &mut self,
+        lease: &mut Lease,
+        descriptor: &NativeDescriptor,
+    ) -> Result<CleanupReceipt, Status> {
+        lease.phase = Phase::Testing;
+        let test_nonce = Uuid::new_v4().simple().to_string();
+        lease.test_nonce = Some(test_nonce.clone());
+        persist(&self.config, lease)?;
+        self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+        let receipt = crate::cleanup_test::run(
+            &self.config,
+            &lease.account,
+            descriptor,
+            &test_nonce,
+            self.fence()?,
+        )?;
+        receipt.validate(descriptor)?;
+        if receipt.test_nonce != test_nonce {
+            return Err(Status::permission_denied(
+                "cleanup receipt names a different test invocation",
+            ));
+        }
+        Ok(receipt)
     }
 
     fn stop(&mut self, target: &HostTarget) -> Result<(), Status> {
@@ -3781,7 +4164,6 @@ impl Engine {
             .live
             .get_mut(sandbox_id)
             .ok_or_else(|| Status::failed_precondition("supervisor monitor is not registered"))?;
-        let receipt = &process.cleanup.receipt;
         if lease.phase != Phase::Running
             || lease.generation != generation
             || descriptor.generation.as_str() != generation
@@ -3793,7 +4175,7 @@ impl Engine {
         validate_assurance_request(
             &request,
             descriptor,
-            receipt,
+            &process.cleanup.receipt_sha256,
             &process.supervisor,
             peer,
             &process.nonces,
@@ -3823,7 +4205,7 @@ impl Engine {
             .validate_peer(current_audit_token()?)?;
         process.nonces.insert(request.nonce.clone());
         let evidence = crate::backend::NativeCleanupEvidence {
-            receipt: receipt.clone(),
+            receipt: process.receipt.clone(),
             watcher: WatcherProof {
                 version: 1,
                 nonce: request.nonce,
@@ -3857,6 +4239,54 @@ impl Engine {
         lease.attached = true;
         persist(&self.config, &lease)?;
         self.leases.insert(lease.sandbox_id.clone(), lease);
+        Ok(())
+    }
+
+    /// Recheck a qualification report from the registered supervisor.
+    ///
+    /// Passed evidence must name this lease's qualification descriptor, a
+    /// challenge nonce this helper answered, and the rehearsed receipt.
+    fn check_qualification_report(
+        &self,
+        sandbox_id: &str,
+        generation: &str,
+        peer: &ProcessIdentity,
+        report: &QualificationReport,
+    ) -> Result<(), Status> {
+        let lease = self
+            .leases
+            .get(sandbox_id)
+            .ok_or_else(|| Status::permission_denied("qualification lease is absent"))?;
+        let process = self
+            .live
+            .get(sandbox_id)
+            .ok_or_else(|| Status::failed_precondition("supervisor monitor is not registered"))?;
+        let descriptor = lease
+            .descriptor
+            .as_ref()
+            .ok_or_else(|| Status::failed_precondition("qualification lacks a descriptor"))?;
+        if sandbox_id != QUALIFICATION_ID
+            || lease.phase != Phase::Running
+            || lease.generation != generation
+            || peer != &process.supervisor
+        {
+            return Err(Status::permission_denied(
+                "qualification report does not come from the running qualification",
+            ));
+        }
+        let QualificationReport::Passed(evidence) = report else {
+            return Ok(());
+        };
+        if evidence.descriptor_sha256 != descriptor_digest(descriptor)?
+            || !process.nonces.contains(&evidence.nonce)
+            || evidence.cleanup.watcher.nonce != evidence.nonce
+            || evidence.cleanup.receipt.digest()? != process.cleanup.receipt_sha256
+            || evidence.profile != descriptor.profile
+        {
+            return Err(Status::permission_denied(
+                "qualification evidence does not name this launch, its challenge, or its receipt",
+            ));
+        }
         Ok(())
     }
 
@@ -3919,7 +4349,11 @@ async fn serve_assurance(pending: PendingAssurance, engine: Arc<LeaseSlot<Engine
         mut cancel,
         sandbox_id,
         generation,
+        report,
     } = pending;
+    // Only a qualification launch has a sender; the first accepted or
+    // rejected report consumes it.
+    let report = Arc::new(std::sync::Mutex::new(report));
     let listener = match UnixListener::from_std(listener) {
         Ok(listener) => listener,
         Err(_) => {
@@ -3946,19 +4380,26 @@ async fn serve_assurance(pending: PendingAssurance, engine: Arc<LeaseSlot<Engine
         let engine = engine.clone();
         let sandbox_id = sandbox_id.clone();
         let generation = generation.clone();
+        let report = report.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let result = match read_frame::<AssuranceRequest>(&mut stream).await {
-                Ok(request) => {
+            let result = match read_frame::<AssuranceMessage>(&mut stream).await {
+                Ok(AssuranceMessage::Challenge(request)) => {
                     run_lease_operation(engine, move |state| {
                         state.assure(&sandbox_id, &generation, &peer, request)
                     })
                     .await
+                    .map(AssuranceResponse::Evidence)
                 }
+                Ok(AssuranceMessage::Qualification(outcome)) => receive_qualification_report(
+                    engine, report, sandbox_id, generation, peer, outcome,
+                )
+                .await
+                .map(|()| AssuranceResponse::Accepted),
                 Err(error) => Err(error),
             };
             let response = match result {
-                Ok(evidence) => AssuranceResponse::Evidence(evidence),
+                Ok(response) => response,
                 Err(error) => {
                     tracing::warn!(code = ?error.code(), message = error.message(), "cleanup assurance challenge failed");
                     AssuranceResponse::Error {
@@ -4241,21 +4682,21 @@ pub(crate) fn spawn_launch_command(mut command: Command) -> Result<Child, Status
 struct SupervisorExecAck {
     version: u32,
     descriptor_sha256: String,
-    test_nonce: String,
+    receipt_sha256: String,
     supervisor: ProcessIdentity,
 }
 
 fn read_supervisor_ack(
     mut read: File,
     descriptor: &NativeDescriptor,
-    test_nonce: &str,
+    receipt_sha256: &str,
 ) -> Result<ProcessIdentity, Status> {
     let bytes = read_exec_ack_bytes(&mut read, Duration::from_secs(30), 4096)?;
     let ack: SupervisorExecAck = serde_json::from_slice(&bytes)
         .map_err(|_| Status::failed_precondition("invalid supervisor exec acknowledgement"))?;
     if ack.version != 1
         || ack.descriptor_sha256 != descriptor_digest(descriptor)?
-        || ack.test_nonce != test_nonce
+        || ack.receipt_sha256 != receipt_sha256
         || ack.supervisor.uid != descriptor.uid
         || ack.supervisor.gid != descriptor.gid
         || ack.supervisor.pid == 0
@@ -4352,6 +4793,8 @@ pub async fn serve(config: HelperConfig) -> Result<(), Status> {
         .await
         .map_err(|_| Status::internal("helper initialization task failed"))??;
     let registry = Arc::new(EngineRegistry::from_engine(engine));
+    // Listen at once; Provision and Start wait for this result.
+    start_qualification(&registry);
     match std::fs::symlink_metadata(&socket) {
         Ok(metadata) => {
             use std::os::unix::fs::FileTypeExt;
@@ -4436,20 +4879,308 @@ async fn read_request(stream: &mut UnixStream) -> Result<Request, Status> {
         .map_err(|_| Status::deadline_exceeded("helper request read timed out"))?
 }
 
-async fn dispatch_request(
-    registry: Arc<EngineRegistry>,
-    request: Request,
-) -> Result<Response, Status> {
-    let id = match &request {
+type ReportSender =
+    Arc<std::sync::Mutex<Option<tokio::sync::oneshot::Sender<QualificationReport>>>>;
+
+/// Check a qualification report and hand it to the waiting run. A rejected
+/// report is recorded as an evidence failure, so the run never waits it out.
+async fn receive_qualification_report(
+    engine: Arc<LeaseSlot<Engine>>,
+    sender: ReportSender,
+    sandbox_id: String,
+    generation: String,
+    peer: ProcessIdentity,
+    report: QualificationReport,
+) -> Result<(), Status> {
+    let Some(sender) = sender
+        .lock()
+        .map_err(|_| Status::internal("qualification report channel poisoned"))?
+        .take()
+    else {
+        return Err(Status::failed_precondition(
+            "this launch has no pending host qualification report",
+        ));
+    };
+    let checked = report.clone();
+    let result = run_lease_operation(engine, move |state| {
+        state.check_qualification_report(&sandbox_id, &generation, &peer, &checked)
+    })
+    .await;
+    let delivered = match &result {
+        Ok(()) => report,
+        Err(error) => QualificationReport::Failed {
+            stage: "evidence".to_owned(),
+            message: error.message().to_owned(),
+        },
+    };
+    // The run may have timed out and dropped its receiver; nothing waits then.
+    let _ = sender.send(delivered);
+    result
+}
+
+/// Start a qualification unless one is running. Creates wait for its result.
+fn start_qualification(registry: &Arc<EngineRegistry>) {
+    let Ok(mut running) = registry.qualifying.lock() else {
+        tracing::error!("host qualification state poisoned");
+        return;
+    };
+    if *running {
+        return;
+    }
+    *running = true;
+    registry.qualification.send_replace(None);
+    let registry = registry.clone();
+    tokio::spawn(async move {
+        let qualified = Arc::new(run_qualification(&registry).await);
+        match &qualified.record.result {
+            QualificationResult::Passed => {
+                tracing::info!(sha256 = %qualified.sha256, "host qualification passed")
+            }
+            QualificationResult::Failed { stage, message } => {
+                tracing::error!(stage, message, "host qualification failed")
+            }
+        }
+        // Publish and clear the flag together, so a new trigger cannot be
+        // overwritten by this older result.
+        if let Ok(mut running) = registry.qualifying.lock() {
+            registry.qualification.send_replace(Some(qualified));
+            *running = false;
+        }
+    });
+}
+
+/// One qualification run: measure inputs, check preconditions, launch the
+/// qualification supervisor, wait for its report, stop it, write the record.
+async fn run_qualification(registry: &Arc<EngineRegistry>) -> Qualified {
+    let started_at = unix_millis();
+    let config = registry.config.clone();
+    let measured = tokio::task::spawn_blocking(move || {
+        let inputs = at("inputs", QualificationInputs::measure(&config))?;
+        at("preconditions", check_host_preconditions(&inputs))?;
+        Ok(inputs)
+    })
+    .await
+    .unwrap_or_else(|_| Err(("inputs", Status::internal("qualification task failed"))));
+    let (inputs, outcome) = match measured {
+        Ok(inputs) => {
+            let outcome = qualify_with_supervisor(registry, &inputs).await;
+            (inputs, outcome)
+        }
+        Err(failure) => (QualificationInputs::default(), Err(failure)),
+    };
+    let (result, evidence, receipt) = match outcome {
+        Ok((evidence, receipt)) => (QualificationResult::Passed, Some(evidence), Some(receipt)),
+        Err((stage, error)) => (
+            QualificationResult::Failed {
+                stage: stage.to_owned(),
+                message: error.message().to_owned(),
+            },
+            None,
+            None,
+        ),
+    };
+    let mut record = QualificationRecord {
+        version: 1,
+        inputs,
+        result,
+        evidence_sha256: evidence
+            .as_ref()
+            .and_then(|evidence| serde_json::to_vec(evidence).ok())
+            .map(|bytes| sha256(&bytes)),
+        cleanup_receipt_sha256: receipt.as_ref().and_then(|receipt| receipt.digest().ok()),
+        started_at,
+        finished_at: unix_millis(),
+        evidence,
+    };
+    let config = registry.config.clone();
+    let written = record.clone();
+    let sha256 = match tokio::task::spawn_blocking(move || write_record(&config, &written)).await {
+        Ok(Ok(sha256)) => sha256,
+        Ok(Err(error)) => {
+            record.result = QualificationResult::Failed {
+                stage: "record".to_owned(),
+                message: error.message().to_owned(),
+            };
+            String::new()
+        }
+        Err(_) => {
+            record.result = QualificationResult::Failed {
+                stage: "record".to_owned(),
+                message: "record task failed".to_owned(),
+            };
+            String::new()
+        }
+    };
+    let receipt = receipt.filter(|_| record.result == QualificationResult::Passed);
+    // Creates need only the summary; the file keeps the evidence.
+    record.evidence = None;
+    Qualified {
+        sha256,
+        record,
+        receipt,
+    }
+}
+
+async fn qualify_with_supervisor(
+    registry: &Arc<EngineRegistry>,
+    inputs: &QualificationInputs,
+) -> Staged<(crate::backend::NativePreflightEvidence, CleanupReceipt)> {
+    let slot = at("account", registry.slot(QUALIFICATION_ID))?;
+    let launch_inputs = inputs.clone();
+    let (launched, pending) = run_lease_operation(slot.clone(), move |state| {
+        let launched = state
+            .fenced_operation(QUALIFICATION_ID, |state| Ok(state.qualify(&launch_inputs)))
+            .unwrap_or_else(|error| Err(("account", error)));
+        let receipt = state
+            .live
+            .get(QUALIFICATION_ID)
+            .map(|process| process.receipt.clone());
+        Ok((
+            launched.map(|report| (report, receipt)),
+            state.take_assurance_listeners(),
+        ))
+    })
+    .await
+    .map_err(|error| ("launch", error))?;
+    for listener in pending {
+        tokio::spawn(serve_assurance(listener, slot.clone()));
+    }
+    let outcome = match launched {
+        Ok((report, Some(receipt))) => {
+            match tokio::time::timeout(OPERATION_TIMEOUT, report).await {
+                Ok(Ok(QualificationReport::Passed(evidence))) => Ok((*evidence, receipt)),
+                Ok(Ok(QualificationReport::Failed { stage, message })) => Err((
+                    "supervisor",
+                    Status::failed_precondition(format!(
+                        "{}: {}",
+                        stage.chars().take(64).collect::<String>(),
+                        message.chars().take(4096).collect::<String>()
+                    )),
+                )),
+                Ok(Err(_)) => Err((
+                    "report",
+                    Status::failed_precondition("qualification supervisor exited without a report"),
+                )),
+                Err(_) => Err((
+                    "report",
+                    Status::deadline_exceeded("qualification supervisor did not report in time"),
+                )),
+            }
+        }
+        Ok((_, None)) => Err((
+            "launch",
+            Status::internal("qualification receipt is missing"),
+        )),
+        Err(failure) => Err(failure),
+    };
+    // Never leave the qualification supervisor running, whatever it reported.
+    let stopped = run_lease_operation(slot, |state| {
+        state.fenced_operation(QUALIFICATION_ID, |state| {
+            state.stop(&HostTarget {
+                sandbox_id: QUALIFICATION_ID.to_owned(),
+                runtime_identity: QUALIFICATION_ID.to_owned(),
+            })
+        })
+    })
+    .await;
+    let outcome = outcome?;
+    at("cleanup", stopped)?;
+    Ok(outcome)
+}
+
+/// Wait for a passed qualification that matches the live host inputs.
+///
+/// A mismatch triggers one requalification. The wait is bounded by
+/// `OPERATION_TIMEOUT`, before any lease lock is taken.
+async fn qualified(registry: &Arc<EngineRegistry>) -> Result<Arc<Qualified>, Status> {
+    let mut current = registry.qualification.subscribe();
+    tokio::time::timeout(OPERATION_TIMEOUT, async {
+        for attempt in 0..2 {
+            let qualified = current
+                .wait_for(Option::is_some)
+                .await
+                .map_err(|_| Status::internal("host qualification state closed"))?
+                .clone()
+                .ok_or_else(|| Status::internal("host qualification state is empty"))?;
+            let config = registry.config.clone();
+            let live = tokio::task::spawn_blocking(move || QualificationInputs::measure(&config))
+                .await
+                .map_err(|_| Status::internal("measure host inputs"))??;
+            match admission(&qualified.record, &live) {
+                Admission::Admit => return Ok(qualified),
+                Admission::Refuse(message) => return Err(Status::failed_precondition(message)),
+                Admission::Requalify if attempt == 0 => {
+                    tracing::info!("host inputs changed since qualification; requalifying");
+                    start_qualification(registry);
+                }
+                Admission::Requalify => {}
+            }
+        }
+        Err(Status::failed_precondition(
+            "host inputs changed again during requalification; run appsandbox-helper qualify",
+        ))
+    })
+    .await
+    .map_err(|_| Status::deadline_exceeded("timed out waiting for host qualification"))?
+}
+
+/// The sandbox a control request names. The qualification lease is reserved.
+fn request_sandbox_id(request: &Request) -> Result<String, Status> {
+    let id = match request {
         Request::Provision(value) | Request::Start(value) => &value.sandbox_id,
         Request::Inspect(value) | Request::Stop(value) | Request::Delete(value) => {
             &value.sandbox_id
         }
+        Request::Qualify => {
+            return Err(Status::internal("host qualification names no sandbox"));
+        }
+    };
+    if id == QUALIFICATION_ID {
+        return Err(Status::invalid_argument(format!(
+            "sandbox ID {QUALIFICATION_ID} is reserved for the helper"
+        )));
     }
-    .clone();
+    Ok(id.clone())
+}
+
+async fn dispatch_request(
+    registry: Arc<EngineRegistry>,
+    request: Request,
+) -> Result<Response, Status> {
+    if matches!(request, Request::Qualify) {
+        start_qualification(&registry);
+        let mut current = registry.qualification.subscribe();
+        let qualified = current
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| Status::internal("host qualification state closed"))?
+            .clone()
+            .ok_or_else(|| Status::internal("host qualification state is empty"))?;
+        if qualified.sha256.is_empty() {
+            return Err(Status::internal(format!(
+                "host qualification record was not written: {:?}",
+                qualified.record.result
+            )));
+        }
+        return Ok(Response::Qualified {
+            sha256: qualified.sha256.clone(),
+            record: Box::new(qualified.record.clone()),
+        });
+    }
+    let id = request_sandbox_id(&request)?;
+    let qualified = match &request {
+        Request::Provision(_) | Request::Start(_) => {
+            let step = std::time::Instant::now();
+            let qualified = qualified(&registry).await?;
+            log_step(&id, "wait for host qualification", step);
+            Some(qualified)
+        }
+        _ => None,
+    };
     let slot = registry.slot(&id)?;
     let (response, pending) = run_lease_operation(slot.clone(), move |state| {
-        let response = state.fenced_operation(&id, |state| state.request(request));
+        let response =
+            state.fenced_operation(&id, |state| state.request(request, qualified.as_deref()));
         Ok((response, state.take_assurance_listeners()))
     })
     .await?;
@@ -4490,7 +5221,7 @@ pub(crate) fn cleanup_test_context(
     ),
     Status,
 > {
-    let config = HelperConfig::load_installed()?;
+    let config = HelperConfig::load_for_worker()?;
     let fence = LeaseFence::inherited(&config, sandbox_id)?;
     let (account, descriptor) = validate_cleanup_test_context(&config, sandbox_id, nonce, &fence)?;
     Ok((config, account, descriptor, fence))
@@ -4608,7 +5339,7 @@ pub(crate) fn cleanup_lease_processes(
 /// An altered account, invalid lease phase, incomplete inspection, or failed
 /// credential drop leaves the lease quarantined. Call before creating threads.
 pub fn cleanup(sandbox_id: &str, generation: &str, test_nonce: Option<&str>) -> Result<(), Status> {
-    let config = HelperConfig::load_installed()?;
+    let config = HelperConfig::load_for_worker()?;
     let fence = LeaseFence::inherited(&config, sandbox_id)?;
     let lease = installed_lease(&config, sandbox_id)?;
     CleanupAuthority {
@@ -4630,6 +5361,28 @@ pub fn cleanup(sandbox_id: &str, generation: &str, test_nonce: Option<&str>) -> 
     })?;
     drop(fence);
     Ok(())
+}
+
+/// Delete the host-qualification lease and its account, as root, while the
+/// helper service is stopped. Uninstall runs this before removing state.
+///
+/// It takes the installation's owner lock and uses the same stop, cleanup
+/// and account-removal proof as a sandbox delete. The lease stays as a
+/// retired tombstone that reserves its UID.
+///
+/// # Errors
+/// Fails if the helper service still runs or cleanup cannot be proved.
+pub fn retire_qualification() -> Result<(), Status> {
+    let mut engine = Engine::open(HelperConfig::load_installed()?)?;
+    let target = HostTarget {
+        sandbox_id: QUALIFICATION_ID.to_owned(),
+        runtime_identity: QUALIFICATION_ID.to_owned(),
+    };
+    engine
+        .fenced_operation(QUALIFICATION_ID, |engine| {
+            engine.request(Request::Delete(target), None)
+        })
+        .map(|_| ())
 }
 
 fn inherited_file(fd: RawFd, fifo: bool) -> Result<File, Status> {
@@ -4676,7 +5429,7 @@ fn inherited_file(fd: RawFd, fifo: bool) -> Result<File, Status> {
 /// Fails closed if launchctl loses any required FD, a lease changes, or the
 /// account is not permanently adopted. No workload command runs as root.
 pub fn launch_child() -> Result<(), Status> {
-    let config = HelperConfig::load_installed()?;
+    let config = HelperConfig::load_for_worker()?;
     let mut input = inherited_file(3, false)?;
     let life = inherited_file(4, true)?;
     let mut bytes = Vec::new();
@@ -4688,13 +5441,16 @@ pub fn launch_child() -> Result<(), Status> {
         .map_err(|_| Status::invalid_argument("invalid supervisor launch document"))?;
     let fence = LeaseFence::inherited(&config, &launch.sandbox_id)?;
     let lease = installed_lease(&config, &launch.sandbox_id)?;
-    launch.cleanup.receipt.validate(&launch.descriptor)?;
+    launch
+        .cleanup
+        .validate_receipt(&launch.descriptor, launch.mode)?;
     launch.cleanup.validate_helper_identity()?;
     let retained_cleanup = lease
         .cleanup
         .as_ref()
         .ok_or_else(|| Status::permission_denied("launch lease lacks measured cleanup"))?;
-    if launch.version != 2
+    if launch.version != LAUNCH_VERSION
+        || (launch.mode == LaunchMode::Qualify) != (launch.sandbox_id == QUALIFICATION_ID)
         || launch.task_access_proof_sha256.is_some()
         || !launch.system_taskgated_authenticated
         || lease.phase != Phase::Launching
@@ -4705,7 +5461,7 @@ pub fn launch_child() -> Result<(), Status> {
         || launch.cleanup.socket != retained_cleanup.socket
         || launch.cleanup.helper != retained_cleanup.helper
         || launch.cleanup.helper_audit_token != retained_cleanup.helper_audit_token
-        || launch.cleanup.receipt.digest()? != retained_cleanup.receipt.digest()?
+        || launch.cleanup.receipt_sha256 != retained_cleanup.receipt_sha256
         || launch.cleanup.helper.uid != 0
         || launch.cleanup.helper.gid != 0
         || launch.cleanup.helper.pid > i32::MAX as u32
@@ -4793,7 +5549,7 @@ pub fn launch_child() -> Result<(), Status> {
     let acknowledgement = SupervisorExecAck {
         version: 1,
         descriptor_sha256: descriptor_digest(&launch.descriptor)?,
-        test_nonce: launch.cleanup.receipt.test_nonce.clone(),
+        receipt_sha256: launch.cleanup.receipt_sha256.clone(),
         supervisor: observed_process(std::process::id() as i32)?,
     };
     let acknowledgement = serde_json::to_vec(&acknowledgement)
@@ -5034,45 +5790,6 @@ mod tests {
     }
 
     #[test]
-    fn pinned_system_binary_mismatch_reports_both_digests() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let measured = sha256(&std::fs::read("/bin/ls")?);
-        verify_pinned_system_binary("/bin/ls", &measured)?;
-        let expected = "0".repeat(64);
-        let error = verify_pinned_system_binary("/bin/ls", &expected)
-            .err()
-            .ok_or("changed system binary was accepted")?;
-        assert_eq!(
-            error.message(),
-            format!(
-                "/bin/ls sha256 is {measured}, expected {expected}; requalify for this macOS build"
-            )
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn security_framework_uuid_rejects_ambiguous_and_malformed_commands() -> Result<(), Status> {
-        let expected = [7_u8; 16];
-        let mut command = Vec::from(0x1b_u32.to_le_bytes());
-        command.extend_from_slice(&24_u32.to_le_bytes());
-        command.extend_from_slice(&expected);
-        assert_eq!(macho_image_uuid(&command, 1)?, expected);
-        assert!(macho_image_uuid(&command, 0).is_err());
-        assert!(macho_image_uuid(&command, 2).is_err());
-        assert!(macho_image_uuid(&command[..23], 1).is_err());
-        let mut duplicate = command.clone();
-        duplicate.extend_from_slice(&command);
-        assert!(macho_image_uuid(&duplicate, 2).is_err());
-        for size in [0_u32, 7, 16, 25, u32::MAX] {
-            let mut changed = command.clone();
-            changed[4..8].copy_from_slice(&size.to_le_bytes());
-            assert!(macho_image_uuid(&changed, 1).is_err());
-        }
-        Ok(())
-    }
-
-    #[test]
     fn proof_handoff_preserves_an_occupied_generation_fence()
     -> Result<(), Box<dyn std::error::Error>> {
         let (fence, path) = tempfile::NamedTempFile::new()?.into_parts();
@@ -5098,7 +5815,7 @@ mod tests {
         let (_, receipt) = cleanup_fixture()?;
         let config = HelperCleanupConfig {
             socket: PathBuf::from("/private/var/lib/test/assurance.sock"),
-            receipt,
+            receipt_sha256: receipt.digest()?,
             helper: ProcessIdentity {
                 pid: 1,
                 start_time_micros: 1,
@@ -5178,7 +5895,7 @@ mod tests {
         let (_, receipt) = cleanup_fixture()?;
         let mut config = HelperCleanupConfig {
             socket: PathBuf::from("/private/var/lib/test/assurance.sock"),
-            receipt,
+            receipt_sha256: receipt.digest()?,
             helper: process,
             helper_audit_token: token,
         };
@@ -5378,7 +6095,21 @@ mod tests {
                 handler_info_plist: "2".repeat(64),
                 handler_code_resources: "3".repeat(64),
             },
-            profile: crate::descriptor::NativeProfileIdentity::pinned()?,
+            profile: crate::descriptor::NativeProfileIdentity::strict(
+                crate::descriptor::NativePlatform {
+                    product_version: "26.7.1".to_owned(),
+                    build_version: "25G241".to_owned(),
+                    architecture: "aarch64".to_owned(),
+                },
+                "9".repeat(64),
+            )?,
+            qualification: crate::descriptor::HostQualificationRef {
+                sha256: "8".repeat(64),
+                os_build: "25G241".to_owned(),
+                boot_session_uuid: "6B2D7E57-58E0-4A43-8A43-0E3C2F1D7F21".to_owned(),
+                cleanup_receipt_sha256: crate::descriptor::RECEIPT_MEASURED_BY_THIS_LAUNCH
+                    .to_owned(),
+            },
             container_dir: PathBuf::from("/private/var/lib/test-container"),
             policy_path: PathBuf::from("/Library/OpenShell/policy.yaml"),
             policy_sha256: "f".repeat(64),
@@ -5487,6 +6218,7 @@ mod tests {
             generation: descriptor.generation.as_str().to_owned(),
             session_id: descriptor.session_id,
         };
+        let receipt = receipt.digest()?;
         let empty = BTreeSet::new();
         validate_assurance_request(
             &request,
@@ -5496,6 +6228,17 @@ mod tests {
             &supervisor,
             &empty,
         )?;
+        assert!(
+            validate_assurance_request(
+                &request,
+                &descriptor,
+                &"e".repeat(64),
+                &supervisor,
+                &supervisor,
+                &empty
+            )
+            .is_err()
+        );
         let used = BTreeSet::from([request.nonce.clone()]);
         assert!(
             validate_assurance_request(
@@ -5574,27 +6317,27 @@ mod tests {
         let mut ack = SupervisorExecAck {
             version: 1,
             descriptor_sha256: descriptor_digest(&descriptor)?,
-            test_nonce: receipt.test_nonce.clone(),
+            receipt_sha256: receipt.digest()?,
             supervisor: current.clone(),
         };
         let (reader, mut writer) = pipe()?;
         writer.write_all(&serde_json::to_vec(&ack)?)?;
         drop(writer);
         assert_eq!(
-            read_supervisor_ack(reader, &descriptor, &receipt.test_nonce)?,
+            read_supervisor_ack(reader, &descriptor, &ack.receipt_sha256)?,
             current
         );
         ack.supervisor.start_time_micros += 1;
         let (reader, mut writer) = pipe()?;
         writer.write_all(&serde_json::to_vec(&ack)?)?;
         drop(writer);
-        assert!(read_supervisor_ack(reader, &descriptor, &receipt.test_nonce).is_err());
+        assert!(read_supervisor_ack(reader, &descriptor, &ack.receipt_sha256).is_err());
         ack.supervisor = current;
         let (reader, mut writer) = pipe()?;
         writer.write_all(&serde_json::to_vec(&ack)?)?;
         writer.write_all(b"exec-failed\n")?;
         drop(writer);
-        assert!(read_supervisor_ack(reader, &descriptor, &receipt.test_nonce).is_err());
+        assert!(read_supervisor_ack(reader, &descriptor, &ack.receipt_sha256).is_err());
         Ok(())
     }
 
@@ -5767,7 +6510,7 @@ mod tests {
         changed = candidate;
         changed.cleanup = Some(HelperCleanupConfig {
             socket: "/private/unused/cleanup.sock".into(),
-            receipt,
+            receipt_sha256: receipt.digest()?,
             helper: ProcessIdentity {
                 pid: 1,
                 start_time_micros: 1,
@@ -6487,5 +7230,357 @@ mod tests {
         assert!(check_socket_path(&longest).is_ok());
         assert!(check_socket_path(&PathBuf::from(format!("/{}", "a".repeat(103)))).is_err());
         Ok(())
+    }
+
+    fn record(result: QualificationResult) -> QualificationRecord {
+        QualificationRecord {
+            version: 1,
+            inputs: QualificationInputs {
+                os_product_version: "26.7.1".to_owned(),
+                os_build: "25G241".to_owned(),
+                architecture: "aarch64".to_owned(),
+                boot_session_uuid: "6B2D7E57-58E0-4A43-8A43-0E3C2F1D7F21".to_owned(),
+                helper_config_sha256: "a".repeat(64),
+                application_profile_sha256: "b".repeat(64),
+                sbpl_sha256: "c".repeat(64),
+            },
+            result,
+            evidence_sha256: None,
+            cleanup_receipt_sha256: Some("d".repeat(64)),
+            started_at: 1,
+            finished_at: 2,
+            evidence: None,
+        }
+    }
+
+    #[test]
+    fn changed_build_boot_or_config_forces_requalification() {
+        let passed = record(QualificationResult::Passed);
+        assert_eq!(admission(&passed, &passed.inputs), Admission::Admit);
+        type Change = fn(&mut QualificationInputs);
+        let changes: [Change; 5] = [
+            |inputs| inputs.os_build = "25G300".to_owned(),
+            |inputs| inputs.boot_session_uuid = "0F7C3B0E-1E4B-4C55-9C0B-58D2E4A6B1C9".to_owned(),
+            |inputs| inputs.helper_config_sha256 = "e".repeat(64),
+            |inputs| inputs.os_product_version = "26.8".to_owned(),
+            |inputs| inputs.application_profile_sha256 = "f".repeat(64),
+        ];
+        for change in changes {
+            let mut live = passed.inputs.clone();
+            change(&mut live);
+            assert_eq!(admission(&passed, &live), Admission::Requalify);
+        }
+        let failed = record(QualificationResult::Failed {
+            stage: "preconditions".to_owned(),
+            message: "System Integrity Protection is not fully enabled".to_owned(),
+        });
+        assert_eq!(
+            admission(&failed, &failed.inputs),
+            Admission::Refuse(
+                "host qualification failed at preconditions: System Integrity Protection is not \
+                 fully enabled; fix it and run appsandbox-helper qualify"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn record_round_trips_and_a_torn_new_file_is_discarded()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join(QUALIFICATION_RECORD);
+        let write = |path: &Path, bytes: &[u8]| -> Result<(), Status> {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .and_then(|mut file| file.write_all(bytes))
+                .map_err(io_status("write test record"))
+        };
+        let first = record(QualificationResult::Passed);
+        let bytes = serde_json::to_vec_pretty(&first)?;
+        replace_record(&path, &bytes, write)?;
+        let decoded: QualificationRecord = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert_eq!(
+            serde_json::to_value(&decoded)?,
+            serde_json::to_value(&first)?
+        );
+
+        // A crash between writing `.new` and the rename leaves a torn file.
+        let torn = directory.path().join(format!("{QUALIFICATION_RECORD}.new"));
+        std::fs::write(&torn, b"{\"version\":1,\"inpu")?;
+        let decoded: QualificationRecord = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert_eq!(decoded.result, QualificationResult::Passed);
+        let second = record(QualificationResult::Failed {
+            stage: "report".to_owned(),
+            message: "qualification supervisor did not report in time".to_owned(),
+        });
+        replace_record(&path, &serde_json::to_vec_pretty(&second)?, write)?;
+        assert!(!torn.exists());
+        let decoded: QualificationRecord = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert_eq!(decoded.result, second.result);
+
+        let mut unknown = serde_json::to_value(&second)?;
+        unknown["override"] = true.into();
+        assert!(serde_json::from_value::<QualificationRecord>(unknown).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_launch_daemon_may_look_up_taskgated() {
+        assert!(require_launch_daemon(0, 1).is_ok());
+        for (uid, parent) in [(0, 0), (0, 2), (0, 4242), (501, 1), (501, 4242)] {
+            let error = require_launch_daemon(uid, parent).err();
+            assert!(
+                error
+                    .as_ref()
+                    .is_some_and(|error| error.message().contains("LaunchDaemon")),
+                "{uid} {parent}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn host_preconditions_require_sealed_snapshot_and_full_sip() {
+        let volume = |sealed: &str, snapshot: &str| {
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>APFSSnapshot</key>{snapshot}
+<key>Sealed</key>{sealed}
+<key>VolumeName</key><string>Macintosh HD</string>
+</dict></plist>
+"#
+            )
+        };
+        assert!(
+            require_sealed_volume(volume("<string>Yes</string>", "<true/>").as_bytes()).is_ok()
+        );
+        for (sealed, snapshot) in [
+            ("<string>No</string>", "<true/>"),
+            ("<string>Broken</string>", "<true/>"),
+            ("<true/>", "<true/>"),
+            ("<string>Yes</string>", "<false/>"),
+            ("<string>Yes</string>", "<string>Yes</string>"),
+        ] {
+            assert!(require_sealed_volume(volume(sealed, snapshot).as_bytes()).is_err());
+        }
+        assert!(require_sealed_volume(b"Sealed: Yes\n").is_err());
+        assert!(require_sealed_volume(b"").is_err());
+
+        assert!(require_sip(b"System Integrity Protection status: enabled.\n").is_ok());
+        for status in [
+            "System Integrity Protection status: disabled.\n",
+            "System Integrity Protection status: enabled (Custom Configuration).\n",
+            "System Integrity Protection status: enabled.\nextra\n",
+            "System Integrity Protection status: enabled.",
+            "",
+        ] {
+            assert!(require_sip(status.as_bytes()).is_err(), "{status:?}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn this_host_reports_a_sealed_volume_and_sip() -> Result<(), Status> {
+        // Read-only queries; neither needs root.
+        let volume = Command::new("/usr/sbin/diskutil")
+            .args(["info", "-plist", "/"])
+            .output()
+            .map_err(io_status("run diskutil"))?;
+        require_sealed_volume(&volume.stdout)?;
+        let sip = Command::new("/usr/bin/csrutil")
+            .arg("status")
+            .output()
+            .map_err(io_status("run csrutil"))?;
+        require_sip(&sip.stdout)
+    }
+
+    #[test]
+    fn domain_observer_control_requires_present_then_absent() {
+        use UserDomainState::{Absent, Present};
+        assert!(require_domain_control(Present, Absent).is_ok());
+        for (present, removed) in [(Absent, Absent), (Present, Present), (Absent, Present)] {
+            assert!(require_domain_control(present, removed).is_err());
+        }
+    }
+
+    #[test]
+    fn domain_observer_parser_sees_bootstrap_then_bootout() -> Result<(), Status> {
+        let uid = DedicatedUid::new(62000, 501).map_err(|_| Status::internal("test UID"))?;
+        let present = domain_observation(
+            0,
+            &system_domain_fixture("\t\tuser/501\n\t\tuser/62000\n"),
+            b"",
+        );
+        let absent = domain_observation(0, &system_domain_fixture("\t\tuser/501\n"), b"");
+        let observed_present = classify_user_domain(uid, 501, &present, &present)?;
+        let observed_absent = classify_user_domain(uid, 501, &absent, &absent)?;
+        require_domain_control(observed_present, observed_absent)?;
+        assert!(require_domain_control(observed_absent, observed_absent).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn control_requests_cannot_name_the_qualification_lease() -> Result<(), Status> {
+        let target = HostTarget {
+            sandbox_id: QUALIFICATION_ID.to_owned(),
+            runtime_identity: QUALIFICATION_ID.to_owned(),
+        };
+        for request in [
+            Request::Stop(target.clone()),
+            Request::Delete(target.clone()),
+            Request::Inspect(target),
+        ] {
+            assert_eq!(
+                request_sandbox_id(&request).err().map(|error| error.code()),
+                Some(tonic::Code::InvalidArgument)
+            );
+        }
+        let ordinary = Request::Stop(HostTarget {
+            sandbox_id: "sandbox".to_owned(),
+            runtime_identity: "runtime".to_owned(),
+        });
+        assert_eq!(request_sandbox_id(&ordinary)?, "sandbox");
+        // The wire shape of the operator's request carries no input.
+        assert_eq!(
+            serde_json::to_value(Request::Qualify).map_err(|_| Status::internal("encode"))?,
+            serde_json::json!({"operation": "qualify"})
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_qualification_lease_resets_its_generation_history() {
+        let mut ordinary = lease(Phase::Stopped);
+        assert!(reset_qualification_history(&mut ordinary).is_err());
+        assert_eq!(ordinary.generations.len(), 2);
+        let mut qualification = lease(Phase::Stopped);
+        qualification.sandbox_id = QUALIFICATION_ID.to_owned();
+        assert!(reset_qualification_history(&mut qualification).is_ok());
+        assert!(qualification.generations.is_empty());
+    }
+
+    #[test]
+    fn launch_names_the_receipt_of_its_qualification() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut descriptor, receipt) = cleanup_fixture()?;
+        let mut config = HelperCleanupConfig {
+            socket: PathBuf::from("/private/var/lib/test/assurance.sock"),
+            receipt_sha256: receipt.digest()?,
+            helper: ProcessIdentity {
+                pid: 1,
+                start_time_micros: 1,
+                uid: 0,
+                gid: 0,
+            },
+            helper_audit_token: HelperAuditToken { words: [0; 8] },
+        };
+        // A qualification descriptor cannot name its own receipt.
+        config.validate_receipt(&descriptor, LaunchMode::Qualify)?;
+        assert!(
+            config
+                .validate_receipt(&descriptor, LaunchMode::Sandbox)
+                .is_err()
+        );
+        descriptor.qualification.cleanup_receipt_sha256 = receipt.digest()?;
+        config.validate_receipt(&descriptor, LaunchMode::Sandbox)?;
+        assert!(
+            config
+                .validate_receipt(&descriptor, LaunchMode::Qualify)
+                .is_err()
+        );
+        config.receipt_sha256 = "e".repeat(64);
+        assert!(
+            config
+                .validate_receipt(&descriptor, LaunchMode::Sandbox)
+                .is_err()
+        );
+        config.receipt_sha256 = "E".repeat(64);
+        descriptor.qualification.cleanup_receipt_sha256 = config.receipt_sha256.clone();
+        assert!(
+            config
+                .validate_receipt(&descriptor, LaunchMode::Sandbox)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn qualification_report_must_come_from_the_running_qualification()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (descriptor, receipt) = cleanup_fixture()?;
+        let mut lease = lease(Phase::Running);
+        lease.sandbox_id = QUALIFICATION_ID.to_owned();
+        lease.descriptor = Some(descriptor);
+        let supervisor = ProcessIdentity {
+            pid: 100,
+            start_time_micros: 98,
+            uid: 62000,
+            gid: 62000,
+        };
+        let child = Command::new("/bin/sleep").arg("30").spawn()?;
+        let (_assurance_cancel, _) = tokio::sync::oneshot::channel();
+        let process = LiveProcess {
+            child,
+            _liveness: tempfile::tempfile()?,
+            supervisor: supervisor.clone(),
+            cleanup: HelperCleanupConfig {
+                socket: PathBuf::from("/private/var/lib/test/assurance.sock"),
+                receipt_sha256: receipt.digest()?,
+                helper: supervisor.clone(),
+                helper_audit_token: HelperAuditToken { words: [0; 8] },
+            },
+            receipt,
+            nonces: BTreeSet::new(),
+            pending_assurance: None,
+            report: None,
+            _assurance_cancel,
+        };
+        let mut engine = Engine {
+            config: installed_config(),
+            leases: BTreeMap::from([(lease.sandbox_id.clone(), lease.clone())]),
+            live: BTreeMap::from([(lease.sandbox_id.clone(), process)]),
+            last_recovery_attempt: std::time::Instant::now(),
+            _ownership: Arc::new(tempfile::tempfile()?),
+            reserved_uids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
+            operation_fence: None,
+        };
+        let failed = QualificationReport::Failed {
+            stage: "supervisor".to_owned(),
+            message: "probe failed".to_owned(),
+        };
+        let check = |engine: &Engine, generation: &str, peer: &ProcessIdentity| {
+            engine.check_qualification_report(QUALIFICATION_ID, generation, peer, &failed)
+        };
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            check(&engine, "current", &supervisor)?;
+            let mut other = supervisor.clone();
+            other.start_time_micros += 1;
+            assert!(check(&engine, "current", &other).is_err());
+            assert!(check(&engine, "old", &supervisor).is_err());
+            let mut stopped = lease.clone();
+            stopped.phase = Phase::Stopped;
+            engine.leases.insert(QUALIFICATION_ID.to_owned(), stopped);
+            assert!(check(&engine, "current", &supervisor).is_err());
+            // A sandbox lease never qualifies the host, even when running.
+            let mut sandbox = lease.clone();
+            sandbox.sandbox_id = "sandbox".to_owned();
+            engine.leases.insert("sandbox".to_owned(), sandbox);
+            if let Some(process) = engine.live.remove(QUALIFICATION_ID) {
+                engine.live.insert("sandbox".to_owned(), process);
+            }
+            assert!(
+                engine
+                    .check_qualification_report("sandbox", "current", &supervisor, &failed)
+                    .is_err()
+            );
+            Ok(())
+        })();
+        for process in engine.live.values_mut() {
+            let _ = process.child.kill();
+            let _ = process.child.wait();
+        }
+        result
     }
 }

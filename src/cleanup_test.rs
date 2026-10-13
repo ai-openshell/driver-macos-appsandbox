@@ -11,7 +11,9 @@
 //! liveness implementation with the helper-loss canary.
 //!
 //! The measurement covers permanent-UID cleanup and bootstrap-domain revocation.
-//! Production verifies the separate `launchctl asuser` launch path independently.
+//! It runs once per host qualification, on the qualification lease; every
+//! sandbox launch names the resulting receipt. Production verifies the separate
+//! `launchctl asuser` launch path independently.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -38,7 +40,7 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_EVENT_BYTES: usize = 2_048;
 const INJECT: u8 = b'I';
 
-/// Measure supervisor and helper death before admitting a workload.
+/// Measure supervisor and helper death for a host qualification.
 ///
 /// Keep the protected lease in its testing phase throughout this call. A receipt
 /// combines actual controller exits with independently observed descendants and

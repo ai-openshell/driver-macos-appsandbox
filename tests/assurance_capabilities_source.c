@@ -1,13 +1,21 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-/* These source tests exercise the installed parser and receive-right guard
- * with simulated attribute replies. The coordinator separately runs the
- * signed dedicated-UID probe to obtain OS assurance receipts. */
+/* These source tests exercise the installed parser, receive-right guard and
+ * special-slot rules with simulated Mach replies. The coordinator separately
+ * runs the signed dedicated-UID probe to obtain OS assurance receipts. */
 #define APPSANDBOX_CAPABILITY_SOURCE_TEST 1
 #define mach_port_get_attributes capability_test_get_attributes
+#define task_get_special_port capability_test_get_special_port
+#define task_set_special_port capability_test_set_special_port
+#define mach_port_type capability_test_port_type
+#define mach_port_deallocate capability_test_deallocate
 #include "../src/assurance_capabilities.c"
 #undef mach_port_get_attributes
+#undef task_get_special_port
+#undef task_set_special_port
+#undef mach_port_type
+#undef mach_port_deallocate
 
 static mach_port_status_t attribute_status;
 static kern_return_t attribute_result;
@@ -25,6 +33,45 @@ kern_return_t capability_test_get_attributes(ipc_space_read_t task, mach_port_na
     memcpy(info, &attribute_status, sizeof(attribute_status));
     *count = attribute_count;
     return attribute_result;
+}
+
+/* One simulated special slot. A successful clear stores slot_after_clear, so a
+ * kernel that reports success but keeps a right can be modelled. */
+static kern_return_t slot_get_result, slot_set_result, slot_type_result;
+static mach_port_t slot_port, slot_after_clear;
+static mach_port_type_t slot_type;
+static unsigned slot_gets, slot_sets, slot_type_calls, slot_releases;
+
+kern_return_t capability_test_get_special_port(task_inspect_t task, int selector, mach_port_t *port) {
+    (void)task;
+    (void)selector;
+    ++slot_gets;
+    *port = slot_port;
+    return slot_get_result;
+}
+
+kern_return_t capability_test_set_special_port(task_t task, int selector, mach_port_t port) {
+    (void)task;
+    (void)selector;
+    ++slot_sets;
+    if (port != MACH_PORT_NULL) return KERN_INVALID_RIGHT;
+    if (slot_set_result == KERN_SUCCESS) slot_port = slot_after_clear;
+    return slot_set_result;
+}
+
+kern_return_t capability_test_port_type(ipc_space_t task, mach_port_name_t name, mach_port_type_t *type) {
+    (void)task;
+    (void)name;
+    ++slot_type_calls;
+    *type = slot_type;
+    return slot_type_result;
+}
+
+kern_return_t capability_test_deallocate(ipc_space_t task, mach_port_name_t name) {
+    (void)task;
+    (void)name;
+    ++slot_releases;
+    return KERN_SUCCESS;
 }
 
 static int require(bool condition, const char *name) {
@@ -58,38 +105,157 @@ static int reply_right_tests(void) {
     int failed = 0;
     struct cap_receive_observation observed = {0};
     attribute_result = KERN_SUCCESS;
-    attribute_status = (mach_port_status_t){0};
-    failed += require(cap_local_receive(123, MACH_PORT_TYPE_RECEIVE, &observed), "empty local receive");
-    failed += require(observed.queried && observed.complete && observed.result == KERN_SUCCESS &&
-                      observed.count == MACH_PORT_RECEIVE_STATUS_COUNT, "complete receive observation");
-    attribute_status.mps_msgcount = 1;
-    failed += require(!cap_local_receive(123, MACH_PORT_TYPE_RECEIVE, &observed), "queued message");
-    attribute_status = (mach_port_status_t){.mps_srights = 1};
-    failed += require(!cap_local_receive(123, MACH_PORT_TYPE_RECEIVE, &observed), "live sender");
-    attribute_status = (mach_port_status_t){.mps_sorights = 1};
-    failed += require(!cap_local_receive(123, MACH_PORT_TYPE_RECEIVE, &observed), "send-once capability");
-    attribute_status = (mach_port_status_t){.mps_mscount = 1};
-    failed += require(!cap_local_receive(123, MACH_PORT_TYPE_RECEIVE, &observed), "exported receive right");
-    attribute_status = (mach_port_status_t){.mps_pset = 1};
-    failed += require(!cap_local_receive(123, MACH_PORT_TYPE_RECEIVE, &observed), "port-set membership");
-    attribute_status = (mach_port_status_t){0};
-    attribute_result = KERN_FAILURE;
-    failed += require(!cap_local_receive(123, MACH_PORT_TYPE_RECEIVE, &observed), "attribute failure");
-    failed += require(observed.queried && !observed.complete && observed.result == KERN_FAILURE,
-                      "filled failed attributes cannot classify a normalized queue");
-    attribute_result = KERN_SUCCESS;
-    attribute_count = MACH_PORT_RECEIVE_STATUS_COUNT - 1;
-    failed += require(!cap_local_receive(123, MACH_PORT_TYPE_RECEIVE, &observed), "short attributes");
-    failed += require(observed.queried && !observed.complete && observed.count == MACH_PORT_RECEIVE_STATUS_COUNT - 1,
-                      "truncated attributes cannot classify a normalized queue");
     attribute_count = MACH_PORT_RECEIVE_STATUS_COUNT;
+    const mach_port_type_t owned_types[] = {MACH_PORT_TYPE_RECEIVE, MACH_PORT_TYPE_SEND_RECEIVE};
+    /* Senders, make-send count, sequence, limit and guard flags are not part
+     * of ownership. A runtime queue with its own SEND, such as libtrace's, is
+     * local while it stays empty and unregistered. */
+    const mach_port_status_t local_shapes[] = {
+        {0},
+        {.mps_srights = 1, .mps_mscount = 1, .mps_qlimit = 5,
+         .mps_flags = MACH_PORT_STATUS_FLAG_GUARDED | MACH_PORT_STATUS_FLAG_STRICT_GUARD},
+        {.mps_mscount = 2, .mps_seqno = 7, .mps_qlimit = 1, .mps_flags = 0},
+    };
+    const struct { mach_port_status_t status; const char *name; } not_local[] = {
+        {{.mps_msgcount = 1}, "queued message"},
+        {{.mps_sorights = 1}, "send-once right outstanding"},
+        {{.mps_pset = 1}, "port-set membership"},
+        {{.mps_nsrequest = 1}, "no-senders request"},
+        {{.mps_pdrequest = 1}, "port-destroyed request"},
+        {{.mps_srights = 1, .mps_mscount = 1, .mps_msgcount = 1}, "own SEND with queued message"},
+    };
+    for (size_t ti = 0; ti < sizeof(owned_types) / sizeof(*owned_types); ++ti) {
+        for (size_t si = 0; si < sizeof(local_shapes) / sizeof(*local_shapes); ++si) {
+            attribute_status = local_shapes[si];
+            failed += require(cap_local_receive(123, owned_types[ti], &observed), "empty owned receive is local");
+            failed += require(observed.queried && observed.complete && observed.result == KERN_SUCCESS &&
+                              observed.count == MACH_PORT_RECEIVE_STATUS_COUNT, "complete receive observation");
+        }
+        for (size_t ni = 0; ni < sizeof(not_local) / sizeof(*not_local); ++ni) {
+            attribute_status = not_local[ni].status;
+            failed += require(!cap_local_receive(123, owned_types[ti], &observed), not_local[ni].name);
+        }
+        attribute_status = (mach_port_status_t){0};
+        attribute_result = KERN_FAILURE;
+        failed += require(!cap_local_receive(123, owned_types[ti], &observed), "attribute failure");
+        failed += require(observed.queried && !observed.complete && observed.result == KERN_FAILURE,
+                          "failed attributes are recorded as incomplete");
+        attribute_result = KERN_SUCCESS;
+        attribute_count = MACH_PORT_RECEIVE_STATUS_COUNT - 1;
+        failed += require(!cap_local_receive(123, owned_types[ti], &observed), "short attributes");
+        failed += require(observed.queried && !observed.complete && observed.count == MACH_PORT_RECEIVE_STATUS_COUNT - 1,
+                          "truncated attributes are recorded as incomplete");
+        attribute_count = MACH_PORT_RECEIVE_STATUS_COUNT;
+    }
+    const mach_port_type_t foreign_types[] = {
+        0, MACH_PORT_TYPE_SEND, MACH_PORT_TYPE_SEND_ONCE, MACH_PORT_TYPE_DEAD_NAME, MACH_PORT_TYPE_PORT_SET,
+        MACH_PORT_TYPE_RECEIVE | MACH_PORT_TYPE_SEND_ONCE, MACH_PORT_TYPE_RECEIVE | MACH_PORT_TYPE_DNREQUEST,
+        MACH_PORT_TYPE_SEND_RECEIVE | MACH_PORT_TYPE_DNREQUEST, MACH_PORT_TYPE_SEND | MACH_PORT_TYPE_DNREQUEST
+    };
     unsigned calls = attribute_calls;
-    failed += require(!cap_local_receive(123, MACH_PORT_TYPE_SEND, &observed), "external send right");
-    failed += require(!cap_local_receive(123, MACH_PORT_TYPE_SEND_RECEIVE, &observed), "unidentified send-receive right");
-    failed += require(!cap_local_receive(123, MACH_PORT_TYPE_DEAD_NAME, &observed), "unexplained dead name");
-    failed += require(attribute_calls == calls, "unknown rights never passed to receive getter");
-    failed += require(!observed.queried && !observed.complete && observed.count == 0,
-                      "unqueried rights retain no receive observation");
+    for (size_t index = 0; index < sizeof(foreign_types) / sizeof(*foreign_types); ++index) {
+        failed += require(!cap_local_receive(123, foreign_types[index], &observed), "right without plain ownership");
+        failed += require(!observed.queried && !observed.complete && observed.count == 0,
+                          "unqueried rights retain no receive observation");
+    }
+    failed += require(attribute_calls == calls, "unowned rights never passed to receive getter");
+    return failed;
+}
+
+static void reset_slot(mach_port_t port, mach_port_type_t type) {
+    slot_get_result = slot_set_result = slot_type_result = KERN_SUCCESS;
+    slot_port = port;
+    slot_after_clear = MACH_PORT_NULL;
+    slot_type = type;
+    slot_gets = slot_sets = slot_type_calls = slot_releases = 0;
+}
+
+/* Slot 10 is cleared by ownership alone: a right this task receives on is
+ * cleared in either mode without inspecting its queue. Any other right there
+ * is foreign, cleared in normal mode and fatal in require_empty mode. */
+static int debug_slot_ownership_tests(void) {
+    int failed = 0;
+    const mach_port_t name = 0x300003U;
+    const mach_port_type_t owned_types[] = {MACH_PORT_TYPE_SEND_RECEIVE, MACH_PORT_TYPE_RECEIVE};
+    for (size_t index = 0; index < sizeof(owned_types) / sizeof(*owned_types); ++index) {
+        for (int mode = 0; mode < 2; ++mode) {
+            reset_slot(name, owned_types[index]);
+            failed += require(normalize_special_port(TASK_DEBUG_CONTROL_PORT, mode == 1) == 0 &&
+                              slot_sets == 1 && slot_gets == 2 && slot_releases == 1 && slot_port == MACH_PORT_NULL,
+                              "owned debug receive right is cleared and the getter reference released");
+        }
+    }
+    reset_slot(name, MACH_PORT_TYPE_SEND);
+    failed += require(normalize_special_port(TASK_DEBUG_CONTROL_PORT, true) != 0 && slot_sets == 0 &&
+                      slot_releases == 1, "SEND-only debug slot fails in require_empty mode");
+    reset_slot(name, MACH_PORT_TYPE_SEND);
+    failed += require(normalize_special_port(TASK_DEBUG_CONTROL_PORT, false) == 0 && slot_sets == 1 &&
+                      slot_port == MACH_PORT_NULL, "SEND-only debug slot is cleared in normal mode");
+    const mach_port_type_t foreign_types[] = {MACH_PORT_TYPE_DEAD_NAME, MACH_PORT_TYPE_SEND_ONCE, 0};
+    for (size_t index = 0; index < sizeof(foreign_types) / sizeof(*foreign_types); ++index) {
+        reset_slot(name, foreign_types[index]);
+        failed += require(normalize_special_port(TASK_DEBUG_CONTROL_PORT, true) != 0 && slot_sets == 0,
+                          "unowned debug slot right fails in require_empty mode");
+    }
+    reset_slot(name, MACH_PORT_TYPE_SEND_RECEIVE);
+    slot_type_result = KERN_INVALID_NAME;
+    failed += require(normalize_special_port(TASK_DEBUG_CONTROL_PORT, true) != 0 && slot_sets == 0,
+                      "failed type query never proves ownership");
+    reset_slot(MACH_PORT_DEAD, MACH_PORT_TYPE_SEND_RECEIVE);
+    failed += require(normalize_special_port(TASK_DEBUG_CONTROL_PORT, true) != 0 && slot_type_calls == 0 &&
+                      slot_sets == 0, "dead debug slot name is never typed or owned");
+    reset_slot(MACH_PORT_NULL, MACH_PORT_TYPE_SEND_RECEIVE);
+    failed += require(normalize_special_port(TASK_DEBUG_CONTROL_PORT, true) == 0 && slot_type_calls == 0 &&
+                      slot_sets == 0, "null debug slot needs no clear");
+    reset_slot(name, MACH_PORT_TYPE_SEND_RECEIVE);
+    slot_set_result = KERN_INVALID_ARGUMENT;
+    failed += require(normalize_special_port(TASK_DEBUG_CONTROL_PORT, true) != 0, "failed debug slot clear");
+    reset_slot(name, MACH_PORT_TYPE_SEND_RECEIVE);
+    slot_after_clear = name;
+    failed += require(normalize_special_port(TASK_DEBUG_CONTROL_PORT, true) != 0 && slot_sets == 1,
+                      "owned right that survives a clear fails without another clear");
+    reset_slot(name, MACH_PORT_TYPE_SEND_RECEIVE);
+    slot_get_result = KERN_FAILURE;
+    failed += require(normalize_special_port(TASK_DEBUG_CONTROL_PORT, true) != 0, "failed debug slot getter");
+    reset_slot(MACH_PORT_NULL, 0);
+    slot_get_result = KERN_INVALID_ARGUMENT;
+    failed += require(normalize_special_port(TASK_DEBUG_CONTROL_PORT, true) != 0,
+                      "only the resource slot may be absent");
+    reset_slot(name, MACH_PORT_TYPE_SEND_RECEIVE);
+    failed += require(normalize_special_port(TASK_BOOTSTRAP_PORT, true) != 0 && slot_type_calls == 0 &&
+                      slot_sets == 0, "ownership never exempts another slot");
+    reset_slot(name, MACH_PORT_TYPE_SEND);
+    failed += require(normalize_special_port(TASK_BOOTSTRAP_PORT, false) == 0 && slot_sets == 1,
+                      "foreign bootstrap slot is cleared in normal mode");
+    return failed;
+}
+
+/* KERN_INVALID_ARGUMENT with no right means this kernel has no resource slot,
+ * on any build. Any other getter error fails. */
+static int resource_slot_tests(void) {
+    int failed = 0;
+    const struct { kern_return_t result; mach_port_t port; bool accepted; } cases[] = {
+        {KERN_INVALID_ARGUMENT, MACH_PORT_NULL, true}, {KERN_SUCCESS, MACH_PORT_NULL, true},
+        {KERN_INVALID_ARGUMENT, 0x400003U, false}, {KERN_FAILURE, MACH_PORT_NULL, false},
+        {KERN_NOT_SUPPORTED, MACH_PORT_NULL, false}, {KERN_INVALID_TASK, MACH_PORT_NULL, false},
+        {KERN_PROTECTION_FAILURE, MACH_PORT_NULL, false}
+    };
+    for (size_t index = 0; index < sizeof(cases) / sizeof(*cases); ++index) {
+        for (int mode = 0; mode < 2; ++mode) {
+            reset_slot(cases[index].port, MACH_PORT_TYPE_SEND);
+            slot_get_result = cases[index].result;
+            failed += require((normalize_special_port(TASK_RESOURCE_NOTIFY_PORT, mode == 1) == 0) ==
+                              cases[index].accepted && slot_sets == 0, "resource slot getter result matrix");
+        }
+    }
+    failed += require(resource_slot_absent(TASK_RESOURCE_NOTIFY_PORT, KERN_INVALID_ARGUMENT, MACH_PORT_NULL),
+                      "absent resource slot");
+    failed += require(!resource_slot_absent(TASK_DEBUG_CONTROL_PORT, KERN_INVALID_ARGUMENT, MACH_PORT_NULL),
+                      "absent debug slot is an error");
+    failed += require(!resource_slot_absent(TASK_BOOTSTRAP_PORT, KERN_INVALID_ARGUMENT, MACH_PORT_NULL),
+                      "absent bootstrap slot is an error");
+    failed += require(!resource_slot_absent(TASK_RESOURCE_NOTIFY_PORT, KERN_SUCCESS, MACH_PORT_NULL),
+                      "present resource slot is not absent");
     return failed;
 }
 
@@ -142,7 +308,6 @@ static int taskgated_inventory_tests(void) {
     const struct cap_inventory qualified = {
         .external_slots = 1, .external_rights = 1,
         .authenticated_taskgated_slots = 1, .authenticated_taskgated_rights = 1,
-        .normalized_debug_queues = 1, .debug_normalization_complete = true,
         .task_access_getter_result = KERN_SUCCESS, .task_access_right_type = MACH_PORT_TYPE_SEND,
         .task_access_authenticated = true, .bootstrap_null = true, .debug_control_null = true,
         .registered_empty = true, .exceptions_empty = true
@@ -180,16 +345,7 @@ static int taskgated_inventory_tests(void) {
     failed += require(!cap_inventory_qualified(&changed), "task-access proof/name mismatch");
     changed = qualified;
     changed.debug_control_null = false;
-    failed += require(!cap_inventory_qualified(&changed), "normalized queue still requires null debug slot");
-    changed = qualified;
-    changed.normalized_debug_queues = 0;
-    failed += require(!cap_inventory_qualified(&changed), "missing normalized debug queue");
-    changed = qualified;
-    changed.normalized_debug_queues = 2;
-    failed += require(!cap_inventory_qualified(&changed), "multiple normalized debug queues");
-    changed = qualified;
-    changed.debug_normalization_complete = false;
-    failed += require(!cap_inventory_qualified(&changed), "failed normalization cannot qualify inventory");
+    failed += require(!cap_inventory_qualified(&changed), "debug-control slot must be null");
     changed = qualified;
     changed.bootstrap_null = false;
     failed += require(!cap_inventory_qualified(&changed), "bootstrap capability remains");
@@ -200,64 +356,6 @@ static int taskgated_inventory_tests(void) {
     changed.exceptions_empty = false;
     failed += require(!cap_inventory_qualified(&changed), "exception capability remains");
     native_launch_proof.valid = prior_valid;
-    return failed;
-}
-
-static int debug_queue_inventory_tests(void) {
-    int failed = 0;
-    const struct appsandbox_debug_queue_identity identity = {41002, 62001, 62001, 100000123};
-    struct appsandbox_debug_queue_state state = {
-        .attempted = true, .complete = true, .pinned_runtime = true,
-        .trace_runtime_uuid = APPSANDBOX_TRACE_RUNTIME_UUID,
-        .owner_pid = identity.pid, .owner_uid = identity.uid, .owner_gid = identity.gid,
-        .owner_start_time_micros = identity.start_time_micros,
-        .original_slot_port = 0x300003U, .retained_port = 0x300003U,
-        .getter_after_clear_null = true, .local_send_urefs = 1
-    };
-    const mach_port_status_t normalized = {
-        .mps_mscount = 1, .mps_qlimit = 5,
-        .mps_flags = MACH_PORT_STATUS_FLAG_GUARDED | MACH_PORT_STATUS_FLAG_STRICT_GUARD
-    };
-    attribute_result = KERN_SUCCESS;
-    attribute_count = MACH_PORT_RECEIVE_STATUS_COUNT;
-    attribute_status = normalized;
-    struct cap_receive_observation observed;
-    failed += require(!cap_local_receive(state.retained_port, MACH_PORT_TYPE_RECEIVE, &observed),
-                      "normalized queue does not widen ordinary receive predicate");
-    failed += require(observed.complete && appsandbox_debug_queue_matches_state(&state, &identity,
-                      state.retained_port, &observed.status, MACH_PORT_TYPE_RECEIVE),
-                      "exact tracked normalized queue is identified");
-    failed += require(!appsandbox_debug_queue_matches_state(&state, &identity, state.retained_port + 0x100U,
-                      &observed.status, MACH_PORT_TYPE_RECEIVE), "identical other queue stays unclassified");
-    state.complete = false;
-    state.send_drop_result = KERN_FAILURE;
-    failed += require(!appsandbox_debug_queue_matches_state(&state, &identity, state.retained_port,
-                      &observed.status, MACH_PORT_TYPE_RECEIVE), "failed SEND removal cannot use a receive-only shape");
-    state.complete = true;
-    state.send_drop_result = KERN_SUCCESS;
-    struct appsandbox_debug_queue_identity other_process = identity;
-    ++other_process.pid;
-    failed += require(!appsandbox_debug_queue_matches_state(&state, &other_process, state.retained_port,
-                      &normalized, MACH_PORT_TYPE_RECEIVE), "port name from another process cannot match");
-    const mach_port_status_t changed[] = {
-        {.mps_mscount = 0, .mps_qlimit = 5, .mps_flags = 6},
-        {.mps_mscount = 2, .mps_qlimit = 5, .mps_flags = 6},
-        {.mps_mscount = 1, .mps_qlimit = 5, .mps_flags = 6, .mps_msgcount = 1},
-        {.mps_mscount = 1, .mps_qlimit = 5, .mps_flags = 6, .mps_srights = 1},
-        {.mps_mscount = 1, .mps_qlimit = 5, .mps_flags = 6, .mps_sorights = 1},
-        {.mps_mscount = 1, .mps_qlimit = 5, .mps_flags = 6, .mps_pset = 1},
-        {.mps_mscount = 1, .mps_qlimit = 5, .mps_flags = 6, .mps_nsrequest = 1},
-        {.mps_mscount = 1, .mps_qlimit = 5, .mps_flags = 6, .mps_pdrequest = 1},
-        {.mps_mscount = 1, .mps_qlimit = 5, .mps_flags = 6, .mps_seqno = 1},
-        {.mps_mscount = 1, .mps_qlimit = 6, .mps_flags = 6},
-        {.mps_mscount = 1, .mps_qlimit = 5, .mps_flags = 0}
-    };
-    for (size_t index = 0; index < sizeof(changed) / sizeof(*changed); ++index)
-        failed += require(!appsandbox_debug_queue_matches_state(&state, &identity, state.retained_port,
-                          &changed[index], MACH_PORT_TYPE_RECEIVE), "changed normalized queue attributes reject");
-    failed += require(!appsandbox_debug_queue_matches_state(&state, &identity, state.retained_port,
-                      &normalized, MACH_PORT_TYPE_SEND_RECEIVE), "remaining debug SEND always rejects");
-    attribute_status = (mach_port_status_t){0};
     return failed;
 }
 
@@ -505,9 +603,10 @@ static int host_rpc_control_tests(void) {
 }
 
 int main(void) {
-    int failed = nonce_and_integer_tests() + reply_right_tests() + taskgated_classification_tests() +
-                 taskgated_inventory_tests() + debug_queue_inventory_tests() + audit_receipt_tests() +
-                 process_identity_and_schedule_tests() + privileged_host_result_matrix_tests() + host_rpc_control_tests();
-    if (failed == 0) puts("capability source tests passed, including taskgated, normalized debug queue, process identity and host RPC regressions");
+    int failed = nonce_and_integer_tests() + reply_right_tests() + debug_slot_ownership_tests() +
+                 resource_slot_tests() + taskgated_classification_tests() + taskgated_inventory_tests() +
+                 audit_receipt_tests() + process_identity_and_schedule_tests() +
+                 privileged_host_result_matrix_tests() + host_rpc_control_tests();
+    if (failed == 0) puts("capability source tests passed, including receive ownership, special slots, taskgated, process identity and host RPC regressions");
     return failed == 0 ? 0 : 1;
 }

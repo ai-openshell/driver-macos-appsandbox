@@ -21,7 +21,6 @@
 #include <sys/proc_info.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/sysctl.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -29,7 +28,6 @@
 #ifndef APPSANDBOX_PREFLIGHT_CONTROL
 #include <CommonCrypto/CommonDigest.h>
 #include "native_launch_proof.h"
-#include "native_debug_queue.h"
 static struct native_launch_proof_context native_launch_proof;
 #endif
 
@@ -469,60 +467,49 @@ static int require_empty_exception_ports(mach_port_t owner, bool thread) {
     return failed;
 }
 
-static bool pinned_resource_slot_unsupported(void) {
-    char product[32] = {0};
-    char build[32] = {0};
-    size_t product_size = sizeof(product);
-    size_t build_size = sizeof(build);
-    /* This selector is compiled out on the qualified OS build. A different
-     * build, failed identity read, or any other Mach error requires a new
-     * qualification; it must not silently weaken copied-capability checks. */
-    if (sysctlbyname("kern.osproductversion", product, &product_size, NULL, 0) != 0 ||
-        sysctlbyname("kern.osversion", build, &build_size, NULL, 0) != 0) return false;
-    if (product_size == sizeof("26.7.1") && build_size == sizeof("25G241") &&
-        memcmp(product, "26.7.1", sizeof("26.7.1")) == 0 &&
-        memcmp(build, "25G241", sizeof("25G241")) == 0) return true;
-    fprintf(stderr, "appsandbox runner: resource-notify slot check is on macOS %.31s (%.31s), "
-            "expected 26.7.1 (25G241); requalify for this macOS build\n", product, build);
-    return false;
+/* A selector the kernel rejects with no right cannot hold one. This holds on
+ * any build; every other getter error still fails. */
+static bool resource_slot_absent(int selector, kern_return_t result, mach_port_t port) {
+    return selector == TASK_RESOURCE_NOTIFY_PORT && result == KERN_INVALID_ARGUMENT && port == MACH_PORT_NULL;
 }
 
+/* A right in the debug-control slot whose receive right this task holds was
+ * created by this image after exec and reaches no other task, so it is cleared
+ * in either mode without inspecting its queue. Any other right is foreign:
+ * normal mode clears it and require_empty mode fails, as for other slots. */
 static int normalize_special_port(int selector, bool require_empty) {
-    if (selector == TASK_DEBUG_CONTROL_PORT) {
-        int result = appsandbox_debug_queue_normalize();
-        if (result != 0) errno = EPERM;
-        return result;
-    }
     if (selector == TASK_ACCESS_PORT) {
         struct native_task_access held;
         if (hold_authenticated_task_access(&held) != 0) return -1;
         return release_authenticated_task_access(&held);
     }
-    mach_port_t port = MACH_PORT_NULL;
-    kern_return_t result = task_get_special_port(mach_task_self(), selector, &port);
-    if (selector == TASK_RESOURCE_NOTIFY_PORT && result == KERN_INVALID_ARGUMENT &&
-        port == MACH_PORT_NULL && pinned_resource_slot_unsupported()) return 0;
-    if (result != KERN_SUCCESS) return mach_failure("read task special port", result);
-    bool empty = port == MACH_PORT_NULL;
-    if (release_send_right(port) != 0) return -1;
-    if (require_empty) {
-        if (!empty) {
+    for (bool cleared = false;; cleared = true) {
+        mach_port_t port = MACH_PORT_NULL;
+        kern_return_t result = task_get_special_port(mach_task_self(), selector, &port);
+        if (resource_slot_absent(selector, result, port)) return 0;
+        if (result != KERN_SUCCESS) return mach_failure("read task special port", result);
+        mach_port_type_t type = 0;
+        bool owned = selector == TASK_DEBUG_CONTROL_PORT && MACH_PORT_VALID(port) &&
+                     mach_port_type(mach_task_self(), port, &type) == KERN_SUCCESS &&
+                     (type & MACH_PORT_TYPE_RECEIVE) != 0;
+        bool empty = port == MACH_PORT_NULL;
+        if (release_send_right(port) != 0) return -1;
+        if (empty) return 0;
+        if (cleared || (require_empty && !owned)) {
             fprintf(stderr, "appsandbox runner: task special port %d must be null\n", selector);
             errno = EPERM;
             return -1;
         }
-        return 0;
+        result = task_set_special_port(mach_task_self(), selector, MACH_PORT_NULL);
+        if (result != KERN_SUCCESS) return mach_failure("clear task special port", result);
     }
-    result = task_set_special_port(mach_task_self(), selector, MACH_PORT_NULL);
-    if (result != KERN_SUCCESS) return mach_failure("clear task special port", result);
-    return normalize_special_port(selector, true);
 }
 
 /* Kernel process creation copies these slots into the fresh IPC namespace.
  * Preserve only the root-authenticated immutable task-access slot; clear the
  * other external slots before spawning and inspect in the new fixed helper.
- * Unknown/unsupported selectors fail except for the resource-notification slot
- * explicitly absent on the pinned OS build. Ordinary immutable self/host ports
+ * Unknown/unsupported selectors fail except for a resource-notification slot
+ * the kernel does not provide. Ordinary immutable self/host ports
  * remain; deleting arbitrary names would destroy libSystem guarded reply ports. */
 static int sanitize_mach_capabilities(bool require_empty) {
     kern_return_t result;

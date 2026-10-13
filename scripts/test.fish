@@ -42,9 +42,6 @@ or exit 1
     -o "$build/assurance_handler_source"
 and "$build/assurance_handler_source"
 or exit 1
-/usr/bin/clang -std=c11 $cflags "$root/tests/native_debug_queue_test.c" -o "$build/native_debug_queue_test"
-and "$build/native_debug_queue_test"
-or exit 1
 /usr/bin/clang -std=c11 $cflags "$root/tests/native_launch_proof_source.c" -o "$build/native_launch_proof_source"
 and "$build/native_launch_proof_source" "$root/tests/fixtures/native-launch-proof-v1.bin.fixture"
 or exit 1

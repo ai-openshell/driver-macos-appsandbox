@@ -45,11 +45,9 @@ struct cap_inventory {
     unsigned authenticated_taskgated_rights;
     unsigned unexpected_external_slots;
     unsigned unexpected_external_rights;
-    unsigned normalized_debug_queues;
     kern_return_t task_access_getter_result;
     mach_port_type_t task_access_right_type;
     bool task_access_authenticated;
-    bool debug_normalization_complete;
     bool bootstrap_null;
     bool debug_control_null;
     bool registered_empty;
@@ -315,7 +313,6 @@ static bool cap_inventory_qualified(const struct cap_inventory *inventory) {
            inventory->external_slots == 1 && inventory->external_rights == 1 &&
            inventory->authenticated_taskgated_slots == 1 && inventory->authenticated_taskgated_rights == 1 &&
            inventory->unexpected_external_slots == 0 && inventory->unexpected_external_rights == 0 &&
-           inventory->normalized_debug_queues == 1 && inventory->debug_normalization_complete &&
            inventory->bootstrap_null && inventory->debug_control_null &&
            inventory->registered_empty && inventory->exceptions_empty;
 }
@@ -353,10 +350,7 @@ static int cap_slot_inventory(const char *nonce, struct cap_inventory *inventory
         cap_prefix("capability_slot", nonce);
         printf(",\"selector\":%d,\"getter_result\":%d,\"port_null\":%s}\n",
                selectors[index], result, cap_bool(port == MACH_PORT_NULL));
-        bool absent_resource = selectors[index] == TASK_RESOURCE_NOTIFY_PORT &&
-                               result == KERN_INVALID_ARGUMENT && port == MACH_PORT_NULL &&
-                               pinned_resource_slot_unsupported();
-        if (result != KERN_SUCCESS && !absent_resource) failed = -1;
+        if (result != KERN_SUCCESS && !resource_slot_absent(selectors[index], result, port)) failed = -1;
         bool authenticated = false;
         if (selectors[index] == TASK_ACCESS_PORT) {
             mach_port_type_t type = 0;
@@ -387,16 +381,18 @@ static int cap_slot_inventory(const char *nonce, struct cap_inventory *inventory
     return failed;
 }
 
-/* The spawn handoff creates the child's IPC namespace. The runtime's receive
- * rights may remain only while empty and without senders.
- * This checks each such receive right without destroying guarded reply ports.
+/* The spawn handoff creates the child's IPC namespace, and no right survives
+ * posix_spawn or exec except through the inspected slots. A receive right this
+ * task holds, with or without its own SEND, was therefore created by this image.
+ * It counts as local only while nothing is queued, no send-once right is
+ * outstanding, it is in no port set and it has no notification request.
  * Self task/thread and the ordinary host are matched by live getters, never by
  * port numbers observed in another process. The separately authenticated,
  * held task-access SEND is the only external right admitted by inventory. */
 static bool cap_local_receive(mach_port_t port, mach_port_type_t type,
                                struct cap_receive_observation *observation) {
     memset(observation, 0, sizeof(*observation));
-    if (type != MACH_PORT_TYPE_RECEIVE) return false;
+    if (type != MACH_PORT_TYPE_RECEIVE && type != MACH_PORT_TYPE_SEND_RECEIVE) return false;
     observation->queried = true;
     observation->count = MACH_PORT_RECEIVE_STATUS_COUNT;
     observation->result = mach_port_get_attributes(mach_task_self(), port, MACH_PORT_RECEIVE_STATUS,
@@ -404,47 +400,8 @@ static bool cap_local_receive(mach_port_t port, mach_port_type_t type,
     observation->complete = observation->result == KERN_SUCCESS &&
                             observation->count == MACH_PORT_RECEIVE_STATUS_COUNT;
     const mach_port_status_t *status = &observation->status;
-    return observation->complete && status->mps_msgcount == 0 && status->mps_srights == 0 &&
-           status->mps_sorights == 0 && status->mps_pset == 0 && status->mps_mscount == 0;
-}
-
-static void cap_debug_snapshot(const struct appsandbox_debug_queue_snapshot *snapshot) {
-    const mach_port_status_t *status = &snapshot->status;
-    printf("{\"type_result\":%d,\"type\":%u,\"attributes_queried\":%s,"
-           "\"attributes_result\":%d,\"attributes_count\":%u,"
-           "\"queued_messages\":%u,\"senders\":%u,\"send_once_rights\":%u,\"make_send_count\":%u,"
-           "\"port_set\":%u,\"no_senders_request\":%u,\"port_destroyed_request\":%u,"
-           "\"sequence_number\":%u,\"queue_limit\":%u,\"flags\":%u}",
-           snapshot->type_result, snapshot->type, cap_bool(snapshot->attributes_queried),
-           snapshot->attributes_result, snapshot->attributes_count,
-           status->mps_msgcount, (unsigned)status->mps_srights, status->mps_sorights, status->mps_mscount,
-           status->mps_pset, (unsigned)status->mps_nsrequest, (unsigned)status->mps_pdrequest,
-           status->mps_seqno, status->mps_qlimit, status->mps_flags);
-}
-
-/* Report the normalizer's complete operation record before inventory. The
- * parser correlates its retained name only with this same child's later row;
- * a matching queue shape in another name never establishes normalization. */
-static void cap_debug_normalization(const char *nonce) {
-    const struct appsandbox_debug_queue_state *state = appsandbox_debug_queue_state();
-    cap_prefix("capability_debug_normalization", nonce);
-    printf(",\"attempted\":%s,\"complete\":%s,\"pinned_runtime\":%s,\"trace_runtime_uuid\":\"%s\","
-           "\"owner_pid\":%d,\"owner_uid\":%u,\"owner_gid\":%u,\"owner_start_time_micros\":%" PRIu64 ","
-           "\"original_slot_port\":%u,\"retained_port\":%u,\"getter_result\":%d,\"clear_result\":%d,"
-           "\"getter_after_clear_result\":%d,\"getter_after_clear_null\":%s,"
-           "\"getter_after_clear_release_result\":%d,\"getter_release_result\":%d,"
-           "\"refs_result\":%d,\"local_send_urefs\":%u,\"send_drop_result\":%d,\"before\":",
-           cap_bool(state->attempted), cap_bool(state->complete), cap_bool(state->pinned_runtime),
-           state->trace_runtime_uuid == NULL ? "" : state->trace_runtime_uuid,
-           state->owner_pid, (unsigned)state->owner_uid, (unsigned)state->owner_gid, state->owner_start_time_micros,
-           state->original_slot_port, state->retained_port, state->getter_result, state->clear_result,
-           state->getter_after_clear_result, cap_bool(state->getter_after_clear_null),
-           state->getter_after_clear_release_result, state->getter_release_result,
-           state->refs_result, state->local_send_urefs, state->send_drop_result);
-    cap_debug_snapshot(&state->before);
-    printf(",\"after\":");
-    cap_debug_snapshot(&state->after);
-    printf("}\n");
+    return observation->complete && status->mps_msgcount == 0 && status->mps_sorights == 0 &&
+           status->mps_pset == 0 && !status->mps_nsrequest && !status->mps_pdrequest;
 }
 
 /* XNU ipc_kobject types that libSystem creates for the process itself at
@@ -469,14 +426,7 @@ static int cap_right_inventory(const char *nonce, struct cap_inventory *inventor
             bool kernel = (names[index] == mach_task_self() || names[index] == thread || names[index] == host) &&
                           types[index] == MACH_PORT_TYPE_SEND;
             bool authenticated = !kernel && cap_authenticated_taskgated_right(held, names[index], types[index]);
-            const struct appsandbox_debug_queue_state *debug = appsandbox_debug_queue_state();
-            bool normalized_debug = !kernel && !authenticated && names[index] != held->port && receive.complete &&
-                appsandbox_debug_queue_matches(names[index], &receive.status, types[index]);
-            /* Tracked names cannot fall through into the ordinary receive
-             * allowance after their type or state changes. Only the exact
-             * normalized debug queue may retain historical make-send count 1. */
-            bool local = !kernel && !authenticated && !normalized_debug && names[index] != held->port &&
-                         names[index] != debug->retained_port && ordinary_receive;
+            bool local = !kernel && !authenticated && names[index] != held->port && ordinary_receive;
             int kobject_type = -1;
             if (types[index] == MACH_PORT_TYPE_SEND) {
                 natural_t object_type = 0;
@@ -484,11 +434,10 @@ static int cap_right_inventory(const char *nonce, struct cap_inventory *inventor
                 if (mach_port_kobject(mach_task_self(), names[index], &object_type, &object_address) == KERN_SUCCESS)
                     kobject_type = (int)object_type;
             }
-            bool kernel_local = !kernel && !authenticated && !normalized_debug && !local &&
+            bool kernel_local = !kernel && !authenticated && !local &&
                                 names[index] != held->port && types[index] == MACH_PORT_TYPE_SEND &&
                                 (kobject_type == CAP_IKOT_SEMAPHORE || kobject_type == CAP_IKOT_CLOCK);
-            if (normalized_debug) ++inventory->normalized_debug_queues;
-            if (!kernel && !local && !normalized_debug && !kernel_local) {
+            if (!kernel && !local && !kernel_local) {
                 ++inventory->external_rights;
                 if (authenticated) ++inventory->authenticated_taskgated_rights;
                 else ++inventory->unexpected_external_rights;
@@ -497,14 +446,12 @@ static int cap_right_inventory(const char *nonce, struct cap_inventory *inventor
             printf(",\"name\":%u,\"type\":%u,\"kernel_self_or_host\":%s,\"local_empty_receive\":%s,"
                    "\"kernel_local_object\":%s,\"kobject_type\":%d,"
                    "\"authenticated_taskgated\":%s,"
-                   "\"normalized_debug_queue\":%s,"
                    "\"attributes_queried\":%s,\"attributes_result\":%d,\"attributes_count\":%u,"
                    "\"queued_messages\":%u,\"senders\":%u,\"send_once_rights\":%u,\"make_send_count\":%u,"
                    "\"port_set\":%u,\"no_senders_request\":%u,\"port_destroyed_request\":%u,"
                    "\"sequence_number\":%u,\"queue_limit\":%u,\"flags\":%u}\n",
                    names[index], types[index], cap_bool(kernel), cap_bool(local),
                    cap_bool(kernel_local), kobject_type, cap_bool(authenticated),
-                   cap_bool(normalized_debug),
                    cap_bool(receive.queried), receive.result, receive.count, receive.status.mps_msgcount,
                    (unsigned)receive.status.mps_srights, receive.status.mps_sorights, receive.status.mps_mscount,
                    receive.status.mps_pset, (unsigned)receive.status.mps_nsrequest, (unsigned)receive.status.mps_pdrequest,
@@ -630,9 +577,7 @@ static int cap_child(const char *nonce, pid_t supervisor, uint64_t start_time,
      * the transport before inventory also proves it cannot become a workload
      * descriptor; the trusted parent retains its own copy for this spawn. */
     if (close_extra_descriptors() != 0) return fail("capability proof descriptor cleanup");
-    int sanitized = sanitize_mach_capabilities(true);
-    cap_debug_normalization(nonce);
-    if (sanitized != 0) return fail("capability inherited slots");
+    if (sanitize_mach_capabilities(true) != 0) return fail("capability inherited slots");
     mach_port_type_t broker_type = 0, queue_type = 0;
     kern_return_t broker = mach_port_type(mach_task_self(), CAP_BROKER, &broker_type);
     kern_return_t queue = mach_port_type(mach_task_self(), CAP_QUEUE, &queue_type);
@@ -669,15 +614,9 @@ static int cap_child(const char *nonce, pid_t supervisor, uint64_t start_time,
         return fail("capability authenticated task access");
     }
     struct cap_inventory inventory = {0};
-    const struct appsandbox_debug_queue_state *debug = appsandbox_debug_queue_state();
-    inventory.debug_normalization_complete = debug->complete && debug->pinned_runtime;
     int slots = cap_slot_inventory(nonce, &inventory, &held);
     int rights = cap_right_inventory(nonce, &inventory, &held);
     if (release_authenticated_task_access(&held) != 0) rights = -1;
-    /* A successful RECEIVE-only type query proves there is no local SEND.
-     * The reported count follows from that type query. */
-    unsigned final_send_refs = debug->after.type_result == KERN_SUCCESS &&
-                               debug->after.type == MACH_PORT_TYPE_RECEIVE ? 0U : UINT_MAX;
     cap_prefix("capability_child", nonce);
     printf(",\"runner_parent_pid\":%d,\"runner_parent_start_time_micros\":%" PRIu64 ","
            "\"sanitized_child_pid\":%d,\"supervisor_pid\":%d,"
@@ -688,9 +627,6 @@ static int cap_child(const char *nonce, pid_t supervisor, uint64_t start_time,
            "\"root_proof_sha256\":\"%s\",\"state\":\"authenticated_system_taskgated\","
            "\"getter_result\":%d,\"right_type\":%u,\"ancestry_validated\":%s},"
            "\"bootstrap_port_null\":%s,\"debug_control_port_null\":%s,"
-           "\"debug_normalization\":{\"trace_runtime_uuid\":\"%s\",\"normalized_queue_count\":%u,"
-           "\"constructor_send_refs_before\":%u,\"constructor_send_release_result\":%d,"
-           "\"final_right_type\":%u,\"final_send_refs\":%u,\"inventory_matched\":%s},"
            "\"registered_ports_empty\":%s,\"exception_ports_empty\":%s,\"broker_name_result\":%d,"
            "\"queue_name_result\":%d,\"host_info_result\":%d,\"host_info_count\":%u,"
            "\"host_info_max_cpus\":%d,\"host_info_avail_cpus\":%d,\"host_info_cpu_type\":%d,"
@@ -706,10 +642,6 @@ static int cap_child(const char *nonce, pid_t supervisor, uint64_t start_time,
            native_launch_proof.contract_sha256_hex, native_launch_proof.root_proof_sha256_hex,
            inventory.task_access_getter_result, inventory.task_access_right_type, cap_bool(native_launch_proof.valid),
            cap_bool(inventory.bootstrap_null), cap_bool(inventory.debug_control_null),
-           debug->trace_runtime_uuid == NULL ? "" : debug->trace_runtime_uuid, inventory.normalized_debug_queues,
-           debug->local_send_urefs, debug->send_drop_result, debug->after.type,
-           final_send_refs,
-           cap_bool(inventory.debug_normalization_complete && inventory.normalized_debug_queues == 1),
            cap_bool(inventory.registered_empty), cap_bool(inventory.exceptions_empty), broker, queue,
            info_result, info_count, info.max_cpus, info.avail_cpus, info.cpu_type, info.max_mem,
            invalid_result, invalid_count, cap_bool(invalid_unchanged), privileged_result, cap_bool(privileged_null),

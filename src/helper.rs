@@ -5800,8 +5800,24 @@ mod tests {
         assert!(duplicate_into_vacant_descriptor(&proof, fence.as_raw_fd()).is_err());
         assert!(lock_fence_file(&next_operation).is_err());
         drop(fence);
-        assert!(lock_fence_file(&next_operation).is_ok());
+        assert!(lock_after_concurrent_spawns(&next_operation));
         Ok(())
+    }
+
+    /// Another test thread's fork shares every open file description until
+    /// its child execs and CLOEXEC closes it, so a released flock can stay
+    /// held for that moment. Retry briefly instead of failing on that race.
+    fn lock_after_concurrent_spawns(file: &File) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if lock_fence_file(file).is_ok() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
@@ -6047,7 +6063,7 @@ mod tests {
         // lifetime. It performs no credential or installed-state mutation.
         drop(life_write);
         child.wait()?;
-        let final_exit_releases = lock_fence_file(&next_operation).is_ok();
+        let final_exit_releases = lock_after_concurrent_spawns(&next_operation);
         assert!(acknowledgement.is_ok());
         assert!(stale_root_blocks);
         assert!(inherited_worker_blocks);

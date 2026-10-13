@@ -21,6 +21,7 @@ The first public release. It builds against OpenShell v0.1.3 (`e1f3c82caa3ed3b65
 
 - Offline only, with one fixed filesystem profile, and no PTY or SFTP.
 - At most 1,000 sandboxes per installation, because dedicated UIDs are never reused.
+- A macOS point release that widens `application.sb` is caught by the CI review against `ci/reviewed-application-sb.txt`, not at runtime. A host that installs such a release qualifies again and runs workloads under the new base profile if the probes pass.
 
 ### Open questions
 

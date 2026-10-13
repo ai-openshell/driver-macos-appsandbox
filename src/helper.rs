@@ -2220,11 +2220,18 @@ impl HelperConfig {
         let bytes = bounded_file(Path::new(CONFIG_PATH), MAX_FRAME)?;
         let config: Self = serde_json::from_slice(&bytes)
             .map_err(|_| Status::failed_precondition("invalid helper configuration"))?;
+        if gateway_server_name(&config.endpoint).map_err(|error| {
+            Status::failed_precondition(format!("{CONFIG_PATH}: {}", error.message()))
+        })? != config.tls_server_name
+        {
+            return Err(Status::failed_precondition(format!(
+                "{CONFIG_PATH}: tls_server_name {:?} is not the host of endpoint {:?}",
+                config.tls_server_name, config.endpoint
+            )));
+        }
         if config.version != HELPER_CONFIG_VERSION
             || config.operator_uid == 0
             || (uid::MIN_DEDICATED_ID..=uid::MAX_DEDICATED_ID).contains(&config.operator_uid)
-            || config.endpoint != "https://localhost:18780"
-            || config.tls_server_name != "localhost"
             || config.socket != Path::new(CONTROL_SOCKET)
             || config.state_root
                 != Path::new("/Library/Application Support/OpenShellAppSandbox/state")
@@ -2257,20 +2264,53 @@ impl HelperConfig {
     }
 }
 
+/// Return the TLS server name for an `https://host[:port]` gateway endpoint.
+///
+/// The supervisor connects to the endpoint exactly as stored, so a path,
+/// query, user name or empty port is rejected rather than normalized.
+fn gateway_server_name(endpoint: &str) -> Result<String, Status> {
+    let invalid = || {
+        Status::invalid_argument(format!(
+            "gateway endpoint {endpoint:?} is not an https://host[:port] URL"
+        ))
+    };
+    let uri: tonic::transport::Uri = endpoint.parse().map_err(|_| invalid())?;
+    let authority = uri.authority().ok_or_else(invalid)?;
+    let raw_host = uri.host().ok_or_else(invalid)?;
+    // Rebuilding the authority rejects user names, empty or zero ports, and
+    // ports outside u16, which `Authority::port` silently drops.
+    let canonical = match authority.port_u16() {
+        Some(0) => return Err(invalid()),
+        Some(port) => format!("{raw_host}:{port}"),
+        None => raw_host.to_owned(),
+    };
+    let host = raw_host.trim_start_matches('[').trim_end_matches(']');
+    if uri.scheme_str() != Some("https")
+        || authority.as_str() != canonical
+        || endpoint != format!("https://{canonical}")
+        || rustls::pki_types::ServerName::try_from(host).is_err()
+    {
+        return Err(invalid());
+    }
+    Ok(host.to_owned())
+}
+
 /// Pin the already-installed programs and credentials into root configuration.
 ///
 /// This installer entry point does not start services or create accounts. It
 /// refuses to replace an existing configuration, preserving existing leases.
 ///
 /// # Errors
-/// Requires root-owned, immutable installation files at the fixed paths and a
-/// non-root operator outside the reserved dedicated-account range.
-pub fn configure(operator_uid: u32) -> Result<(), Status> {
+/// Requires root-owned, immutable installation files at the fixed paths, a
+/// non-root operator outside the reserved dedicated-account range, and an
+/// `https://host[:port]` gateway endpoint.
+pub fn configure(operator_uid: u32, gateway_endpoint: &str) -> Result<(), Status> {
     require_root()?;
     if operator_uid == 0 || (uid::MIN_DEDICATED_ID..=uid::MAX_DEDICATED_ID).contains(&operator_uid)
     {
         return Err(Status::invalid_argument("operator UID is not eligible"));
     }
+    let tls_server_name = gateway_server_name(gateway_endpoint)?;
     let install = Path::new(INSTALL_ROOT);
     let credentials = Path::new("/Library/Application Support/OpenShellAppSandbox/tls");
     let artifact = |path: PathBuf, executable: bool| -> Result<TrustedArtifact, Status> {
@@ -2339,8 +2379,8 @@ pub fn configure(operator_uid: u32) -> Result<(), Status> {
             .sha256,
         },
         runner_bundle: install.join("AppSandboxRunner.app"),
-        endpoint: "https://localhost:18780".to_owned(),
-        tls_server_name: "localhost".to_owned(),
+        endpoint: gateway_endpoint.to_owned(),
+        tls_server_name,
         tls_ca: artifact(credentials.join("ca.crt"), false)?,
         tls_cert: artifact(credentials.join("client.crt"), false)?,
         tls_key: artifact(credentials.join("client.key.fixture"), false)?,
@@ -4667,6 +4707,40 @@ mod tests {
                 inherited_type
             ));
         }
+    }
+
+    #[test]
+    fn gateway_endpoint_accepts_only_https_host_and_port() -> Result<(), Status> {
+        for (endpoint, server_name) in [
+            ("https://localhost:18780", "localhost"),
+            ("https://127.0.0.1:8443", "127.0.0.1"),
+            ("https://[::1]:8443", "::1"),
+            ("https://gateway.example.com", "gateway.example.com"),
+        ] {
+            assert_eq!(gateway_server_name(endpoint)?, server_name);
+        }
+        for endpoint in [
+            "",
+            "localhost:18780",
+            "http://localhost:18780",
+            "https://localhost:18780/",
+            "https://localhost:18780/path",
+            "https://localhost:18780?query",
+            "https://user@localhost:18780",
+            "https://localhost:",
+            "https://localhost:0",
+            "https://localhost:65536",
+            "https://:18780",
+            "https://bad host:18780",
+            "https://[::1:18780",
+            " https://localhost:18780",
+        ] {
+            let error = gateway_server_name(endpoint)
+                .err()
+                .ok_or_else(|| Status::internal(format!("accepted {endpoint:?}")))?;
+            assert!(error.message().contains("https://host[:port]"));
+        }
+        Ok(())
     }
 
     #[test]

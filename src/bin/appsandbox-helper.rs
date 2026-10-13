@@ -22,6 +22,9 @@ enum Operation {
     Configure {
         #[arg(long)]
         operator_uid: u32,
+        /// Gateway URL the sandboxes connect to, such as https://localhost:18780.
+        #[arg(long)]
+        gateway_endpoint: String,
     },
     #[command(hide = true)]
     LaunchChild,
@@ -60,7 +63,10 @@ fn main() -> std::process::ExitCode {
             sandbox_id,
             nonce,
         } => openshell_driver_appsandbox::cleanup_test::run_mode(&mode, &sandbox_id, &nonce),
-        Operation::Configure { operator_uid } => helper::configure(operator_uid),
+        Operation::Configure {
+            operator_uid,
+            gateway_endpoint,
+        } => helper::configure(operator_uid, &gateway_endpoint),
         Operation::CheckConfig => HelperConfig::load_installed().map(|_| ()),
         Operation::CheckSigningService => helper::check_signing_service(),
         Operation::Serve => run_service(),
@@ -131,6 +137,27 @@ mod tests {
                 "nonce"
             ])
             .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn configure_requires_gateway_endpoint() -> Result<(), clap::Error> {
+        assert!(
+            Arguments::try_parse_from(["appsandbox-helper", "configure", "--operator-uid", "501"])
+                .is_err()
+        );
+        let parsed = Arguments::try_parse_from([
+            "appsandbox-helper",
+            "configure",
+            "--operator-uid",
+            "501",
+            "--gateway-endpoint",
+            "https://127.0.0.1:8443",
+        ])?;
+        assert!(
+            matches!(parsed.command, Operation::Configure { operator_uid: 501, gateway_endpoint }
+            if gateway_endpoint == "https://127.0.0.1:8443")
         );
         Ok(())
     }

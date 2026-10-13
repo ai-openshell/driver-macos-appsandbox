@@ -315,7 +315,7 @@ static int validate_native_launch_proof(enum native_proof_role role) {
     native_proof_hex(bytes + NATIVE_PROOF_CONTRACT, 32, native_launch_proof.contract_sha256_hex);
     native_proof_stage = "taskgated contract digest";
     if (strcmp(native_launch_proof.contract_sha256_hex,
-        "391368473eb556cde7fe389d5008a09f459281442780836c2a774f4308aa5c79") != 0) { errno = EPERM; return -1; }
+        "0092fb13d78138c9cbe75fcc74ee8f6d9221e9e3e45ee17a4f868eee0fa93151") != 0) { errno = EPERM; return -1; }
     unsigned char digest[32];
     if (native_record_sha256(bytes, digest) != 0) return -1;
     native_proof_hex(digest, sizeof(digest), native_launch_proof.root_proof_sha256_hex);

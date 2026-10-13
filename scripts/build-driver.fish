@@ -7,7 +7,7 @@ function usage
         'Usage: build-driver.fish --local-repo PATH [--target-dir PATH]' \
         '                         [--toolchain NAME] [--release] [--check-only]' \
         'Requires an existing Cargo.lock and an installed Rust 1.95.0 toolchain.' \
-        'Default toolchain: stable. No toolchain is installed or updated.'
+        'Default toolchain: 1.95.0. No toolchain is installed or updated.'
 end
 
 argparse h/help 'local-repo=' 'target-dir=' 'toolchain=' release check-only -- $argv
@@ -34,7 +34,7 @@ if test -z "$rustup_bin"
     printf '%s\n' 'rustup is required; install the selected compiler before building.' >&2
     exit 1
 end
-set -l selected_toolchain stable
+set -l selected_toolchain 1.95.0
 if set -q _flag_toolchain
     set selected_toolchain "$_flag_toolchain"
 end

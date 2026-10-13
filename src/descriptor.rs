@@ -28,13 +28,14 @@ use crate::uid::{DedicatedUid, MAX_DEDICATED_ID, MIN_DEDICATED_ID};
 /// Registry identity of the separately maintained macOS isolation backend.
 pub const BACKEND_NAME: &str = "macos-appsandbox";
 /// Native descriptor format accepted by this release.
-pub const DESCRIPTOR_VERSION: u32 = 4;
+pub const DESCRIPTOR_VERSION: u32 = 5;
+/// macOS major versions whose `application.sb` was reviewed against the strict
+/// forms. Adding one takes a reviewed profile diff and a passing CI qualification.
+pub const SUPPORTED_MACOS_MAJORS: [u32; 3] = [14, 15, 26];
 /// Runner location beneath the protected installation directory.
 pub const RUNNER_RELATIVE_PATH: &str = "AppSandboxRunner.app/Contents/MacOS/runner";
-/// Apple's base profile on the OS build pinned by this driver.
+/// Apple's base profile, measured at host qualification.
 pub const APPLICATION_PROFILE_PATH: &str = "/System/Library/Sandbox/Profiles/application.sb";
-/// Exact runtime image that constructs the local debug queue on the pinned OS.
-pub const LIBSYSTEM_TRACE_UUID: &str = "314A8A89-4715-32B9-ABC2-B3087149C8B7";
 /// Deny-only forms read during the main runner's single App Sandbox initialization.
 pub const STRICT_SBPL_FORMS: [&str; 8] = [
     "(deny network*)",
@@ -55,8 +56,6 @@ pub const STRICT_SBPL_FORMS: [&str; 8] = [
 pub(crate) const NATIVE_READ_ONLY_ROOTS: [&str; 1] = ["/"];
 /// Exact writable pathname roots; native grants and DAC may restrict them further.
 pub(crate) const NATIVE_READ_WRITE_ROOTS: [&str; 2] = ["/private", "/dev"];
-const APPLICATION_PROFILE_SHA256: &str =
-    "2cccfaf281f9826be351cbee46ff991b0e10d895b4dd6880d736b6e864193df6";
 const MAX_DESCRIPTOR_BYTES: usize = 64 * 1024;
 const MAX_POLICY_BYTES: u64 = 1024 * 1024;
 const MAX_RUNNER_BYTES: u64 = 64 * 1024 * 1024;
@@ -69,7 +68,7 @@ pub enum NativeProfileMode {
     StrictOfflineTaskgatedV1,
 }
 
-/// Measured platform identity; another build requires new qualification.
+/// Measured platform identity; another build requires new host qualification.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativePlatform {
@@ -95,12 +94,24 @@ impl NativePlatform {
         }
     }
 
-    fn pinned() -> Self {
-        Self {
-            product_version: "26.7.1".to_owned(),
-            build_version: "25G241".to_owned(),
-            architecture: "aarch64".to_owned(),
+    /// Admit arm64 and the reviewed macOS majors; any build within one is
+    /// accepted once it passes host qualification.
+    pub fn validate(&self) -> Result<(), BackendError> {
+        let major = self
+            .product_version
+            .split('.')
+            .next()
+            .and_then(|major| major.parse::<u32>().ok());
+        if self.architecture != "aarch64"
+            || self.build_version.is_empty()
+            || !major.is_some_and(|major| SUPPORTED_MACOS_MAJORS.contains(&major))
+        {
+            return Err(invalid(format!(
+                "macOS {} is not supported; this driver supports arm64 macOS majors {SUPPORTED_MACOS_MAJORS:?}",
+                self.describe()
+            )));
         }
+        Ok(())
     }
 
     /// Format as `26.7.1 (25G241, aarch64)` for qualification errors.
@@ -281,17 +292,15 @@ pub enum NativeTaskgatedValidation {
 /// This is a requirement, not an endpoint observation. The root launcher must
 /// authenticate the inherited endpoint against the system service, and fixed
 /// child stages must verify the protected launch proof and their ancestry.
-/// The enclosing profile binds the OS build and architecture for these bytes.
+/// It names no file hash: on a sealed system volume, an Apple-anchored
+/// platform signature with this identifier can only be Apple's taskgated.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeTaskgatedContract {
     pub version: u32,
     pub service_name: String,
     pub executable_path: String,
-    pub executable_sha256: String,
-    pub executable_cdhash: String,
     pub designated_requirement: String,
-    pub security_framework_uuid: String,
     pub require_platform_responder: bool,
     pub replies_carry_no_rights: bool,
     pub validation: NativeTaskgatedValidation,
@@ -299,17 +308,13 @@ pub struct NativeTaskgatedContract {
 }
 
 impl NativeTaskgatedContract {
-    /// Return the service and protocol requirements for the pinned OS build.
+    /// Return the version-independent service and protocol requirements.
     pub fn pinned() -> Self {
         Self {
             version: 1,
             service_name: "com.apple.taskgated".to_owned(),
             executable_path: "/usr/libexec/taskgated".to_owned(),
-            executable_sha256: "0a80cbc58598ed5c6952ebb27f3f4edd43f93a0b98b06292acb82bf84b4c3c64"
-                .to_owned(),
-            executable_cdhash: "368993c96077488d9538de5405e269ca456b73b4".to_owned(),
             designated_requirement: "identifier com.apple.taskgated and anchor apple".to_owned(),
-            security_framework_uuid: "096A80E0-43BE-3E53-A065-58E7294ECAD0".to_owned(),
             require_platform_responder: true,
             replies_carry_no_rights: true,
             validation: NativeTaskgatedValidation::PlatformFlagsZeroWithoutNetwork,
@@ -348,9 +353,10 @@ impl NativeTaskgatedContract {
 
 /// Inputs that select Apple's native profile and its qualified OS behavior.
 ///
-/// The OS build pins Apple's immutable runtime components. The base-profile
-/// hash and exact signed forms bind local inputs; neither is an effective
-/// compiled-profile hash. Live denial measurements remain a readiness gate.
+/// Host qualification measures these values and binds them to the OS build
+/// and boot it ran on. The base-profile hash and exact signed forms bind local
+/// inputs; neither is an effective compiled-profile hash. Live denial
+/// measurements remain a readiness gate.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeProfileIdentity {
@@ -359,20 +365,21 @@ pub struct NativeProfileIdentity {
     pub application_profile_sha256: String,
     pub sbpl_sha256: String,
     pub taskgated: NativeTaskgatedContract,
-    /// Runtime image whose own debug queue is normalized before each workload.
-    pub libsystem_trace_uuid: String,
 }
 
 impl NativeProfileIdentity {
-    /// Return the fixed profile requirement, without claiming it was measured.
-    pub fn pinned() -> Result<Self, BackendError> {
+    /// Build the strict profile for a platform and base-profile hash that a
+    /// host qualification measured. This claims no measurement by itself.
+    pub fn strict(
+        platform: NativePlatform,
+        application_profile_sha256: String,
+    ) -> Result<Self, BackendError> {
         Ok(Self {
             mode: NativeProfileMode::StrictOfflineTaskgatedV1,
-            platform: NativePlatform::pinned(),
-            application_profile_sha256: APPLICATION_PROFILE_SHA256.to_owned(),
+            platform,
+            application_profile_sha256,
             sbpl_sha256: NativeMainEntitlements::strict().sbpl_digest()?,
             taskgated: NativeTaskgatedContract::pinned(),
-            libsystem_trace_uuid: LIBSYSTEM_TRACE_UUID.to_owned(),
         })
     }
 
@@ -388,18 +395,18 @@ impl NativeProfileIdentity {
             application_profile_sha256: sha256_hex(&profile),
             sbpl_sha256: entitlements.sbpl_digest()?,
             taskgated: NativeTaskgatedContract::pinned(),
-            libsystem_trace_uuid: LIBSYSTEM_TRACE_UUID.to_owned(),
         })
     }
 
-    /// Reject unqualified OS builds and modified policy inputs.
+    /// Reject an unsupported platform and any change to the fixed policy inputs.
+    /// The measured values themselves are bound by the host qualification.
     pub fn validate(&self) -> Result<(), BackendError> {
-        if let Some(difference) = self.difference(&Self::pinned()?) {
-            return Err(invalid(format!(
-                "native platform or profile inputs are not qualified: {difference}"
-            )));
+        self.platform.validate()?;
+        validate_digest(&self.application_profile_sha256)?;
+        if self.sbpl_sha256 != NativeMainEntitlements::strict().sbpl_digest()? {
+            return Err(invalid("strict SBPL forms differ from this driver"));
         }
-        Ok(())
+        self.taskgated.validate()
     }
 
     /// Name each field that differs from `expected`, with both values.
@@ -426,11 +433,6 @@ impl NativeProfileIdentity {
                 &self.sbpl_sha256,
                 &expected.sbpl_sha256,
             ),
-            (
-                "libsystem_trace UUID",
-                &self.libsystem_trace_uuid,
-                &expected.libsystem_trace_uuid,
-            ),
         ] {
             if value != pinned {
                 fields.push(format!("{name} is {value}, expected {pinned}"));
@@ -440,7 +442,7 @@ impl NativeProfileIdentity {
             fields.push("profile mode or taskgated contract differs".to_owned());
         }
         Some(format!(
-            "{}; requalify for this macOS build",
+            "{}; run appsandbox-helper qualify",
             fields.join("; ")
         ))
     }
@@ -450,6 +452,56 @@ impl NativeProfileIdentity {
         let bytes = serde_json::to_vec(self)
             .map_err(|error| invalid(format!("encode native profile identity: {error}")))?;
         Ok(sha256_hex(&bytes))
+    }
+}
+
+/// Read `kern.bootsessionuuid`, which changes on every boot.
+pub fn current_boot_session() -> Result<String, BackendError> {
+    #[cfg(target_os = "macos")]
+    {
+        system_string(c"kern.bootsessionuuid")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err(invalid("strict native profiles require macOS"))
+    }
+}
+
+/// The host qualification record a launch relies on.
+///
+/// The root helper writes `state/qualification.json` once per qualifying
+/// event. Each launch names that record and the boot it describes, so a
+/// supervisor can reject a descriptor from another boot or OS build.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostQualificationRef {
+    /// SHA-256 of the record bytes. A qualification launch has no record yet;
+    /// there it is the digest of the record inputs being measured.
+    pub sha256: String,
+    pub os_build: String,
+    pub boot_session_uuid: String,
+    /// Digest of the qualification's cleanup receipt. A qualification launch
+    /// carries [`RECEIPT_MEASURED_BY_THIS_LAUNCH`]: its own receipt binds this
+    /// descriptor, so the descriptor cannot name it.
+    pub cleanup_receipt_sha256: String,
+}
+
+/// `cleanup_receipt_sha256` of a qualification launch's own descriptor.
+pub const RECEIPT_MEASURED_BY_THIS_LAUNCH: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+
+impl HostQualificationRef {
+    /// Require well-formed digests and the OS build of the descriptor's
+    /// profile. The supervisor compares the live boot session and build.
+    pub fn validate(&self, platform: &NativePlatform) -> Result<(), BackendError> {
+        validate_digest(&self.sha256)?;
+        validate_digest(&self.cleanup_receipt_sha256)?;
+        if self.os_build != platform.build_version || self.boot_session_uuid.is_empty() {
+            return Err(invalid(
+                "host qualification does not name the profile's OS build and a boot session",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -503,6 +555,7 @@ pub struct NativeDescriptor {
     pub preflight_control_sha256: String,
     pub assurance: NativeAssuranceHashes,
     pub profile: NativeProfileIdentity,
+    pub qualification: HostQualificationRef,
     pub container_dir: PathBuf,
     pub policy_path: PathBuf,
     pub policy_sha256: String,
@@ -588,6 +641,7 @@ impl NativeDescriptor {
                 "current native platform differs from the launch descriptor: {difference}"
             )));
         }
+        self.qualification.validate(&self.profile.platform)?;
         let runner = read_protected_file(&self.runner, MAX_RUNNER_BYTES, true)?;
         if sha256_hex(&runner) != self.runner_sha256 {
             return Err(invalid(
@@ -997,19 +1051,66 @@ network_middlewares: {}
         Ok(())
     }
 
-    #[test]
-    fn strict_profile_rejects_changed_os_architecture_or_profile_input()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let profile = NativeProfileIdentity::pinned()?;
-        profile.validate()?;
-        for changed in [
-            NativeProfileIdentity {
-                platform: NativePlatform {
-                    build_version: "25G230".to_owned(),
-                    ..profile.platform.clone()
-                },
-                ..profile.clone()
+    fn qualified_profile() -> Result<NativeProfileIdentity, BackendError> {
+        NativeProfileIdentity::strict(
+            NativePlatform {
+                product_version: "26.7.1".to_owned(),
+                build_version: "25G241".to_owned(),
+                architecture: "aarch64".to_owned(),
             },
+            "a".repeat(64),
+        )
+    }
+
+    #[test]
+    fn platform_admits_only_arm64_on_allowlisted_majors() {
+        let platform = |version: &str, architecture: &str| NativePlatform {
+            product_version: version.to_owned(),
+            build_version: "25G241".to_owned(),
+            architecture: architecture.to_owned(),
+        };
+        for version in ["14.0", "14.7.6", "15.6.1", "26", "26.7.1"] {
+            assert!(platform(version, "aarch64").validate().is_ok(), "{version}");
+        }
+        for (version, architecture) in [
+            ("13.7.1", "aarch64"),
+            ("16.0", "aarch64"),
+            ("27.0", "aarch64"),
+            ("11.7", "aarch64"),
+            ("", "aarch64"),
+            ("x.1", "aarch64"),
+            ("26.7.1", "x86_64"),
+            ("15.6.1", "x86_64"),
+        ] {
+            let error = platform(version, architecture)
+                .validate()
+                .err()
+                .map(|error| error.to_string());
+            assert!(
+                error
+                    .as_deref()
+                    .is_some_and(|message| message.contains("arm64 macOS majors [14, 15, 26]")),
+                "{version} {architecture}: {error:?}"
+            );
+        }
+        let mut no_build = platform("26.7.1", "aarch64");
+        no_build.build_version.clear();
+        assert!(no_build.validate().is_err());
+    }
+
+    #[test]
+    fn strict_profile_rejects_changed_architecture_forms_or_service_contract()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let profile = qualified_profile()?;
+        profile.validate()?;
+        // Any build within an allowed major is accepted; the record binds it.
+        let mut other_build = profile.clone();
+        other_build.platform.build_version = "25H12".to_owned();
+        other_build.validate()?;
+        assert_ne!(other_build.digest()?, profile.digest()?);
+        let mut taskgated = profile.taskgated.clone();
+        taskgated.require_platform_responder = false;
+        for changed in [
             NativeProfileIdentity {
                 platform: NativePlatform {
                     architecture: "x86_64".to_owned(),
@@ -1018,7 +1119,7 @@ network_middlewares: {}
                 ..profile.clone()
             },
             NativeProfileIdentity {
-                application_profile_sha256: "a".repeat(64),
+                application_profile_sha256: "A".repeat(64),
                 ..profile.clone()
             },
             NativeProfileIdentity {
@@ -1026,7 +1127,7 @@ network_middlewares: {}
                 ..profile.clone()
             },
             NativeProfileIdentity {
-                libsystem_trace_uuid: "changed".to_owned(),
+                taskgated,
                 ..profile.clone()
             },
         ] {
@@ -1037,30 +1138,29 @@ network_middlewares: {}
     }
 
     #[test]
-    fn unqualified_profile_error_reports_measured_and_expected_values()
+    fn changed_profile_error_reports_measured_and_expected_values()
     -> Result<(), Box<dyn std::error::Error>> {
-        let profile = NativeProfileIdentity::pinned()?;
+        let profile = qualified_profile()?;
         let changed = NativeProfileIdentity {
             platform: NativePlatform {
                 product_version: "26.8".to_owned(),
                 build_version: "25H12".to_owned(),
                 ..profile.platform.clone()
             },
-            application_profile_sha256: "a".repeat(64),
+            application_profile_sha256: "b".repeat(64),
             ..profile.clone()
         };
         let message = changed
-            .validate()
-            .err()
-            .ok_or("changed profile was accepted")?
-            .to_string();
+            .difference(&profile)
+            .ok_or("changed profile was accepted")?;
         for expected in [
             "macOS 26.8 (25H12, aarch64) is not the qualified 26.7.1 (25G241, aarch64)",
             &format!(
-                "{APPLICATION_PROFILE_PATH} is {}, expected {APPLICATION_PROFILE_SHA256}",
+                "{APPLICATION_PROFILE_PATH} is {}, expected {}",
+                "b".repeat(64),
                 "a".repeat(64)
             ),
-            "requalify for this macOS build",
+            "run appsandbox-helper qualify",
         ] {
             assert!(message.contains(expected), "{message}");
         }
@@ -1069,23 +1169,64 @@ network_middlewares: {}
     }
 
     #[test]
+    fn qualification_ref_requires_digests_and_the_profile_build()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let platform = qualified_profile()?.platform;
+        let reference = HostQualificationRef {
+            sha256: "c".repeat(64),
+            os_build: platform.build_version.clone(),
+            boot_session_uuid: "6B2D7E57-58E0-4A43-8A43-0E3C2F1D7F21".to_owned(),
+            cleanup_receipt_sha256: "d".repeat(64),
+        };
+        reference.validate(&platform)?;
+        HostQualificationRef {
+            cleanup_receipt_sha256: RECEIPT_MEASURED_BY_THIS_LAUNCH.to_owned(),
+            ..reference.clone()
+        }
+        .validate(&platform)?;
+        for changed in [
+            HostQualificationRef {
+                os_build: "25H12".to_owned(),
+                ..reference.clone()
+            },
+            HostQualificationRef {
+                boot_session_uuid: String::new(),
+                ..reference.clone()
+            },
+            HostQualificationRef {
+                sha256: "C".repeat(64),
+                ..reference.clone()
+            },
+            HostQualificationRef {
+                cleanup_receipt_sha256: String::new(),
+                ..reference.clone()
+            },
+        ] {
+            assert!(changed.validate(&platform).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn taskgated_contract_rejects_changed_service_identity_and_protocol()
     -> Result<(), Box<dyn std::error::Error>> {
         let expected = NativeTaskgatedContract::pinned();
         expected.validate()?;
+        // runner.c compares this digest; both sides change together.
+        assert_eq!(
+            String::from_utf8(serde_json::to_vec(&expected)?)?,
+            r#"{"version":1,"service_name":"com.apple.taskgated","executable_path":"/usr/libexec/taskgated","designated_requirement":"identifier com.apple.taskgated and anchor apple","require_platform_responder":true,"replies_carry_no_rights":true,"validation":"platform_flags_zero_without_network","protocol":[{"message_id":27000,"nonroot_status":5},{"message_id":27002,"nonroot_status":5},{"message_id":27001,"nonroot_status":0}]}"#
+        );
         assert_eq!(
             expected.digest()?,
-            "391368473eb556cde7fe389d5008a09f459281442780836c2a774f4308aa5c79"
+            "0092fb13d78138c9cbe75fcc74ee8f6d9221e9e3e45ee17a4f868eee0fa93151"
         );
         let encoded = serde_json::to_value(&expected)?;
         for (field, changed) in [
             ("version", serde_json::json!(2)),
             ("service_name", serde_json::json!("example.service")),
             ("executable_path", serde_json::json!("/tmp/taskgated")),
-            ("executable_sha256", serde_json::json!("a".repeat(64))),
-            ("executable_cdhash", serde_json::json!("b".repeat(40))),
             ("designated_requirement", serde_json::json!("anchor apple")),
-            ("security_framework_uuid", serde_json::json!("changed")),
             ("require_platform_responder", serde_json::json!(false)),
             ("replies_carry_no_rights", serde_json::json!(false)),
         ] {
@@ -1094,6 +1235,15 @@ network_middlewares: {}
             let changed: NativeTaskgatedContract = serde_json::from_value(value)?;
             assert!(changed.validate().is_err());
             assert_ne!(changed.digest()?, expected.digest()?);
+        }
+        for removed in [
+            "executable_sha256",
+            "executable_cdhash",
+            "security_framework_uuid",
+        ] {
+            let mut value = encoded.clone();
+            value[removed] = serde_json::json!("a".repeat(64));
+            assert!(serde_json::from_value::<NativeTaskgatedContract>(value).is_err());
         }
         let mut status = expected.clone();
         status.protocol[0].nonroot_status = 0;
@@ -1109,9 +1259,9 @@ network_middlewares: {}
 
     #[test]
     fn taskgated_profile_requires_exact_new_schema() -> Result<(), Box<dyn std::error::Error>> {
-        let profile = NativeProfileIdentity::pinned()?;
+        let profile = qualified_profile()?;
         let value = serde_json::to_value(&profile)?;
-        for field in ["taskgated", "mode", "libsystem_trace_uuid"] {
+        for field in ["taskgated", "mode", "platform"] {
             let mut missing = value.clone();
             missing
                 .as_object_mut()

@@ -575,12 +575,17 @@ cmd_uninstall() {
     if [ "$force" = 0 ] && { [ "$leases" != 0 ] || [ "$supervisors" != 0 ]; }; then
         die "$leases leases are not retired and $supervisors supervisors run; delete every sandbox first, or pass --force."
     fi
+    stop_service
+    # The host-qualification account is the helper's own; retire it through the
+    # helper's normal delete path before checking for remaining accounts.
+    if [ "$remove_state" = 1 ] && [ -f "$configuration/state/leases/host-qualification.json" ]; then
+        "$installation/appsandbox-helper" retire-qualification || die 'Could not retire the host-qualification account.'
+    fi
     # Leases are the only record of dedicated accounts. Never drop them while
     # an account in the reserved range exists, even with --force.
     if [ "$remove_state" = 1 ] && [ "$(appsandbox_dedicated_accounts)" != 0 ]; then
         die 'Accounts in UID 62000..62999 still exist; removing state would orphan them.'
     fi
-    stop_service
     rm -f "$active_service" "$prepared_service" || exit 1
     rm -rf "$installation" || exit 1
     if [ "$remove_state" = 1 ]; then

@@ -179,7 +179,6 @@ pub struct NativeCapabilityEvidence {
     pub unexpected_external_right_count: u32,
     pub task_access: NativeTaskAccessEvidence,
     pub debug_control_port_null: bool,
-    pub debug_normalization: NativeDebugNormalizationEvidence,
     pub bootstrap_port_null: bool,
     pub registered_ports_empty: bool,
     pub exception_ports_empty: bool,
@@ -215,26 +214,6 @@ pub struct NativeTaskAccessEvidence {
     pub ancestry_validated: bool,
 }
 
-/// Removal of the identified runtime constructor's local debug send right.
-///
-/// The trusted parser matches the normalization event to exactly one receive
-/// queue in the same child's inventory. It verifies all syscall results and
-/// requires no messages, senders, send-once rights, notifications, or port-set
-/// membership. Only that queue may retain the historical make-send count of
-/// one. `final_send_refs` reports absence established by the receive-only type;
-/// it does not claim a successful reference query for a removed send right.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NativeDebugNormalizationEvidence {
-    pub trace_runtime_uuid: String,
-    pub normalized_queue_count: u32,
-    pub constructor_send_refs_before: u32,
-    pub constructor_send_release_result: i32,
-    pub final_right_type: u32,
-    pub final_send_refs: u32,
-    pub inventory_matched: bool,
-}
-
 impl NativeNetworkEvidence {
     fn validate(
         &self,
@@ -248,7 +227,6 @@ impl NativeNetworkEvidence {
         let unix = &self.unix_socket;
         let launch = &self.launch_services;
         let capabilities = &self.capabilities;
-        let debug = &capabilities.debug_normalization;
         if self.descriptor_sha256 != descriptor_sha256
             || self.profile_sha256 != profile.digest()?
             || &self.assurance != expected_assurance
@@ -284,13 +262,6 @@ impl NativeNetworkEvidence {
             || capabilities.task_access.right_type != 0x10000
             || !capabilities.task_access.ancestry_validated
             || !capabilities.debug_control_port_null
-            || debug.trace_runtime_uuid != profile.libsystem_trace_uuid
-            || debug.normalized_queue_count != 1
-            || debug.constructor_send_refs_before != 1
-            || debug.constructor_send_release_result != 0
-            || debug.final_right_type != 0x20000
-            || debug.final_send_refs != 0
-            || !debug.inventory_matched
             || !capabilities.bootstrap_port_null
             || !capabilities.registered_ports_empty
             || !capabilities.exception_ports_empty
@@ -1284,15 +1255,6 @@ mod tests {
                         ancestry_validated: true,
                     },
                     debug_control_port_null: true,
-                    debug_normalization: NativeDebugNormalizationEvidence {
-                        trace_runtime_uuid: descriptor.profile.libsystem_trace_uuid.clone(),
-                        normalized_queue_count: 1,
-                        constructor_send_refs_before: 1,
-                        constructor_send_release_result: 0,
-                        final_right_type: 0x20000,
-                        final_send_refs: 0,
-                        inventory_matched: true,
-                    },
                     bootstrap_port_null: true,
                     registered_ports_empty: true,
                     exception_ports_empty: true,
@@ -1629,9 +1591,20 @@ mod tests {
             .ok_or("capability fixture is not an object")?
             .remove("task_access");
         assert!(serde_json::from_value::<NativePreflightEvidence>(missing).is_err());
-        let mut legacy = value.clone();
-        legacy["network"]["capabilities"]["task_access_port_null"] = serde_json::json!(false);
-        assert!(serde_json::from_value::<NativePreflightEvidence>(legacy).is_err());
+        for (field, legacy) in [
+            ("task_access_port_null", serde_json::json!(false)),
+            (
+                "debug_normalization",
+                serde_json::json!({"normalized_queue_count": 1}),
+            ),
+        ] {
+            let mut changed = value.clone();
+            changed["network"]["capabilities"][field] = legacy;
+            assert!(
+                serde_json::from_value::<NativePreflightEvidence>(changed).is_err(),
+                "accepted legacy {field}"
+            );
+        }
         let mut unknown = value.clone();
         unknown["network"]["capabilities"]["task_access"]["state"] =
             serde_json::json!("unverified_root_service");
@@ -1640,43 +1613,6 @@ mod tests {
         optional["network"]["capabilities"]["task_access"]["root_proof_sha256"] =
             serde_json::json!(null);
         assert!(serde_json::from_value::<NativePreflightEvidence>(optional).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn debug_normalization_requires_pinned_runtime_and_matched_receive_queue()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let (descriptor, evidence) = measured_fixture()?;
-        evidence.validate_expected_proof(&descriptor, TEST_PROOF_SHA256)?;
-        let encoded = serde_json::to_value(evidence)?;
-        for (field, value) in [
-            ("trace_runtime_uuid", serde_json::json!("changed")),
-            ("normalized_queue_count", serde_json::json!(0)),
-            ("normalized_queue_count", serde_json::json!(2)),
-            ("constructor_send_refs_before", serde_json::json!(0)),
-            ("constructor_send_refs_before", serde_json::json!(2)),
-            ("constructor_send_release_result", serde_json::json!(5)),
-            ("final_right_type", serde_json::json!(0x10000)),
-            ("final_right_type", serde_json::json!(0x30000)),
-            ("final_send_refs", serde_json::json!(1)),
-            ("inventory_matched", serde_json::json!(false)),
-        ] {
-            let mut changed = encoded.clone();
-            changed["network"]["capabilities"]["debug_normalization"][field] = value;
-            let changed: NativePreflightEvidence = serde_json::from_value(changed)?;
-            assert!(
-                changed
-                    .validate_expected_proof(&descriptor, TEST_PROOF_SHA256)
-                    .is_err(),
-                "accepted changed {field}"
-            );
-        }
-        let mut missing = encoded;
-        missing["network"]["capabilities"]
-            .as_object_mut()
-            .ok_or("capability fixture is not an object")?
-            .remove("debug_normalization");
-        assert!(serde_json::from_value::<NativePreflightEvidence>(missing).is_err());
         Ok(())
     }
 

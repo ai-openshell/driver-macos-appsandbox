@@ -31,11 +31,11 @@ use tokio::process::{Child, ChildStdout, Command};
 use tokio::task::JoinHandle;
 
 use crate::backend::{
-    NativeCapabilityEvidence, NativeCleanupEvidence, NativeDebugNormalizationEvidence,
-    NativeInheritSignatureEvidence, NativeLaunchServicesDenial, NativeNetworkEvidence,
-    NativePairedMachDenial, NativePairedPosixDenial, NativePreflightCollector,
-    NativePreflightEvidence, NativeProbeObservation, NativeSignatureEvidence,
-    NativeTaskAccessEvidence, NativeTaskAccessState,
+    NativeCapabilityEvidence, NativeCleanupEvidence, NativeInheritSignatureEvidence,
+    NativeLaunchServicesDenial, NativeNetworkEvidence, NativePairedMachDenial,
+    NativePairedPosixDenial, NativePreflightCollector, NativePreflightEvidence,
+    NativeProbeObservation, NativeSignatureEvidence, NativeTaskAccessEvidence,
+    NativeTaskAccessState,
 };
 use crate::descriptor::{
     NativeAssuranceHashes, NativeDescriptor, NativeInheritEntitlements, NativeMainEntitlements,
@@ -523,77 +523,6 @@ capability_record!(CapabilitySlot {
     getter_result: i32,
     port_null: bool
 });
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DebugQueueSnapshot {
-    type_result: i32,
-    r#type: u32,
-    attributes_queried: bool,
-    attributes_result: i32,
-    attributes_count: u32,
-    queued_messages: u32,
-    senders: u32,
-    send_once_rights: u32,
-    make_send_count: u32,
-    port_set: u32,
-    no_senders_request: u32,
-    port_destroyed_request: u32,
-    sequence_number: u32,
-    queue_limit: u32,
-    flags: u32,
-}
-
-impl DebugQueueSnapshot {
-    fn normalized_stage(&self, before_send_removal: bool) -> bool {
-        // These values identify the measured libsystem_trace constructor
-        // queue. A historical make-send count is accepted only for this queue
-        // after its sole constructor SEND reference has been removed.
-        self.type_result == 0
-            && self.r#type
-                == if before_send_removal {
-                    0x30000
-                } else {
-                    0x20000
-                }
-            && self.attributes_queried
-            && self.attributes_result == 0
-            && self.attributes_count == 10
-            && self.queued_messages == 0
-            && self.senders == u32::from(before_send_removal)
-            && self.send_once_rights == 0
-            && self.make_send_count == 1
-            && self.port_set == 0
-            && self.no_senders_request == 0
-            && self.port_destroyed_request == 0
-            && self.sequence_number == 0
-            && self.queue_limit == 5
-            && self.flags == 6
-    }
-}
-
-capability_record!(CapabilityDebugNormalization {
-    attempted: bool,
-    complete: bool,
-    pinned_runtime: bool,
-    trace_runtime_uuid: String,
-    owner_pid: u32,
-    owner_uid: u32,
-    owner_gid: u32,
-    owner_start_time_micros: u64,
-    original_slot_port: u32,
-    retained_port: u32,
-    getter_result: i32,
-    clear_result: i32,
-    getter_after_clear_result: i32,
-    getter_after_clear_null: bool,
-    getter_after_clear_release_result: i32,
-    getter_release_result: i32,
-    refs_result: i32,
-    local_send_urefs: u32,
-    send_drop_result: i32,
-    before: DebugQueueSnapshot,
-    after: DebugQueueSnapshot,
-});
 capability_record!(CapabilityRight {
     name: u32,
     r#type: u32,
@@ -602,7 +531,6 @@ capability_record!(CapabilityRight {
     kernel_local_object: bool,
     kobject_type: i32,
     authenticated_taskgated: bool,
-    normalized_debug_queue: bool,
     attributes_queried: bool,
     attributes_result: i32,
     attributes_count: u32,
@@ -619,26 +547,6 @@ capability_record!(CapabilityRight {
 });
 
 impl CapabilityRight {
-    fn queue_snapshot(&self) -> DebugQueueSnapshot {
-        DebugQueueSnapshot {
-            type_result: 0,
-            r#type: self.r#type,
-            attributes_queried: self.attributes_queried,
-            attributes_result: self.attributes_result,
-            attributes_count: self.attributes_count,
-            queued_messages: self.queued_messages,
-            senders: self.senders,
-            send_once_rights: self.send_once_rights,
-            make_send_count: self.make_send_count,
-            port_set: self.port_set,
-            no_senders_request: self.no_senders_request,
-            port_destroyed_request: self.port_destroyed_request,
-            sequence_number: self.sequence_number,
-            queue_limit: self.queue_limit,
-            flags: self.flags,
-        }
-    }
-
     fn no_receive_attributes(&self) -> bool {
         !self.attributes_queried
             && self.attributes_result == 0
@@ -655,15 +563,21 @@ impl CapabilityRight {
             && self.flags == 0
     }
 
-    fn ordinary_empty_receive(&self) -> bool {
-        self.attributes_queried
+    /// Rights do not survive spawn or exec except through special slots, so
+    /// every RECEIVE in the fresh child was created by the child itself. Only
+    /// queued messages, send-once rights, a port set or a pending notification
+    /// could carry another task's capability. A RECEIVE-only name has no
+    /// senders; with its own SEND it may have some. Make-send counts are history.
+    fn local_receive(&self) -> bool {
+        (self.r#type == 0x30000 || (self.r#type == 0x20000 && self.senders == 0))
+            && self.attributes_queried
             && self.attributes_result == 0
             && self.attributes_count == 10
             && self.queued_messages == 0
-            && self.senders == 0
             && self.send_once_rights == 0
-            && self.make_send_count == 0
             && self.port_set == 0
+            && self.no_senders_request == 0
+            && self.port_destroyed_request == 0
     }
 }
 capability_record!(CapabilityChild {
@@ -679,7 +593,6 @@ capability_record!(CapabilityChild {
     unexpected_external_slot_count: u32,
     unexpected_external_right_count: u32,
     task_access: NativeTaskAccessEvidence,
-    debug_normalization: NativeDebugNormalizationEvidence,
     debug_control_port_null: bool,
     bootstrap_port_null: bool,
     registered_ports_empty: bool,
@@ -738,7 +651,6 @@ struct CapabilityRecords<'a> {
 struct CapabilityProofContext<'a> {
     root_proof_sha256: &'a str,
     taskgated_contract_sha256: &'a str,
-    libsystem_trace_uuid: &'a str,
 }
 
 impl<'a> CapabilityRecords<'a> {
@@ -853,9 +765,6 @@ fn parse_capabilities(
             return Err(denied("capability proof context is missing or invalid"));
         }
     }
-    if expected.libsystem_trace_uuid != crate::descriptor::LIBSYSTEM_TRACE_UUID {
-        return Err(denied("capability debug runtime context is not pinned"));
-    }
     if output.exit_code != Some(0) || !output.stdout.ends_with(b"\n") {
         return Err(denied("capability producer did not finish successfully"));
     }
@@ -893,52 +802,24 @@ fn parse_capabilities(
             "capability producer did not inject its owned canaries",
         ));
     }
-    let first_normalization: CapabilityDebugNormalization = serde_json::from_slice(
+    let first_slot: CapabilitySlot = serde_json::from_slice(
         records
             .records
             .peek()
-            .ok_or_else(|| denied("capability child produced no debug normalization"))?,
+            .ok_or_else(|| denied("capability child produced no slot inventory"))?,
     )
-    .map_err(|_| denied("capability child debug normalization is malformed"))?;
-    let child_pid = first_normalization.pid;
+    .map_err(|_| denied("capability child slot inventory is malformed"))?;
+    let child_pid = first_slot.pid;
     if child_pid == 0 || child_pid == output.pid || child_pid == supervisor.pid {
         return Err(denied("capability producer did not create a fresh child"));
-    }
-    let normalization: CapabilityDebugNormalization =
-        records.next("capability_debug_normalization", child_pid, output.pid)?;
-    if !normalization.attempted
-        || !normalization.complete
-        || !normalization.pinned_runtime
-        || normalization.trace_runtime_uuid != expected.libsystem_trace_uuid
-        || normalization.owner_pid != child_pid
-        || normalization.owner_uid != uid
-        || normalization.owner_gid != gid
-        || normalization.owner_start_time_micros == 0
-        || matches!(normalization.retained_port, 0 | u32::MAX)
-        || normalization.original_slot_port != normalization.retained_port
-        || normalization.getter_result != 0
-        || normalization.clear_result != 0
-        || normalization.getter_after_clear_result != 0
-        || !normalization.getter_after_clear_null
-        || normalization.getter_after_clear_release_result != 0
-        || normalization.getter_release_result != 0
-        || normalization.refs_result != 0
-        || normalization.local_send_urefs != 1
-        || normalization.send_drop_result != 0
-        || !normalization.before.normalized_stage(true)
-        || !normalization.after.normalized_stage(false)
-    {
-        return Err(denied(
-            "capability child did not normalize its pinned local debug queue",
-        ));
     }
     // Selector values belong to the pinned Darwin SDK: task access, bootstrap,
     // debug control, and resource notification. Unknown slots are not skipped.
     for selector in [9, 4, 10, 11] {
         let slot: CapabilitySlot = records.next("capability_slot", child_pid, output.pid)?;
-        // On the measured OS tuple, selector 11 is absent and its getter
-        // returns KERN_INVALID_ARGUMENT with no right. Descriptor validation
-        // pins that tuple before collection; no other getter error is accepted.
+        // A kernel without the resource-notification slot rejects its
+        // selector with KERN_INVALID_ARGUMENT and no right. A rejected
+        // selector cannot hold a right; no other getter error is accepted.
         let getter_succeeded =
             slot.getter_result == 0 || (selector == 11 && slot.getter_result == 4);
         let expected_null = selector != 9;
@@ -949,7 +830,6 @@ fn parse_capabilities(
     let mut names = BTreeSet::new();
     let mut kernel_rights = 0u32;
     let mut taskgated_rights = 0u32;
-    let mut normalized_debug_queues = 0u32;
     let mut kernel_local_objects = Vec::new();
     while records.next_event()?.as_deref() == Some("capability_right") {
         let right: CapabilityRight = records.next("capability_right", child_pid, output.pid)?;
@@ -963,28 +843,21 @@ fn parse_capabilities(
             right.local_empty_receive,
             right.kernel_local_object,
             right.authenticated_taskgated,
-            right.normalized_debug_queue,
             right.r#type,
         ) {
-            (true, false, false, false, false, 0x10000) if right.no_receive_attributes() => {
+            (true, false, false, false, 0x10000) if right.no_receive_attributes() => {
                 kernel_rights += 1
             }
-            (false, true, false, false, false, 0x20000) if right.ordinary_empty_receive() => {}
+            (false, true, false, false, _) if right.local_receive() => {}
             // libSystem's own system-clock and semaphore SEND rights.
-            (false, false, true, false, false, 0x10000)
+            (false, false, true, false, 0x10000)
                 if right.no_receive_attributes()
                     && matches!(right.kobject_type, IKOT_SEMAPHORE | IKOT_CLOCK) =>
             {
                 kernel_local_objects.push(right.kobject_type)
             }
-            (false, false, false, true, false, 0x10000) if right.no_receive_attributes() => {
+            (false, false, false, true, 0x10000) if right.no_receive_attributes() => {
                 taskgated_rights += 1
-            }
-            (false, false, false, false, true, 0x20000)
-                if right.name == normalization.retained_port
-                    && right.queue_snapshot().normalized_stage(false) =>
-            {
-                normalized_debug_queues += 1
             }
             _ => {
                 return Err(denied(
@@ -995,9 +868,9 @@ fn parse_capabilities(
     }
     // The producer measures these through current task/thread/host getters;
     // none of their numeric names is trusted across the fork.
-    if kernel_rights != 3 || taskgated_rights != 1 || normalized_debug_queues != 1 {
+    if kernel_rights != 3 || taskgated_rights != 1 {
         return Err(denied(
-            "capability child did not identify its exact kernel, taskgated and normalized debug rights",
+            "capability child did not identify its exact kernel and taskgated rights",
         ));
     }
     if !kernel_local_objects_recognised(&kernel_local_objects) {
@@ -1023,14 +896,6 @@ fn parse_capabilities(
         || child.task_access.getter_result != 0
         || child.task_access.right_type != 0x10000
         || !child.task_access.ancestry_validated
-        || child.debug_normalization.trace_runtime_uuid != normalization.trace_runtime_uuid
-        || child.debug_normalization.normalized_queue_count != normalized_debug_queues
-        || child.debug_normalization.constructor_send_refs_before != normalization.local_send_urefs
-        || child.debug_normalization.constructor_send_release_result
-            != normalization.send_drop_result
-        || child.debug_normalization.final_right_type != normalization.after.r#type
-        || child.debug_normalization.final_send_refs != 0
-        || !child.debug_normalization.inventory_matched
         || !child.debug_control_port_null
         || !child.bootstrap_port_null
         || !child.registered_ports_empty
@@ -1095,10 +960,6 @@ fn parse_capabilities(
         unexpected_external_slot_count: child.unexpected_external_slot_count,
         unexpected_external_right_count: child.unexpected_external_right_count,
         task_access: child.task_access,
-        // Every summary field matched the complete raw normalization and the
-        // same child's exact inventory row above. RECEIVE-only state proves
-        // SEND absence without claiming get_refs succeeded on a removed right.
-        debug_normalization: child.debug_normalization,
         debug_control_port_null: child.debug_control_port_null,
         bootstrap_port_null: child.bootstrap_port_null,
         registered_ports_empty: child.registered_ports_empty,
@@ -1165,7 +1026,6 @@ impl InstalledNetworkCollector {
             &CapabilityProofContext {
                 root_proof_sha256: self.launch_proof.digest(),
                 taskgated_contract_sha256: self.launch_proof.contract_digest(),
-                libsystem_trace_uuid: &descriptor.profile.libsystem_trace_uuid,
             },
             sha256_hex(&binding),
         )
@@ -3335,22 +3195,6 @@ mod tests {
                 false,
                 json!({"requeued_result": 0, "registered_injection_result": 0}),
             ),
-            capability_event(
-                "capability_debug_normalization",
-                true,
-                json!({
-                    "attempted": true, "complete": true, "pinned_runtime": true,
-                    "trace_runtime_uuid": crate::descriptor::LIBSYSTEM_TRACE_UUID,
-                    "owner_pid": 212, "owner_uid": 62000, "owner_gid": 62001,
-                    "owner_start_time_micros": 123458,
-                    "original_slot_port": 105, "retained_port": 105,
-                    "getter_result": 0, "clear_result": 0, "getter_after_clear_result": 0,
-                    "getter_after_clear_null": true, "getter_release_result": 0,
-                    "getter_after_clear_release_result": 0,
-                    "refs_result": 0, "local_send_urefs": 1, "send_drop_result": 0,
-                    "before": debug_queue_snapshot(true), "after": debug_queue_snapshot(false),
-                }),
-            ),
         ];
         for selector in [9, 4, 10, 11] {
             records.push(capability_event(
@@ -3364,7 +3208,6 @@ mod tests {
                 "name": name, "type": 0x10000, "kernel_self_or_host": true, "local_empty_receive": false,
                 "kernel_local_object": false, "kobject_type": -1,
                 "authenticated_taskgated": false,
-                "normalized_debug_queue": false,
                 "attributes_queried": false, "attributes_result": 0, "attributes_count": 0,
                 "queued_messages": 0, "senders": 0, "send_once_rights": 0, "make_send_count": 0,
                 "port_set": 0, "no_senders_request": 0, "port_destroyed_request": 0,
@@ -3375,7 +3218,6 @@ mod tests {
             "name": 104, "type": 0x10000, "kernel_self_or_host": false, "local_empty_receive": false,
             "kernel_local_object": false, "kobject_type": -1,
             "authenticated_taskgated": true,
-            "normalized_debug_queue": false,
             "attributes_queried": false, "attributes_result": 0, "attributes_count": 0,
             "queued_messages": 0, "senders": 0, "send_once_rights": 0, "make_send_count": 0,
             "port_set": 0, "no_senders_request": 0, "port_destroyed_request": 0,
@@ -3385,15 +3227,10 @@ mod tests {
             [(108, IKOT_SEMAPHORE), (109, IKOT_CLOCK)]
                 .map(|(name, kind)| kernel_local_right(name, kind)),
         );
-        records.push(capability_event("capability_right", true, json!({
-            "name": 105, "type": 0x20000, "kernel_self_or_host": false, "local_empty_receive": false,
-            "kernel_local_object": false, "kobject_type": -1,
-            "authenticated_taskgated": false, "normalized_debug_queue": true,
-            "attributes_queried": true, "attributes_result": 0, "attributes_count": 10,
-            "queued_messages": 0, "senders": 0, "send_once_rights": 0, "make_send_count": 1,
-            "port_set": 0, "no_senders_request": 0, "port_destroyed_request": 0,
-            "sequence_number": 0, "queue_limit": 5, "flags": 6,
-        })));
+        // libsystem_trace's queue keeps its own SEND after the runner clears
+        // slot 10; a plain RECEIVE has no senders.
+        records.push(local_receive_right(105, 0x30000, 1));
+        records.push(local_receive_right(110, 0x20000, 0));
         records.extend([
             capability_event("capability_child", true, json!({
                 "runner_parent_pid": 211, "sanitized_child_pid": 212, "supervisor_pid": 210,
@@ -3408,12 +3245,6 @@ mod tests {
                     "root_proof_sha256": CAPABILITY_PROOF_SHA256,
                     "state": "authenticated_system_taskgated", "getter_result": 0,
                     "right_type": 0x10000, "ancestry_validated": true,
-                },
-                "debug_normalization": {
-                    "trace_runtime_uuid": crate::descriptor::LIBSYSTEM_TRACE_UUID,
-                    "normalized_queue_count": 1, "constructor_send_refs_before": 1,
-                    "constructor_send_release_result": 0, "final_right_type": 0x20000,
-                    "final_send_refs": 0, "inventory_matched": true,
                 },
                 "registered_ports_empty": true, "exception_ports_empty": true,
                 "broker_name_result": 15, "queue_name_result": 15,
@@ -3438,14 +3269,19 @@ mod tests {
         records
     }
 
-    fn debug_queue_snapshot(before: bool) -> serde_json::Value {
-        serde_json::json!({
-            "type_result": 0, "type": if before { 0x30000 } else { 0x20000 },
-            "attributes_queried": true, "attributes_result": 0, "attributes_count": 10,
-            "queued_messages": 0, "senders": u32::from(before), "send_once_rights": 0,
-            "make_send_count": 1, "port_set": 0, "no_senders_request": 0,
-            "port_destroyed_request": 0, "sequence_number": 0, "queue_limit": 5, "flags": 6,
-        })
+    fn local_receive_right(name: u32, kind: u32, senders: u32) -> serde_json::Value {
+        capability_event(
+            "capability_right",
+            true,
+            serde_json::json!({
+                "name": name, "type": kind, "kernel_self_or_host": false, "local_empty_receive": true,
+                "kernel_local_object": false, "kobject_type": -1, "authenticated_taskgated": false,
+                "attributes_queried": true, "attributes_result": 0, "attributes_count": 10,
+                "queued_messages": 0, "senders": senders, "send_once_rights": 0,
+                "make_send_count": senders, "port_set": 0, "no_senders_request": 0,
+                "port_destroyed_request": 0, "sequence_number": 0, "queue_limit": 5, "flags": 6,
+            }),
+        )
     }
 
     fn parse_capability_fixture(
@@ -3487,7 +3323,6 @@ mod tests {
             &CapabilityProofContext {
                 root_proof_sha256: proof_digest,
                 taskgated_contract_sha256: contract_digest,
-                libsystem_trace_uuid: crate::descriptor::LIBSYSTEM_TRACE_UUID,
             },
             "a".repeat(64),
         )
@@ -3582,7 +3417,7 @@ mod tests {
             serde_json::json!({
                 "name": name, "type": 0x10000, "kernel_self_or_host": false,
                 "local_empty_receive": false, "kernel_local_object": true, "kobject_type": kind,
-                "authenticated_taskgated": false, "normalized_debug_queue": false,
+                "authenticated_taskgated": false,
                 "attributes_queried": false, "attributes_result": 0, "attributes_count": 0,
                 "queued_messages": 0, "senders": 0, "send_once_rights": 0, "make_send_count": 0,
                 "port_set": 0, "no_senders_request": 0, "port_destroyed_request": 0,
@@ -3785,180 +3620,106 @@ mod tests {
     }
 
     #[test]
-    fn capability_debug_normalization_requires_owned_pinned_complete_sequence() {
-        let records = capability_fixture();
-        let evidence = parse_capability_fixture(&records).expect("normalized debug queue");
-        assert_eq!(evidence.debug_normalization.normalized_queue_count, 1);
-        assert_eq!(evidence.debug_normalization.final_right_type, 0x20000);
-        assert_eq!(evidence.debug_normalization.final_send_refs, 0);
-        for (field, invalid) in [
-            (
-                "trace_runtime_uuid",
-                serde_json::json!("unrecognized-runtime"),
-            ),
-            ("normalized_queue_count", serde_json::json!(2)),
-            ("constructor_send_refs_before", serde_json::json!(0)),
-            ("constructor_send_release_result", serde_json::json!(5)),
-            ("final_right_type", serde_json::json!(0x30000)),
-            ("final_send_refs", serde_json::json!(1)),
-            ("inventory_matched", serde_json::json!(false)),
+    fn capability_local_receive_rights_are_classified_by_ownership() {
+        use serde_json::json;
+        let with_right = |right: serde_json::Value| {
+            let mut records = capability_fixture();
+            let position = records
+                .iter()
+                .position(|record| record["event"] == "capability_child")
+                .expect("child row");
+            records.insert(position, right);
+            records
+        };
+        // Accepted: a fresh child's own empty queue, with or without its own
+        // SEND, whatever its make-send count, sequence, limit or flags.
+        for (kind, senders, make_send_count) in [
+            (0x20000, 0, 0),
+            (0x20000, 0, 3),
+            (0x30000, 0, 0),
+            (0x30000, 1, 1),
+            (0x30000, 4, 9),
         ] {
-            let mut changed = records.clone();
-            let child = changed
-                .iter_mut()
-                .find(|record| record["event"] == "capability_child")
-                .expect("child event");
-            child["debug_normalization"][field] = invalid;
+            let mut right = local_receive_right(300, kind, senders);
+            right["make_send_count"] = json!(make_send_count);
+            right["sequence_number"] = json!(7);
+            right["queue_limit"] = json!(1);
+            right["flags"] = json!(0);
             assert!(
-                parse_capability_fixture(&changed).is_err(),
-                "accepted debug summary {field}"
+                parse_capability_fixture(&with_right(right)).is_ok(),
+                "rejected type {kind:#x} senders {senders} mscount {make_send_count}"
             );
         }
-        for (field, invalid) in [
-            ("attempted", serde_json::json!(false)),
-            ("complete", serde_json::json!(false)),
-            ("pinned_runtime", serde_json::json!(false)),
-            (
-                "trace_runtime_uuid",
-                serde_json::json!("unrecognized-runtime"),
-            ),
-            ("owner_pid", serde_json::json!(211)),
-            ("owner_uid", serde_json::json!(0)),
-            ("owner_gid", serde_json::json!(62000)),
-            ("owner_start_time_micros", serde_json::json!(0)),
-            ("original_slot_port", serde_json::json!(106)),
-            ("retained_port", serde_json::json!(0)),
-            ("retained_port", serde_json::json!(u32::MAX)),
-            ("getter_result", serde_json::json!(5)),
-            ("clear_result", serde_json::json!(5)),
-            ("getter_after_clear_result", serde_json::json!(5)),
-            ("getter_after_clear_null", serde_json::json!(false)),
-            ("getter_after_clear_release_result", serde_json::json!(5)),
-            ("getter_release_result", serde_json::json!(5)),
-            ("refs_result", serde_json::json!(5)),
-            ("local_send_urefs", serde_json::json!(0)),
-            ("local_send_urefs", serde_json::json!(2)),
-            ("send_drop_result", serde_json::json!(5)),
+        // Rejected: anything that can carry another task's capability, an
+        // incomplete query, or a type that is not a local queue.
+        for (kind, field, value) in [
+            (0x20000, "senders", json!(1)),
+            (0x20000, "queued_messages", json!(1)),
+            (0x30000, "queued_messages", json!(1)),
+            (0x20000, "send_once_rights", json!(1)),
+            (0x30000, "send_once_rights", json!(1)),
+            (0x20000, "port_set", json!(1)),
+            (0x30000, "port_set", json!(1)),
+            (0x20000, "no_senders_request", json!(1)),
+            (0x30000, "no_senders_request", json!(1)),
+            (0x20000, "port_destroyed_request", json!(1)),
+            (0x30000, "port_destroyed_request", json!(1)),
+            (0x20000, "attributes_queried", json!(false)),
+            (0x20000, "attributes_result", json!(5)),
+            (0x20000, "attributes_count", json!(9)),
+            (0x20000, "local_empty_receive", json!(false)),
+            (0x20000, "kernel_self_or_host", json!(true)),
+            (0x20000, "kernel_local_object", json!(true)),
+            (0x20000, "authenticated_taskgated", json!(true)),
+            (0x20000, "type", json!(0x10000)),
+            (0x20000, "type", json!(0x40000)),
+            (0x20000, "type", json!(0x80000)),
+            (0x20000, "type", json!(0x100000)),
+            (0x20000, "type", json!(0x80020000u32)),
+            (0x20000, "name", json!(105)),
+            (0x20000, "name", json!(0)),
         ] {
-            let mut changed = records.clone();
-            let normalization = changed
-                .iter_mut()
-                .find(|record| record["event"] == "capability_debug_normalization")
-                .expect("normalization event");
-            normalization[field] = invalid;
-            assert!(
-                parse_capability_fixture(&changed).is_err(),
-                "accepted normalization {field}"
-            );
-        }
-        let index = records
-            .iter()
-            .position(|record| record["event"] == "capability_debug_normalization")
-            .expect("normalization event");
-        let mut duplicate = records.clone();
-        duplicate.insert(index, records[index].clone());
-        assert!(parse_capability_fixture(&duplicate).is_err());
-        let mut reordered = records;
-        reordered.swap(index, index + 1);
-        assert!(parse_capability_fixture(&reordered).is_err());
-    }
-
-    #[test]
-    fn capability_debug_normalization_rejects_changed_or_incomplete_queue_snapshots() {
-        for stage in ["before", "after"] {
-            for (field, invalid) in [
-                ("type_result", serde_json::json!(5)),
-                ("type", serde_json::json!(0x10000)),
-                ("attributes_queried", serde_json::json!(false)),
-                ("attributes_result", serde_json::json!(5)),
-                ("attributes_count", serde_json::json!(9)),
-                ("queued_messages", serde_json::json!(1)),
-                ("senders", serde_json::json!(2)),
-                ("send_once_rights", serde_json::json!(1)),
-                ("make_send_count", serde_json::json!(0)),
-                ("make_send_count", serde_json::json!(2)),
-                ("port_set", serde_json::json!(1)),
-                ("no_senders_request", serde_json::json!(1)),
-                ("port_destroyed_request", serde_json::json!(1)),
-                ("sequence_number", serde_json::json!(1)),
-                ("queue_limit", serde_json::json!(4)),
-                ("flags", serde_json::json!(7)),
-            ] {
-                let mut records = capability_fixture();
-                let normalization = records
-                    .iter_mut()
-                    .find(|record| record["event"] == "capability_debug_normalization")
-                    .expect("normalization event");
-                normalization[stage][field] = invalid;
-                assert!(
-                    parse_capability_fixture(&records).is_err(),
-                    "accepted {stage}.{field}"
-                );
+            let mut right = local_receive_right(300, kind, 0);
+            if kind == 0x30000 {
+                right["senders"] = json!(1);
             }
+            right[field] = value;
+            assert!(
+                parse_capability_fixture(&with_right(right)).is_err(),
+                "accepted type {kind:#x} with {field}"
+            );
         }
     }
 
     #[test]
-    fn capability_debug_queue_requires_exact_recorded_name_and_receive_inventory() {
+    fn capability_transcript_rejects_removed_debug_normalization_output() {
         let records = capability_fixture();
-        for (field, invalid) in [
-            ("normalized_debug_queue", serde_json::json!(false)),
-            ("local_empty_receive", serde_json::json!(true)),
-            ("authenticated_taskgated", serde_json::json!(true)),
-            ("name", serde_json::json!(106)),
-            ("type", serde_json::json!(0x30000)),
-            ("attributes_queried", serde_json::json!(false)),
-            ("attributes_result", serde_json::json!(5)),
-            ("attributes_count", serde_json::json!(9)),
-            ("queued_messages", serde_json::json!(1)),
-            ("senders", serde_json::json!(1)),
-            ("send_once_rights", serde_json::json!(1)),
-            ("make_send_count", serde_json::json!(0)),
-            ("make_send_count", serde_json::json!(2)),
-            ("port_set", serde_json::json!(1)),
-            ("no_senders_request", serde_json::json!(1)),
-            ("port_destroyed_request", serde_json::json!(1)),
-            ("sequence_number", serde_json::json!(1)),
-            ("queue_limit", serde_json::json!(4)),
-            ("flags", serde_json::json!(7)),
-        ] {
-            let mut changed = records.clone();
-            let right = changed
-                .iter_mut()
-                .find(|record| record["normalized_debug_queue"] == true)
-                .expect("debug queue row");
-            right[field] = invalid;
-            assert!(
-                parse_capability_fixture(&changed).is_err(),
-                "accepted debug inventory {field}"
-            );
-        }
-        let index = records
+        let slot = records
             .iter()
-            .position(|record| record["normalized_debug_queue"] == true)
-            .expect("debug queue row");
-        let mut ordinary = records[index].clone();
-        ordinary["name"] = serde_json::json!(106);
-        ordinary["normalized_debug_queue"] = serde_json::json!(false);
-        ordinary["local_empty_receive"] = serde_json::json!(true);
-        ordinary["make_send_count"] = serde_json::json!(0);
-        let mut additional = records.clone();
-        additional.insert(index, ordinary.clone());
-        assert!(
-            parse_capability_fixture(&additional).is_ok(),
-            "ordinary mscount0 local queue"
+            .position(|record| record["event"] == "capability_slot")
+            .expect("slot row");
+        let mut legacy_event = records.clone();
+        legacy_event.insert(
+            slot,
+            capability_event(
+                "capability_debug_normalization",
+                true,
+                serde_json::json!({}),
+            ),
         );
-        additional[index]["make_send_count"] = serde_json::json!(1);
-        assert!(
-            parse_capability_fixture(&additional).is_err(),
-            "arbitrary mscount1 queue"
-        );
-        let mut duplicate = records.clone();
-        duplicate.insert(index, records[index].clone());
-        assert!(parse_capability_fixture(&duplicate).is_err());
-        let mut missing = records;
-        missing.remove(index);
-        assert!(parse_capability_fixture(&missing).is_err());
+        assert!(parse_capability_fixture(&legacy_event).is_err());
+        let mut legacy_right = records.clone();
+        legacy_right
+            .iter_mut()
+            .find(|record| record["event"] == "capability_right")
+            .expect("right row")["normalized_debug_queue"] = serde_json::json!(false);
+        assert!(parse_capability_fixture(&legacy_right).is_err());
+        let mut legacy_child = records;
+        legacy_child
+            .iter_mut()
+            .find(|record| record["event"] == "capability_child")
+            .expect("child row")["debug_normalization"] = serde_json::json!({});
+        assert!(parse_capability_fixture(&legacy_child).is_err());
     }
 
     #[test]
@@ -4010,7 +3771,7 @@ mod tests {
     }
 
     #[test]
-    fn only_pinned_resource_notification_slot_may_be_unavailable() {
+    fn only_resource_notification_slot_may_be_absent() {
         let mut records = capability_fixture();
         let resource = records
             .iter_mut()

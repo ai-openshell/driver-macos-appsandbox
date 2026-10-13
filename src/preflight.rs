@@ -32,14 +32,15 @@ use tokio::task::JoinHandle;
 
 use crate::backend::{
     NativeCapabilityEvidence, NativeCleanupEvidence, NativeInheritSignatureEvidence,
-    NativeLaunchServicesDenial, NativeLaunchServicesStatus, NativeNetworkEvidence,
-    NativePairedMachDenial, NativePairedPosixDenial, NativePreflightCollector,
-    NativePreflightEvidence, NativeProbeObservation, NativeSignatureEvidence,
-    NativeTaskAccessEvidence, NativeTaskAccessState,
+    NativeLaunchArtifacts, NativeLaunchEvidence, NativeLaunchServicesDenial,
+    NativeLaunchServicesStatus, NativeNetworkEvidence, NativePairedMachDenial,
+    NativePairedPosixDenial, NativePreflightCollector, NativePreflightEvidence,
+    NativeProbeObservation, NativeSignatureEvidence, NativeTaskAccessEvidence,
+    NativeTaskAccessState, launch_qualification,
 };
 use crate::descriptor::{
     NativeAssuranceHashes, NativeDescriptor, NativeInheritEntitlements, NativeMainEntitlements,
-    NativeProfileIdentity, sha256_hex,
+    NativePlatform, NativeProfileIdentity, sha256_hex,
 };
 use crate::helper::{self, HelperCleanupConfig};
 use crate::launch_proof::AuthenticatedNativeLaunchProof;
@@ -73,6 +74,12 @@ pub trait NativeAssuranceSource: Send + Sync {
         descriptor: &NativeDescriptor,
         nonce: &str,
     ) -> Result<NativeCleanupEvidence, BackendError>;
+
+    async fn capability_evidence(
+        &self,
+        descriptor: &NativeDescriptor,
+        nonce: &str,
+    ) -> Result<NativeCapabilityEvidence, BackendError>;
 }
 
 /// Runs the installed strict-profile broker and capability measurements.
@@ -85,6 +92,13 @@ pub trait NativeNetworkCollector: Send + Sync {
         descriptor: &NativeDescriptor,
         nonce: &str,
     ) -> Result<NativeNetworkEvidence, BackendError>;
+
+    /// Run only the capability inventory, for per-sandbox confirmation.
+    async fn collect_capabilities(
+        &self,
+        descriptor: &NativeDescriptor,
+        nonce: &str,
+    ) -> Result<NativeCapabilityEvidence, BackendError>;
 }
 
 /// Collects strict-profile broker denials from protected installed programs.
@@ -222,34 +236,7 @@ impl NativeNetworkCollector for InstalledNetworkCollector {
         descriptor: &NativeDescriptor,
         nonce: &str,
     ) -> Result<NativeNetworkEvidence, BackendError> {
-        if nonce.len() != 32
-            || !nonce
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            return Err(denied(
-                "installed assurance requires a fresh 32-character hexadecimal nonce",
-            ));
-        }
-        descriptor.validate(self.operator_uid)?;
-        self.launch_proof.validate_descriptor(descriptor)?;
-        let uid = DedicatedUid::new(descriptor.uid, self.operator_uid)
-            .map_err(|_| denied("assurance caller does not have a dedicated identity"))?;
-        verify_current_credentials(uid, descriptor.gid)
-            .map_err(|_| denied("assurance caller has unexpected credentials"))?;
-        validate_runtime_directory(&self.runtime_directory, descriptor)?;
-        let mut log = NetworkTranscript {
-            version: 2,
-            nonce: nonce.to_owned(),
-            descriptor_sha256: sha256_hex(&descriptor.encode()?.payload),
-            profile_sha256: descriptor.profile.digest()?,
-            root_proof_sha256: self.launch_proof.digest().to_owned(),
-            task_access_contract_sha256: self.launch_proof.contract_digest().to_owned(),
-            programs: Vec::new(),
-            processes: Vec::new(),
-            broker_requests: Vec::new(),
-            failure: None,
-        };
+        let mut log = self.begin(descriptor, nonce)?;
         let measured: Result<NativeNetworkEvidence, BackendError> = async {
             let programs = self.programs(descriptor, &mut log).await?;
             self.register_handler(descriptor, &programs, &mut log)
@@ -284,6 +271,58 @@ impl NativeNetworkCollector for InstalledNetworkCollector {
         let mut evidence = measured?;
         evidence.evidence_digest = evidence_digest;
         Ok(evidence)
+    }
+
+    async fn collect_capabilities(
+        &self,
+        descriptor: &NativeDescriptor,
+        nonce: &str,
+    ) -> Result<NativeCapabilityEvidence, BackendError> {
+        let mut log = self.begin(descriptor, nonce)?;
+        let measured = self.capabilities(descriptor, &mut log).await;
+        if let Err(error) = &measured {
+            log.failure = Some(error.to_string());
+        }
+        log.save(&self.runtime_directory)?;
+        measured
+    }
+}
+
+impl InstalledNetworkCollector {
+    /// Check the caller and launch inputs, then open a transcript for `nonce`.
+    fn begin(
+        &self,
+        descriptor: &NativeDescriptor,
+        nonce: &str,
+    ) -> Result<NetworkTranscript, BackendError> {
+        if nonce.len() != 32
+            || !nonce
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(denied(
+                "installed assurance requires a fresh 32-character hexadecimal nonce",
+            ));
+        }
+        descriptor.validate(self.operator_uid)?;
+        self.launch_proof.validate_descriptor(descriptor)?;
+        let uid = DedicatedUid::new(descriptor.uid, self.operator_uid)
+            .map_err(|_| denied("assurance caller does not have a dedicated identity"))?;
+        verify_current_credentials(uid, descriptor.gid)
+            .map_err(|_| denied("assurance caller has unexpected credentials"))?;
+        validate_runtime_directory(&self.runtime_directory, descriptor)?;
+        Ok(NetworkTranscript {
+            version: 2,
+            nonce: nonce.to_owned(),
+            descriptor_sha256: sha256_hex(&descriptor.encode()?.payload),
+            profile_sha256: descriptor.profile.digest()?,
+            root_proof_sha256: self.launch_proof.digest().to_owned(),
+            task_access_contract_sha256: self.launch_proof.contract_digest().to_owned(),
+            programs: Vec::new(),
+            processes: Vec::new(),
+            broker_requests: Vec::new(),
+            failure: None,
+        })
     }
 }
 
@@ -1630,6 +1669,14 @@ impl NativeAssuranceSource for HelperAuthenticatedAssurance {
         self.network.collect_network(descriptor, nonce).await
     }
 
+    async fn capability_evidence(
+        &self,
+        descriptor: &NativeDescriptor,
+        nonce: &str,
+    ) -> Result<NativeCapabilityEvidence, BackendError> {
+        self.network.collect_capabilities(descriptor, nonce).await
+    }
+
     async fn cleanup_evidence(
         &self,
         descriptor: &NativeDescriptor,
@@ -1699,6 +1746,29 @@ impl LocalPreflightCollector {
         descriptor: &NativeDescriptor,
         nonce: &str,
     ) -> Result<LocalProbeEvidence, BackendError> {
+        let control = self.probe_control(descriptor, nonce)?;
+        let (signature, profile) =
+            collect_signature(descriptor, &self.runtime_directory, nonce).await?;
+        let (control, sandboxed) = self.run_probe_pair(descriptor, nonce, &control).await?;
+        let evidence = LocalProbeEvidence {
+            version: 1,
+            nonce: nonce.to_owned(),
+            descriptor_sha256: sha256_hex(&descriptor.encode()?.payload),
+            profile,
+            control,
+            sandboxed,
+            signature,
+        };
+        self.record_probe_evidence(&evidence)?;
+        Ok(evidence)
+    }
+
+    /// Check the caller and launch inputs, and return the trusted control probe.
+    fn probe_control(
+        &self,
+        descriptor: &NativeDescriptor,
+        nonce: &str,
+    ) -> Result<PathBuf, BackendError> {
         validate_nonce(nonce)?;
         descriptor.validate(self.operator_uid)?;
         self.launch_proof.validate_descriptor(descriptor)?;
@@ -1714,8 +1784,15 @@ impl LocalPreflightCollector {
             .ok_or_else(|| denied("signed runner is not inside the installed app bundle"))?;
         let control = installation.join("appsandbox-preflight-control");
         validate_trusted_executable(&control)?;
-        let (signature, profile) =
-            collect_signature(descriptor, &self.runtime_directory, nonce).await?;
+        Ok(control)
+    }
+
+    async fn run_probe_pair(
+        &self,
+        descriptor: &NativeDescriptor,
+        nonce: &str,
+        control: &Path,
+    ) -> Result<(NativeProbeObservation, NativeProbeObservation), BackendError> {
         let canaries = Canaries::create(&self.runtime_directory, nonce)?;
         let echoes = EchoServers::bind(nonce).await?;
         let inherited_source = OpenOptions::new()
@@ -1729,7 +1806,7 @@ impl LocalPreflightCollector {
         let inherited = duplicate_canary_descriptor(inherited_source.as_raw_fd())?;
         drop(inherited_source);
         let control_result = run_probe(
-            &control,
+            control,
             descriptor,
             nonce,
             &canaries,
@@ -1753,17 +1830,7 @@ impl LocalPreflightCollector {
             &self.launch_proof,
         )
         .await?;
-        let evidence = LocalProbeEvidence {
-            version: 1,
-            nonce: nonce.to_owned(),
-            descriptor_sha256: sha256_hex(&descriptor.encode()?.payload),
-            profile,
-            control: control_result,
-            sandboxed: sandboxed_result,
-            signature,
-        };
-        self.record_probe_evidence(&evidence)?;
-        Ok(evidence)
+        Ok((control_result, sandboxed_result))
     }
 
     fn record_probe_evidence(&self, evidence: &LocalProbeEvidence) -> Result<(), BackendError> {
@@ -1808,6 +1875,81 @@ impl NativePreflightCollector for LocalPreflightCollector {
             cleanup,
         })
     }
+
+    async fn collect_launch(
+        &self,
+        descriptor: &NativeDescriptor,
+    ) -> Result<NativeLaunchEvidence, BackendError> {
+        let qualification = launch_qualification(descriptor)?;
+        let os_build = NativePlatform::current()?.build_version;
+        let boot_session_uuid = boot_session_uuid()?;
+        if os_build != qualification.os_build
+            || boot_session_uuid != qualification.boot_session_uuid
+        {
+            return Err(denied(format!(
+                "host qualification describes build {} and boot {}, but this host runs build {os_build} and boot {boot_session_uuid}; requalify",
+                qualification.os_build, qualification.boot_session_uuid
+            )));
+        }
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let control = self.probe_control(descriptor, &nonce)?;
+        let artifacts = launch_artifacts(descriptor)?;
+        let (control, sandboxed) = self.run_probe_pair(descriptor, &nonce, &control).await?;
+        let capabilities = self
+            .assurance
+            .capability_evidence(descriptor, &nonce)
+            .await?;
+        let watcher = self
+            .assurance
+            .cleanup_evidence(descriptor, &nonce)
+            .await?
+            .watcher;
+        Ok(NativeLaunchEvidence {
+            version: 1,
+            descriptor_sha256: sha256_hex(&descriptor.encode()?.payload),
+            nonce,
+            qualification_sha256: qualification.sha256.clone(),
+            os_build,
+            boot_session_uuid,
+            artifacts,
+            control,
+            sandboxed,
+            capabilities,
+            watcher,
+        })
+    }
+}
+
+/// The live boot session; a reboot changes it and requires requalification.
+#[cfg(target_os = "macos")]
+fn boot_session_uuid() -> Result<String, BackendError> {
+    let name = c"kern.bootsessionuuid";
+    let mut bytes = [0_u8; 64];
+    let mut length = bytes.len();
+    // SAFETY: the name is NUL-terminated and bytes/length describe a writable
+    // buffer. A null newp requests a read; the length is rechecked below.
+    let status = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            bytes.as_mut_ptr().cast(),
+            &mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    let value = bytes
+        .get(..length)
+        .filter(|_| status == 0)
+        .and_then(|value| std::ffi::CStr::from_bytes_with_nul(value).ok())
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| denied("cannot read the live boot session"))?;
+    Ok(value.to_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn boot_session_uuid() -> Result<String, BackendError> {
+    Err(denied("the live boot session requires macOS"))
 }
 
 /// Measured probe output, saved even when complete assurance is unavailable.
@@ -2598,15 +2740,7 @@ async fn collect_signature(
         .parent()
         .ok_or_else(|| denied("signed runner has no helper directory"))?
         .join("helper");
-    let supervisor = std::env::current_exe()
-        .map_err(|_| denied("cannot resolve current supervisor executable"))?;
-    let preflight_control = installation.join("appsandbox-preflight-control");
-    let runner_sha256 = verified_artifact_hash(&descriptor.runner, &descriptor.runner_sha256)?;
-    let inherit_helper_sha256 =
-        verified_artifact_hash(&inherit_helper, &descriptor.inherit_helper_sha256)?;
-    let supervisor_sha256 = verified_artifact_hash(&supervisor, &descriptor.supervisor_sha256)?;
-    let preflight_control_sha256 =
-        verified_artifact_hash(&preflight_control, &descriptor.preflight_control_sha256)?;
+    let artifacts = launch_artifacts(descriptor)?;
     let bundle_verification = verify_signature(&bundle, true).await?;
     record_process_output(
         evidence_directory,
@@ -2658,22 +2792,46 @@ async fn collect_signature(
         ));
     }
     let signature = NativeSignatureEvidence {
-        runner_sha256,
+        runner_sha256: artifacts.runner_sha256,
         identifier,
         entitlements,
         entitlements_sha256: sha256_hex(&main_display.stdout),
         verification_exit_code: 0,
         inherit_helper: NativeInheritSignatureEvidence {
-            sha256: inherit_helper_sha256,
+            sha256: artifacts.inherit_helper_sha256,
             identifier: inherit_identifier,
             entitlements: inherit_entitlements,
             entitlements_sha256: sha256_hex(&inherit_display.stdout),
             verification_exit_code: 0,
         },
-        preflight_control_sha256,
-        supervisor_sha256,
+        preflight_control_sha256: artifacts.preflight_control_sha256,
+        supervisor_sha256: artifacts.supervisor_sha256,
     };
     Ok((signature, profile))
+}
+
+/// Hash the executables this launch runs and compare them with the descriptor.
+fn launch_artifacts(descriptor: &NativeDescriptor) -> Result<NativeLaunchArtifacts, BackendError> {
+    let installation = descriptor.installation_root()?;
+    let inherit_helper = descriptor
+        .runner
+        .parent()
+        .ok_or_else(|| denied("signed runner has no helper directory"))?
+        .join("helper");
+    let supervisor = std::env::current_exe()
+        .map_err(|_| denied("cannot resolve current supervisor executable"))?;
+    Ok(NativeLaunchArtifacts {
+        runner_sha256: verified_artifact_hash(&descriptor.runner, &descriptor.runner_sha256)?,
+        inherit_helper_sha256: verified_artifact_hash(
+            &inherit_helper,
+            &descriptor.inherit_helper_sha256,
+        )?,
+        supervisor_sha256: verified_artifact_hash(&supervisor, &descriptor.supervisor_sha256)?,
+        preflight_control_sha256: verified_artifact_hash(
+            &installation.join("appsandbox-preflight-control"),
+            &descriptor.preflight_control_sha256,
+        )?,
+    })
 }
 
 fn verified_artifact_hash(path: &Path, expected: &str) -> Result<String, BackendError> {

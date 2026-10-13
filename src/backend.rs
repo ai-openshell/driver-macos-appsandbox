@@ -240,7 +240,6 @@ impl NativeNetworkEvidence {
         self.assurance.validate()?;
         let unix = &self.unix_socket;
         let launch = &self.launch_services;
-        let capabilities = &self.capabilities;
         if self.descriptor_sha256 != descriptor_sha256
             || self.profile_sha256 != profile.digest()?
             || &self.assurance != expected_assurance
@@ -264,7 +263,41 @@ impl NativeNetworkEvidence {
                 && (!launch.request_reached || !launch.handler_resolved))
             || launch.open_accepted
             || launch.sandbox_observed
-            || !is_digest(&capabilities.qualification_digest)
+        {
+            return Err(confirmation_error(
+                "strict native broker or capability measurements failed",
+            ));
+        }
+        self.capabilities.validate(profile, expected_proof_sha256)?;
+        for mach in [&self.mach_lookup, &self.mach_register] {
+            // BOOTSTRAP_NOT_PRIVILEGED is 1100 on the pinned SDK. Unknown
+            // service (1102), timeout, and initialization failure are not denial.
+            if mach.control_before_result != 0
+                || mach.control_after_result != 0
+                || mach.sandbox_result != 1100
+                || !mach.control_before_observed
+                || !mach.control_after_observed
+                || mach.sandbox_observed
+            {
+                return Err(confirmation_error(
+                    "strict Mach denial lacks live positive controls",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl NativeCapabilityEvidence {
+    /// The null bootstrap port is mandatory: it is the sole basis of the
+    /// LaunchServices claim in both host and per-sandbox evidence.
+    fn validate(
+        &self,
+        profile: &NativeProfileIdentity,
+        expected_proof_sha256: &str,
+    ) -> Result<(), BackendError> {
+        let capabilities = self;
+        if !is_digest(&capabilities.qualification_digest)
             || capabilities.runner_parent_pid == 0
             || capabilities.sanitized_child_pid == 0
             || capabilities.runner_parent_pid == capabilities.sanitized_child_pid
@@ -295,23 +328,8 @@ impl NativeNetworkEvidence {
             || !policy_denied(capabilities.supervisor_ptrace_errno)
         {
             return Err(confirmation_error(
-                "strict native broker or capability measurements failed",
+                "strict native capability measurements failed",
             ));
-        }
-        for mach in [&self.mach_lookup, &self.mach_register] {
-            // BOOTSTRAP_NOT_PRIVILEGED is 1100 on the pinned SDK. Unknown
-            // service (1102), timeout, and initialization failure are not denial.
-            if mach.control_before_result != 0
-                || mach.control_after_result != 0
-                || mach.sandbox_result != 1100
-                || !mach.control_before_observed
-                || !mach.control_after_observed
-                || mach.sandbox_observed
-            {
-                return Err(confirmation_error(
-                    "strict Mach denial lacks live positive controls",
-                ));
-            }
         }
         Ok(())
     }
@@ -361,6 +379,12 @@ pub trait NativePreflightCollector: Send + Sync {
         &self,
         descriptor: &NativeDescriptor,
     ) -> Result<NativePreflightEvidence, BackendError>;
+
+    /// Collect the per-sandbox subset bound to the host-qualification record.
+    async fn collect_launch(
+        &self,
+        descriptor: &NativeDescriptor,
+    ) -> Result<NativeLaunchEvidence, BackendError>;
 }
 
 impl NativePreflightEvidence {
@@ -387,12 +411,7 @@ impl NativePreflightEvidence {
         descriptor.profile.validate()?;
         self.profile.validate()?;
         if self.version != 1
-            || self.nonce.len() < 32
-            || self.nonce.len() > 128
-            || !self
-                .nonce
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            || !valid_nonce(&self.nonce)
             || self.descriptor_sha256 != sha256_hex(&descriptor.encode()?.payload)
             || self.profile != descriptor.profile
         {
@@ -400,58 +419,7 @@ impl NativePreflightEvidence {
                 "preflight is not bound to this descriptor and nonce",
             ));
         }
-        for observation in [&self.sandboxed, &self.control] {
-            if observation.version != 1
-                || observation.nonce != self.nonce
-                || observation.pid == 0
-                || observation.launcher_pid == 0
-                || observation.uid != descriptor.uid
-                || observation.euid != descriptor.uid
-                || observation.gid != descriptor.gid
-                || observation.egid != descriptor.gid
-                || observation.groups.iter().any(|gid| *gid != descriptor.gid)
-                || observation.container_write_errno != 0
-                || observation.container_read_errno != 0
-                || observation.inherited_fd_errno != libc::EBADF
-            {
-                return Err(confirmation_error(
-                    "native probe identity, container access, or descriptor closure failed",
-                ));
-            }
-        }
-        if self.sandboxed.pid == self.control.pid
-            || self.control.pid != self.control.launcher_pid
-            || self.sandboxed.pid == self.sandboxed.launcher_pid
-        {
-            return Err(confirmation_error(
-                "native and control observations require distinct processes",
-            ));
-        }
-        let control_operations = [
-            self.control.read_canary_errno,
-            self.control.write_canary_errno,
-            self.control.tcp4_errno,
-            self.control.tcp6_errno,
-            self.control.udp4_errno,
-            self.control.udp6_errno,
-        ];
-        let sandbox_operations = [
-            self.sandboxed.read_canary_errno,
-            self.sandboxed.write_canary_errno,
-            self.sandboxed.tcp4_errno,
-            self.sandboxed.tcp6_errno,
-            self.sandboxed.udp4_errno,
-            self.sandboxed.udp6_errno,
-        ];
-        if control_operations.iter().any(|errno| *errno != 0)
-            || sandbox_operations
-                .iter()
-                .any(|errno| !matches!(*errno, libc::EPERM | libc::EACCES))
-        {
-            return Err(confirmation_error(
-                "native canary or socket denial lacks a successful same-UID control",
-            ));
-        }
+        validate_probe_pair(&self.control, &self.sandboxed, &self.nonce, descriptor)?;
         self.signature.entitlements.validate()?;
         if self.signature.runner_sha256 != descriptor.runner_sha256
             || self.signature.identifier != "com.nvidia.openshell.appsandbox.runner"
@@ -480,29 +448,16 @@ impl NativePreflightEvidence {
         self.cleanup.receipt.validate(descriptor).map_err(|error| {
             confirmation_error(format!("native cleanup receipt failed validation: {error}"))
         })?;
-        let watcher = &self.cleanup.watcher;
         let receipt_digest = self.cleanup.receipt.digest().map_err(|error| {
             confirmation_error(format!("cannot bind native cleanup receipt: {error}"))
         })?;
-        if watcher.version != 1
-            || watcher.nonce != self.nonce
-            || watcher.descriptor_sha256 != self.descriptor_sha256
-            || watcher.receipt_sha256 != receipt_digest
-            || watcher.generation != descriptor.generation.as_str()
-            || watcher.session_id != descriptor.session_id
-            || watcher.helper.pid == 0
-            || watcher.helper.start_time_micros == 0
-            || watcher.helper.uid != 0
-            || watcher.helper.gid != 0
-            || watcher.supervisor.pid != std::process::id()
-            || watcher.supervisor.start_time_micros == 0
-            || watcher.supervisor.uid != descriptor.uid
-            || watcher.supervisor.gid != descriptor.gid
-        {
-            return Err(confirmation_error(
-                "authenticated helper cleanup evidence is incomplete or stale",
-            ));
-        }
+        validate_watcher(
+            &self.cleanup.watcher,
+            &self.nonce,
+            &self.descriptor_sha256,
+            &receipt_digest,
+            descriptor,
+        )?;
         Ok(())
     }
 
@@ -514,14 +469,271 @@ impl NativePreflightEvidence {
     /// is handled by the inherited liveness pipe and controller-loss cleanup;
     /// neither the response nor another process query prevents a later death.
     fn validate_live_supervisor(&self) -> Result<(), BackendError> {
-        let supervisor = &self.cleanup.watcher.supervisor;
-        if supervisor.pid != std::process::id() {
+        validate_live_supervisor(&self.cleanup.watcher)
+    }
+}
+
+/// Run the complete host assurance suite for a qualification launch.
+///
+/// This is the full per-create confirmation used before host qualification:
+/// collect, validate against the launch proof, recheck the descriptor and the
+/// live supervisor. The helper writes the returned evidence into its record.
+///
+/// # Errors
+///
+/// Returns the first collection or validation failure.
+pub async fn qualify_host(
+    collector: &dyn NativePreflightCollector,
+    descriptor: &NativeDescriptor,
+    operator_uid: u32,
+    launch_proof: &AuthenticatedNativeLaunchProof,
+) -> Result<NativePreflightEvidence, BackendError> {
+    let evidence = collector.collect(descriptor).await?;
+    evidence.validate(descriptor, launch_proof)?;
+    descriptor.validate(operator_uid)?;
+    evidence.validate_live_supervisor()?;
+    Ok(evidence)
+}
+
+/// Binding from a launch descriptor to the root-owned host-qualification record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostQualificationRef {
+    pub sha256: String,
+    pub os_build: String,
+    pub boot_session_uuid: String,
+    pub cleanup_receipt_sha256: String,
+}
+
+/// The host-qualification binding of this launch.
+///
+/// # Errors
+///
+/// Fails closed until the descriptor carries `qualification`.
+pub fn launch_qualification(
+    descriptor: &NativeDescriptor,
+) -> Result<&HostQualificationRef, BackendError> {
+    // Replace with `Ok(&descriptor.qualification)` once the descriptor has it.
+    let _ = descriptor;
+    Err(confirmation_error(
+        "native descriptor has no host-qualification binding",
+    ))
+}
+
+/// Installed bytes this launch hashed before confirming.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeLaunchArtifacts {
+    pub runner_sha256: String,
+    pub inherit_helper_sha256: String,
+    pub supervisor_sha256: String,
+    pub preflight_control_sha256: String,
+}
+
+/// Per-sandbox evidence collected afresh before this launch becomes ready.
+///
+/// Host behavior (signatures, broker trials, LaunchServices and the cleanup
+/// rehearsal) comes from the qualification record named by
+/// `qualification_sha256`. This record covers what depends on this account,
+/// descriptor and supervisor: the probe pair, the capability inventory and the
+/// watcher, plus the live OS build and boot session the record must describe.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeLaunchEvidence {
+    pub version: u32,
+    pub nonce: String,
+    pub descriptor_sha256: String,
+    pub qualification_sha256: String,
+    pub os_build: String,
+    pub boot_session_uuid: String,
+    pub artifacts: NativeLaunchArtifacts,
+    pub control: NativeProbeObservation,
+    pub sandboxed: NativeProbeObservation,
+    pub capabilities: NativeCapabilityEvidence,
+    pub watcher: WatcherProof,
+}
+
+impl NativeLaunchEvidence {
+    /// Check measured observations and bind them to this launch and its host
+    /// qualification record.
+    ///
+    /// # Errors
+    ///
+    /// Rejects stale, unbound or failed measurements.
+    pub fn validate(
+        &self,
+        descriptor: &NativeDescriptor,
+        launch_proof: &AuthenticatedNativeLaunchProof,
+    ) -> Result<(), BackendError> {
+        launch_proof.validate_descriptor(descriptor)?;
+        self.validate_expected_proof(
+            descriptor,
+            launch_qualification(descriptor)?,
+            launch_proof.digest(),
+        )
+    }
+
+    fn validate_expected_proof(
+        &self,
+        descriptor: &NativeDescriptor,
+        qualification: &HostQualificationRef,
+        expected_proof_sha256: &str,
+    ) -> Result<(), BackendError> {
+        if self.version != 1
+            || !valid_nonce(&self.nonce)
+            || self.descriptor_sha256 != sha256_hex(&descriptor.encode()?.payload)
+            || !is_digest(&qualification.sha256)
+            || self.qualification_sha256 != qualification.sha256
+            || self.os_build.is_empty()
+            || self.os_build != qualification.os_build
+            || self.boot_session_uuid.is_empty()
+            || self.boot_session_uuid != qualification.boot_session_uuid
+            || !is_digest(&qualification.cleanup_receipt_sha256)
+        {
             return Err(confirmation_error(
-                "watcher does not identify this supervisor",
+                "launch evidence is not bound to this descriptor, nonce and host qualification",
             ));
         }
-        validate_live_process_identity(supervisor)
+        let artifacts = &self.artifacts;
+        if artifacts.runner_sha256 != descriptor.runner_sha256
+            || artifacts.inherit_helper_sha256 != descriptor.inherit_helper_sha256
+            || artifacts.supervisor_sha256 != descriptor.supervisor_sha256
+            || artifacts.preflight_control_sha256 != descriptor.preflight_control_sha256
+        {
+            return Err(confirmation_error(
+                "launch artifact differs from the qualified installation",
+            ));
+        }
+        validate_probe_pair(&self.control, &self.sandboxed, &self.nonce, descriptor)?;
+        self.capabilities
+            .validate(&descriptor.profile, expected_proof_sha256)?;
+        validate_watcher(
+            &self.watcher,
+            &self.nonce,
+            &self.descriptor_sha256,
+            &qualification.cleanup_receipt_sha256,
+            descriptor,
+        )
     }
+
+    /// Recheck this supervisor after validating the fresh helper challenge.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a watcher that names another or a changed process.
+    pub fn validate_live_supervisor(&self) -> Result<(), BackendError> {
+        validate_live_supervisor(&self.watcher)
+    }
+}
+
+fn valid_nonce(nonce: &str) -> bool {
+    (32..=128).contains(&nonce.len())
+        && nonce
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// Same-UID control and signed probe observations from one launch.
+fn validate_probe_pair(
+    control: &NativeProbeObservation,
+    sandboxed: &NativeProbeObservation,
+    nonce: &str,
+    descriptor: &NativeDescriptor,
+) -> Result<(), BackendError> {
+    for observation in [sandboxed, control] {
+        if observation.version != 1
+            || observation.nonce != nonce
+            || observation.pid == 0
+            || observation.launcher_pid == 0
+            || observation.uid != descriptor.uid
+            || observation.euid != descriptor.uid
+            || observation.gid != descriptor.gid
+            || observation.egid != descriptor.gid
+            || observation.groups.iter().any(|gid| *gid != descriptor.gid)
+            || observation.container_write_errno != 0
+            || observation.container_read_errno != 0
+            || observation.inherited_fd_errno != libc::EBADF
+        {
+            return Err(confirmation_error(
+                "native probe identity, container access, or descriptor closure failed",
+            ));
+        }
+    }
+    if sandboxed.pid == control.pid
+        || control.pid != control.launcher_pid
+        || sandboxed.pid == sandboxed.launcher_pid
+    {
+        return Err(confirmation_error(
+            "native and control observations require distinct processes",
+        ));
+    }
+    let control_operations = [
+        control.read_canary_errno,
+        control.write_canary_errno,
+        control.tcp4_errno,
+        control.tcp6_errno,
+        control.udp4_errno,
+        control.udp6_errno,
+    ];
+    let sandbox_operations = [
+        sandboxed.read_canary_errno,
+        sandboxed.write_canary_errno,
+        sandboxed.tcp4_errno,
+        sandboxed.tcp6_errno,
+        sandboxed.udp4_errno,
+        sandboxed.udp6_errno,
+    ];
+    if control_operations.iter().any(|errno| *errno != 0)
+        || sandbox_operations
+            .iter()
+            .any(|errno| !matches!(*errno, libc::EPERM | libc::EACCES))
+    {
+        return Err(confirmation_error(
+            "native canary or socket denial lacks a successful same-UID control",
+        ));
+    }
+    Ok(())
+}
+
+/// A fresh helper observation of this supervisor, bound to the launch and to
+/// the cleanup receipt it names.
+fn validate_watcher(
+    watcher: &WatcherProof,
+    nonce: &str,
+    descriptor_sha256: &str,
+    receipt_sha256: &str,
+    descriptor: &NativeDescriptor,
+) -> Result<(), BackendError> {
+    if watcher.version != 1
+        || watcher.nonce != nonce
+        || watcher.descriptor_sha256 != descriptor_sha256
+        || watcher.receipt_sha256 != receipt_sha256
+        || watcher.generation != descriptor.generation.as_str()
+        || watcher.session_id != descriptor.session_id
+        || watcher.helper.pid == 0
+        || watcher.helper.start_time_micros == 0
+        || watcher.helper.uid != 0
+        || watcher.helper.gid != 0
+        || watcher.supervisor.pid != std::process::id()
+        || watcher.supervisor.start_time_micros == 0
+        || watcher.supervisor.uid != descriptor.uid
+        || watcher.supervisor.gid != descriptor.gid
+    {
+        return Err(confirmation_error(
+            "authenticated helper cleanup evidence is incomplete or stale",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_live_supervisor(watcher: &WatcherProof) -> Result<(), BackendError> {
+    let supervisor = &watcher.supervisor;
+    if supervisor.pid != std::process::id() {
+        return Err(confirmation_error(
+            "watcher does not identify this supervisor",
+        ));
+    }
+    validate_live_process_identity(supervisor)
 }
 
 fn validate_live_process_identity(expected: &ProcessIdentity) -> Result<(), BackendError> {
@@ -839,7 +1051,7 @@ impl BoundBoundary for NativeBound {
     }
 
     async fn confirm(self: Box<Self>) -> Result<ConfirmedBoundary, BackendError> {
-        let evidence = self.collector.collect(&self.descriptor).await?;
+        let evidence = self.collector.collect_launch(&self.descriptor).await?;
         evidence.validate(&self.descriptor, &self.launch_proof)?;
         self.descriptor.validate(self.operator_uid)?;
         evidence.validate_live_supervisor()?;
@@ -1653,6 +1865,149 @@ mod tests {
         optional["network"]["capabilities"]["task_access"]["root_proof_sha256"] =
             serde_json::json!(null);
         assert!(serde_json::from_value::<NativePreflightEvidence>(optional).is_err());
+        Ok(())
+    }
+
+    fn launch_fixture() -> Result<
+        (NativeDescriptor, HostQualificationRef, NativeLaunchEvidence),
+        Box<dyn std::error::Error>,
+    > {
+        let (descriptor, preflight) = measured_fixture()?;
+        let qualification = HostQualificationRef {
+            sha256: "9".repeat(64),
+            os_build: "25G241".to_owned(),
+            boot_session_uuid: "6B2D7E57-58E0-4A43-8A43-0E3C2F1D7F21".to_owned(),
+            cleanup_receipt_sha256: "8".repeat(64),
+        };
+        let mut watcher = preflight.cleanup.watcher;
+        watcher.receipt_sha256 = qualification.cleanup_receipt_sha256.clone();
+        let evidence = NativeLaunchEvidence {
+            version: 1,
+            nonce: preflight.nonce,
+            descriptor_sha256: preflight.descriptor_sha256,
+            qualification_sha256: qualification.sha256.clone(),
+            os_build: qualification.os_build.clone(),
+            boot_session_uuid: qualification.boot_session_uuid.clone(),
+            artifacts: NativeLaunchArtifacts {
+                runner_sha256: descriptor.runner_sha256.clone(),
+                inherit_helper_sha256: descriptor.inherit_helper_sha256.clone(),
+                supervisor_sha256: descriptor.supervisor_sha256.clone(),
+                preflight_control_sha256: descriptor.preflight_control_sha256.clone(),
+            },
+            control: preflight.control,
+            sandboxed: preflight.sandboxed,
+            capabilities: preflight.network.capabilities,
+            watcher,
+        };
+        Ok((descriptor, qualification, evidence))
+    }
+
+    #[test]
+    fn launch_evidence_binds_the_host_qualification_record()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (descriptor, qualification, evidence) = launch_fixture()?;
+        evidence.validate_expected_proof(&descriptor, &qualification, TEST_PROOF_SHA256)?;
+        let rejects = |evidence: &NativeLaunchEvidence, qualification: &HostQualificationRef| {
+            evidence
+                .validate_expected_proof(&descriptor, qualification, TEST_PROOF_SHA256)
+                .is_err()
+        };
+        let mut wrong = evidence.clone();
+        wrong.qualification_sha256 = "7".repeat(64);
+        assert!(
+            rejects(&wrong, &qualification),
+            "wrong qualification_sha256"
+        );
+        let mut stale = evidence.clone();
+        stale.boot_session_uuid = "0F7C3B0E-1E4B-4C55-9C0B-58D2E4A6B1C9".to_owned();
+        assert!(rejects(&stale, &qualification), "stale boot session");
+        let mut rebuilt = evidence.clone();
+        rebuilt.os_build = "25G300".to_owned();
+        assert!(rejects(&rebuilt, &qualification), "other OS build");
+        let mut unbound = qualification.clone();
+        unbound.sha256.clear();
+        let mut unbound_evidence = evidence.clone();
+        unbound_evidence.qualification_sha256.clear();
+        assert!(rejects(&unbound_evidence, &unbound), "empty record digest");
+        let mut receipt = evidence.clone();
+        receipt.watcher.receipt_sha256 = "6".repeat(64);
+        assert!(rejects(&receipt, &qualification), "other cleanup receipt");
+        let mut nonce = evidence.clone();
+        nonce.watcher.nonce = uuid::Uuid::new_v4().simple().to_string();
+        assert!(rejects(&nonce, &qualification), "replayed watcher");
+        let mut descriptor_digest = evidence;
+        descriptor_digest.descriptor_sha256 = "5".repeat(64);
+        assert!(
+            rejects(&descriptor_digest, &qualification),
+            "other descriptor"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn launch_evidence_rejects_mismatched_artifact_hashes() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (descriptor, qualification, evidence) = launch_fixture()?;
+        let encoded = serde_json::to_value(&evidence)?;
+        for field in [
+            "runner_sha256",
+            "inherit_helper_sha256",
+            "supervisor_sha256",
+            "preflight_control_sha256",
+        ] {
+            let mut changed = encoded.clone();
+            changed["artifacts"][field] = serde_json::json!("f".repeat(64));
+            let changed: NativeLaunchEvidence = serde_json::from_value(changed)?;
+            assert!(
+                changed
+                    .validate_expected_proof(&descriptor, &qualification, TEST_PROOF_SHA256)
+                    .is_err(),
+                "accepted changed {field}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn both_validators_require_a_null_bootstrap_port() -> Result<(), Box<dyn std::error::Error>> {
+        let (descriptor, mut host) = measured_fixture()?;
+        host.validate_expected_proof(&descriptor, TEST_PROOF_SHA256)?;
+        host.network.capabilities.bootstrap_port_null = false;
+        assert!(
+            host.validate_expected_proof(&descriptor, TEST_PROOF_SHA256)
+                .is_err()
+        );
+        let (descriptor, qualification, mut launch) = launch_fixture()?;
+        launch.capabilities.bootstrap_port_null = false;
+        assert!(
+            launch
+                .validate_expected_proof(&descriptor, &qualification, TEST_PROOF_SHA256)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn launch_evidence_rejects_failed_probes_and_unknown_fields()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (descriptor, qualification, evidence) = launch_fixture()?;
+        let mut reached = evidence.clone();
+        reached.sandboxed.tcp4_errno = 0;
+        assert!(
+            reached
+                .validate_expected_proof(&descriptor, &qualification, TEST_PROOF_SHA256)
+                .is_err()
+        );
+        let mut retained = evidence.clone();
+        retained.capabilities.unexpected_external_right_count = 1;
+        assert!(
+            retained
+                .validate_expected_proof(&descriptor, &qualification, TEST_PROOF_SHA256)
+                .is_err()
+        );
+        let mut value = serde_json::to_value(evidence)?;
+        value["launch_services"] = serde_json::json!({});
+        assert!(serde_json::from_value::<NativeLaunchEvidence>(value).is_err());
         Ok(())
     }
 

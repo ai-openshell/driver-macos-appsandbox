@@ -82,6 +82,8 @@ jobs:
           tar --no-mac-metadata -czf "$RELEASE_NAME.tar.gz" "$RELEASE_NAME"
           shasum -a 256 "$RELEASE_NAME/artifacts-sha256.txt" | cut -c 1-64 > "$RELEASE_NAME.manifest-sha256"
           shasum -a 256 "$RELEASE_NAME.tar.gz" > "$RELEASE_NAME.tar.gz.sha256"
+          cp "$GITHUB_WORKSPACE/scripts/helper-admin.sh" helper-admin.sh
+          shasum -a 256 helper-admin.sh | cut -c 1-64 > helper-admin.sh.sha256
 
       # A draft lets a maintainer review the notes and assets before publishing.
       - name: Upload to a draft GitHub release
@@ -91,8 +93,10 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
             --title "$GITHUB_REF_NAME" \
-            --notes "Installation manifest SHA-256: $(cat "$RELEASE_NAME.manifest-sha256")" \
-            "$RELEASE_NAME.tar.gz" "$RELEASE_NAME.tar.gz.sha256" "$RELEASE_NAME.manifest-sha256"
+            --notes "$(printf 'Installation manifest SHA-256: %s\nhelper-admin.sh SHA-256: %s\n' \
+              "$(cat "$RELEASE_NAME.manifest-sha256")" "$(cat helper-admin.sh.sha256)")" \
+            "$RELEASE_NAME.tar.gz" "$RELEASE_NAME.tar.gz.sha256" "$RELEASE_NAME.manifest-sha256" \
+            helper-admin.sh helper-admin.sh.sha256
 
       - name: Remove signing material
         if: always()

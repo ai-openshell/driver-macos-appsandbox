@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+
+Per-user LaunchAgent for the OpenShell v0.1.3 gateway with the App Sandbox
+compute driver. scripts/setup-operator.fish fills the @...@ placeholders. The
+XDG variables keep the gateway database and state apart from any other local
+gateway. The log wrapper matches the driver agent's.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.nvidia.openshell.appsandbox.gateway</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>log=$1; shift; if [ -f "$log" ] &amp;&amp; [ "$(/usr/bin/stat -f %z "$log")" -gt 10485760 ]; then /bin/mv -f "$log" "$log.1"; fi; exec "$@" &gt;&gt;"$log" 2&gt;&amp;1</string>
+    <string>openshell-gateway</string>
+    <string>@LOG_DIR@/gateway.log</string>
+    <string>@GATEWAY_BIN@</string>
+    <string>--config</string>
+    <string>@STATE_DIR@/gateway.toml</string>
+    <string>--compute-driver</string>
+    <string>appsandbox</string>
+    <string>--compute-driver-socket</string>
+    <string>@COMPUTE_SOCKET@</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>RUST_LOG</key>
+    <string>info</string>
+    <key>XDG_CONFIG_HOME</key>
+    <string>@STATE_DIR@/gateway/config</string>
+    <key>XDG_DATA_HOME</key>
+    <string>@STATE_DIR@/gateway/data</string>
+    <key>XDG_STATE_HOME</key>
+    <string>@STATE_DIR@/gateway/state</string>
+    <key>XDG_CACHE_HOME</key>
+    <string>@STATE_DIR@/gateway/cache</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>Umask</key>
+  <integer>63</integer>
+</dict>
+</plist>

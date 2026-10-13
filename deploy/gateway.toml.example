@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# OpenShell v0.1.3 gateway for the App Sandbox compute driver.
+# scripts/setup-operator.fish fills the @...@ placeholders. TLS_DIR is the
+# output of `openshell-gateway generate-certs --output-dir`. Keep the
+# resource admission tables equal to the driver's --resource-admission-config
+# in deploy/com.nvidia.openshell.appsandbox.driver.plist.
+
+[openshell]
+version = 2
+
+[openshell.gateway]
+name = "appsandbox"
+compute_driver = "appsandbox"
+bind_address = "127.0.0.1:@PORT@"
+guest_tls_ca = "@TLS_DIR@/ca.crt"
+
+[openshell.gateway.tls]
+cert_path = "@TLS_DIR@/server/tls.crt"
+key_path = "@TLS_DIR@/server/tls.key"
+client_ca_path = "@TLS_DIR@/ca.crt"
+
+[openshell.gateway.mtls_auth]
+enabled = true
+
+[openshell.gateway.gateway_jwt]
+signing_key_path = "@TLS_DIR@/jwt/signing.pem"
+public_key_path = "@TLS_DIR@/jwt/public.pem"
+kid_path = "@TLS_DIR@/jwt/kid"
+gateway_id = "appsandbox"
+
+[openshell.drivers.appsandbox]
+socket_path = "@COMPUTE_SOCKET@"
+allow_driver_config = false
+
+[openshell.drivers.appsandbox.resource_admission]
+enabled = true
+
+[openshell.drivers.appsandbox.resource_admission.required_labels]
+"openshell.ai/sandbox-attachable" = "true"
+"openshell.ai/sandbox-attachable-workspace" = "${workspace}"

@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: Apache-2.0
+
+Per-user LaunchAgent for the operator's compute driver. It runs the driver from
+the protected installation so the driver and helper versions cannot drift.
+scripts/setup-operator.fish fills the @...@ placeholders. launchd keeps the log
+open, so the wrapper rotates a log over 10 MiB when the job starts and then
+execs the driver in place. The admission JSON must equal the gateway's
+resource admission tables in deploy/gateway.toml.example.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.nvidia.openshell.appsandbox.driver</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>log=$1; shift; if [ -f "$log" ] &amp;&amp; [ "$(/usr/bin/stat -f %z "$log")" -gt 10485760 ]; then /bin/mv -f "$log" "$log.1"; fi; exec "$@" &gt;&gt;"$log" 2&gt;&amp;1</string>
+    <string>openshell-driver-appsandbox</string>
+    <string>@LOG_DIR@/driver.log</string>
+    <string>/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/openshell-driver-appsandbox</string>
+    <string>--bind-socket</string>
+    <string>@COMPUTE_SOCKET@</string>
+    <string>--helper-socket</string>
+    <string>/private/var/lib/os-asb/run/control.sock</string>
+    <string>--state-dir</string>
+    <string>@STATE_DIR@/driver</string>
+    <string>--resource-admission-config</string>
+    <string>{"allow_driver_config":false,"resource_admission":{"enabled":true,"required_labels":{"openshell.ai/sandbox-attachable":"true","openshell.ai/sandbox-attachable-workspace":"${workspace}"}}}</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>RUST_LOG</key>
+    <string>info</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>Umask</key>
+  <integer>63</integer>
+</dict>
+</plist>

@@ -1,6 +1,6 @@
 #!/usr/bin/env fish
 
-# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 # Run every check that needs no root, installed helper, service or network:
@@ -50,7 +50,7 @@ and "$build/native_launch_proof_source" "$root/tests/fixtures/native-launch-proo
 or exit 1
 printf '%s\n' 'C and Objective-C source tests passed.'
 
-for name in test-install-artifacts test-install-bundle-modes test-install-manifest test-install-parent-guard
+for name in test-install-admin test-install-artifacts test-install-bundle-modes test-install-deploy test-install-manifest test-install-parent-guard
     fish "$root/scripts/$name.fish"
     or exit 1
 end

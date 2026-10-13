@@ -3047,7 +3047,8 @@ impl Engine {
                 && DedicatedUid::new(lease.account.uid, engine.config.operator_uid)
                     .ok()
                     .and_then(|uid| uid::inspect_uid_processes(uid).ok())
-                    .is_some_and(|processes| processes.is_empty());
+                    .is_some_and(|processes| processes.is_empty())
+                && engine.remove_runtime(&lease).is_ok();
             if stopped_and_empty
                 || (previous != Phase::AccountPending
                     && crate::account::verify(&lease.account).is_ok()
@@ -3154,7 +3155,7 @@ impl Engine {
             }
             Request::Delete(target) => {
                 let recovered = self.recover_completed_removal(&target);
-                complete_delete_request(recovered, || {
+                let response = complete_delete_request(recovered, || {
                     self.stop(&target)?;
                     if let Some(mut lease) = self.target(&target)?
                         && lease.phase != Phase::Retired
@@ -3170,7 +3171,14 @@ impl Engine {
                         self.leases.insert(lease.sandbox_id.clone(), lease);
                     }
                     Ok(())
-                })
+                })?;
+                // A retry of Delete repeats this for a lease that is already Retired.
+                if let Some(lease) = self.target(&target)?
+                    && lease.phase == Phase::Retired
+                {
+                    self.remove_runtime(&lease)?;
+                }
+                Ok(response)
             }
         }
     }
@@ -3386,15 +3394,7 @@ impl Engine {
         // Authenticate before entering the dedicated bootstrap namespace. The
         // immutable inherited slot is checked again by the root proof writer.
         authenticate_system_taskgated()?;
-        // sockaddr_un.sun_path is short on Darwin. Keep runtime sockets under
-        // the short, root-owned control directory rather than the state path.
-        let lease_directory = self
-            .config
-            .socket
-            .parent()
-            .ok_or_else(|| Status::failed_precondition("socket has no parent"))?
-            .join("leases")
-            .join(lease.account.uid.to_string());
+        let lease_directory = runtime_directory(&self.config, lease.account.uid)?;
         if !lease_directory.exists() {
             create_directory(&lease_directory, lease.account.gid, 0o750)?;
         }
@@ -3659,6 +3659,17 @@ impl Engine {
             &lease.account,
             &CleanupAuthority::for_lease(lease),
             self.fence()?,
+        )?;
+        // No process of the lease UID remains to read its launch copies.
+        self.remove_runtime(lease)
+    }
+
+    /// Remove every launch directory of the lease UID. The lease itself keeps
+    /// the descriptor and cleanup receipt; these files are only launch inputs.
+    fn remove_runtime(&self, lease: &Lease) -> Result<(), Status> {
+        remove_runtime_directory(
+            &runtime_directory(&self.config, lease.account.uid)?,
+            |path| crate::account::protected_path(path, true),
         )
     }
 
@@ -3860,6 +3871,32 @@ async fn serve_assurance(pending: PendingAssurance, engine: Arc<LeaseSlot<Engine
             }
         });
     }
+}
+
+// sockaddr_un.sun_path is short on Darwin, so launch runtimes live under the
+// short, root-owned control socket directory rather than the state path.
+fn runtime_directory(config: &HelperConfig, uid: u32) -> Result<PathBuf, Status> {
+    Ok(config
+        .socket
+        .parent()
+        .ok_or_else(|| Status::failed_precondition("socket has no parent"))?
+        .join("leases")
+        .join(uid.to_string()))
+}
+
+/// Remove a launch runtime tree, which holds a copy of the gateway client key.
+fn remove_runtime_directory(
+    path: &Path,
+    protected: impl FnOnce(&Path) -> Result<(), Status>,
+) -> Result<(), Status> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(io_status("inspect lease runtime directory")(error)),
+    }
+    protected(path)?;
+    // remove_dir_all unlinks symlinks inside the tree without following them.
+    std::fs::remove_dir_all(path).map_err(io_status("remove lease runtime directory"))
 }
 
 fn container_path(account: &crate::account::AccountLease) -> PathBuf {
@@ -6064,6 +6101,30 @@ mod tests {
             child_still_running,
             "test child must outlive acknowledgment"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn runtime_directory_removal_deletes_key_copies_without_following_links()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let outside = root.path().join("outside");
+        std::fs::write(&outside, b"keep")?;
+        let runtime = root.path().join("leases").join("62000");
+        let generation = runtime.join("0123456789abcdef");
+        std::fs::create_dir_all(generation.join("run"))?;
+        std::fs::write(generation.join("client.key"), b"private")?;
+        std::os::unix::fs::symlink(&outside, generation.join("run").join("link"))?;
+
+        let refused =
+            remove_runtime_directory(&runtime, |_| Err(Status::permission_denied("unprotected")));
+        assert!(refused.is_err() && generation.join("client.key").exists());
+
+        remove_runtime_directory(&runtime, |_| Ok(()))?;
+        assert!(!runtime.exists());
+        assert_eq!(std::fs::read(&outside)?, b"keep");
+        // Missing runtimes are already removed and never reach the check.
+        remove_runtime_directory(&runtime, |_| Err(Status::internal("checked")))?;
         Ok(())
     }
 

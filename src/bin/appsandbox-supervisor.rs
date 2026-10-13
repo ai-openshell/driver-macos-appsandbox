@@ -20,9 +20,11 @@ mod platform {
     use clap::Parser;
     use miette::{IntoDiagnostic as _, Result, WrapErr as _, miette};
     use openshell_core::sandbox_env;
-    use openshell_driver_appsandbox::backend::AppSandboxBackendFactory;
-    use openshell_driver_appsandbox::descriptor::BACKEND_NAME;
-    use openshell_driver_appsandbox::helper::{self, SupervisorLaunchConfig};
+    use openshell_driver_appsandbox::backend::{
+        AppSandboxBackendFactory, NativePreflightEvidence, qualify_host,
+    };
+    use openshell_driver_appsandbox::descriptor::{BACKEND_NAME, NativeDescriptor};
+    use openshell_driver_appsandbox::helper::{self, HelperCleanupConfig, SupervisorLaunchConfig};
     use openshell_driver_appsandbox::launch_proof::{
         AuthenticatedNativeLaunchProof, SUPERVISOR_PROOF_FD,
     };
@@ -42,6 +44,39 @@ mod platform {
 
     const MAX_LAUNCH_BYTES: u64 = 1024 * 1024;
     const MAX_COMMAND_BYTES: usize = 128 * 1024;
+    const LAUNCH_VERSION: u32 = 3;
+
+    /// What the helper launched this supervisor to do.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum LaunchMode {
+        /// Run a workload for the gateway.
+        Sandbox,
+        /// Run the host assurance suite once, report it, and exit.
+        #[expect(
+            dead_code,
+            reason = "constructed once the launch document carries its mode"
+        )]
+        Qualify,
+    }
+
+    fn launch_mode(config: &SupervisorLaunchConfig) -> LaunchMode {
+        // Replace with `config.mode` once the launch document carries it.
+        let _ = config;
+        LaunchMode::Sandbox
+    }
+
+    /// Send qualification evidence to the helper over the assurance socket.
+    async fn submit_qualification(
+        cleanup: &HelperCleanupConfig,
+        descriptor: &NativeDescriptor,
+        evidence: &NativePreflightEvidence,
+    ) -> Result<()> {
+        // Replace with the helper's assurance-socket client once it exists.
+        let _ = (cleanup, descriptor, evidence);
+        Err(miette!(
+            "this helper cannot receive host qualification evidence"
+        ))
+    }
 
     #[derive(Parser)]
     #[command(about = "OpenShell native App Sandbox supervisor")]
@@ -328,7 +363,7 @@ mod platform {
     }
 
     fn validate_launch(config: &SupervisorLaunchConfig) -> Result<DedicatedUid> {
-        if config.version != 2 {
+        if config.version != LAUNCH_VERSION {
             return Err(miette!("unsupported supervisor launch version"));
         }
         if !config.system_taskgated_authenticated {
@@ -340,6 +375,25 @@ mod platform {
         verify_current_credentials(uid, config.expected_gid).into_diagnostic()?;
         validate_parent(config)?;
         validate_cleanup_source(config)?;
+        for path in [&config.health_socket_path, &config.main_exit_marker] {
+            runtime_output(path, config.expected_uid, config.expected_gid)?;
+        }
+        match launch_mode(config) {
+            // Qualification never contacts the gateway, so it gets no credentials.
+            LaunchMode::Qualify => {
+                if config.tls_ca.is_some() || config.tls_cert.is_some() || config.tls_key.is_some()
+                {
+                    return Err(miette!(
+                        "host qualification must not receive gateway mTLS files"
+                    ));
+                }
+            }
+            LaunchMode::Sandbox => validate_gateway_launch(config)?,
+        }
+        Ok(uid)
+    }
+
+    fn validate_gateway_launch(config: &SupervisorLaunchConfig) -> Result<()> {
         if !config.endpoint.starts_with("https://") {
             return Err(miette!(
                 "native supervisor requires an HTTPS gateway endpoint"
@@ -390,13 +444,10 @@ mod platform {
         {
             protected_file(path, config.expected_gid)?;
         }
-        for path in [&config.health_socket_path, &config.main_exit_marker] {
-            runtime_output(path, config.expected_uid, config.expected_gid)?;
-        }
         if let Some(path) = &config.ssh_socket_path {
             runtime_output(path, config.expected_uid, config.expected_gid)?;
         }
-        Ok(uid)
+        Ok(())
     }
 
     /// Discard ambient supervisor settings before any other thread exists.
@@ -462,15 +513,10 @@ mod platform {
         .transpose()
     }
 
-    async fn supervise(
-        config: SupervisorLaunchConfig,
-        launch_proof: AuthenticatedNativeLaunchProof,
-    ) -> Result<i32> {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let descriptor = config
-            .descriptor
-            .encode()
-            .map_err(|error| miette!(error.to_string()))?;
+    fn preflight_collector(
+        config: &SupervisorLaunchConfig,
+        launch_proof: &AuthenticatedNativeLaunchProof,
+    ) -> Result<Arc<LocalPreflightCollector>> {
         let runtime_directory = config
             .health_socket_path
             .parent()
@@ -485,7 +531,7 @@ mod platform {
             )),
             runtime_directory.clone(),
         ));
-        let collector = Arc::new(
+        Ok(Arc::new(
             LocalPreflightCollector::new(
                 config.operator_uid,
                 runtime_directory,
@@ -493,7 +539,38 @@ mod platform {
                 launch_proof.clone(),
             )
             .map_err(|error| miette!(error.to_string()))?,
-        );
+        ))
+    }
+
+    /// Run the full assurance suite, hand the evidence to the helper and exit.
+    /// This mode never contacts the gateway and never starts a workload.
+    async fn qualify(
+        config: SupervisorLaunchConfig,
+        launch_proof: AuthenticatedNativeLaunchProof,
+    ) -> Result<i32> {
+        let collector = preflight_collector(&config, &launch_proof)?;
+        let evidence = qualify_host(
+            collector.as_ref(),
+            &config.descriptor,
+            config.operator_uid,
+            &launch_proof,
+        )
+        .await
+        .map_err(|error| miette!("host qualification failed: {error}"))?;
+        submit_qualification(&config.cleanup, &config.descriptor, &evidence).await?;
+        Ok(0)
+    }
+
+    async fn supervise(
+        config: SupervisorLaunchConfig,
+        launch_proof: AuthenticatedNativeLaunchProof,
+    ) -> Result<i32> {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let descriptor = config
+            .descriptor
+            .encode()
+            .map_err(|error| miette!(error.to_string()))?;
+        let collector = preflight_collector(&config, &launch_proof)?;
         let factory = AppSandboxBackendFactory::new(
             config.descriptor.clone(),
             config.operator_uid,
@@ -607,7 +684,10 @@ mod platform {
             .enable_all()
             .build()
             .into_diagnostic()?;
-        let result = runtime.block_on(supervise(config, launch_proof));
+        let result = match launch_mode(&config) {
+            LaunchMode::Sandbox => runtime.block_on(supervise(config, launch_proof)),
+            LaunchMode::Qualify => runtime.block_on(qualify(config, launch_proof)),
+        };
         // A finished main process can leave detached descendants. Terminate
         // the dedicated account on every supervisor exit, including errors.
         kill_own_uid_peers(uid).into_diagnostic()?;

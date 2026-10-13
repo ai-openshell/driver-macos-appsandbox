@@ -2307,6 +2307,15 @@ fn gateway_server_name(endpoint: &str) -> Result<String, Status> {
     Ok(host.to_owned())
 }
 
+/// Whether a gateway host is this machine. Remote gateways are supported, but
+/// every supervisor authenticates to one with the helper's client certificate.
+fn loopback_host(host: &str) -> bool {
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 /// Pin the already-installed programs and credentials into root configuration.
 ///
 /// This installer entry point does not start services or create accounts. It
@@ -2323,6 +2332,12 @@ pub fn configure(operator_uid: u32, gateway_endpoint: &str) -> Result<(), Status
         return Err(Status::invalid_argument("operator UID is not eligible"));
     }
     let tls_server_name = gateway_server_name(gateway_endpoint)?;
+    if !loopback_host(&tls_server_name) {
+        eprintln!(
+            "appsandbox-helper: warning: gateway endpoint {gateway_endpoint} is not loopback; \
+             every supervisor authenticates to it with the helper's client certificate"
+        );
+    }
     let install = Path::new(INSTALL_ROOT);
     let credentials = Path::new("/Library/Application Support/OpenShellAppSandbox/tls");
     let artifact = |path: PathBuf, executable: bool| -> Result<TrustedArtifact, Status> {
@@ -4905,6 +4920,9 @@ pub async fn serve(config: HelperConfig) -> Result<(), Status> {
     // A daemon outside the qualified system signing-service contract must not
     // expose a listener that could accept a native launch request.
     authenticate_system_taskgated()?;
+    if !loopback_host(&config.tls_server_name) {
+        tracing::warn!(endpoint = %config.endpoint, "gateway endpoint is not loopback");
+    }
     let socket = config.socket.clone();
     let operator_uid = config.operator_uid;
     let engine = tokio::task::spawn_blocking(move || Engine::open(config))
@@ -5787,13 +5805,19 @@ mod tests {
 
     #[test]
     fn gateway_endpoint_accepts_only_https_host_and_port() -> Result<(), Status> {
-        for (endpoint, server_name) in [
-            ("https://localhost:18780", "localhost"),
-            ("https://127.0.0.1:8443", "127.0.0.1"),
-            ("https://[::1]:8443", "::1"),
-            ("https://gateway.example.com", "gateway.example.com"),
+        for (endpoint, server_name, loopback) in [
+            ("https://localhost:18780", "localhost", true),
+            ("https://127.0.0.1:8443", "127.0.0.1", true),
+            ("https://[::1]:8443", "::1", true),
+            ("https://gateway.example.com", "gateway.example.com", false),
+            (
+                "https://127.0.0.1.example.com",
+                "127.0.0.1.example.com",
+                false,
+            ),
         ] {
             assert_eq!(gateway_server_name(endpoint)?, server_name);
+            assert_eq!(loopback_host(server_name), loopback, "{endpoint}");
         }
         for endpoint in [
             "",

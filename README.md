@@ -196,7 +196,7 @@ A driver must not be older than its helper. This release writes helper leases an
   - a watcher challenge that proves the helper watches this supervisor;
   - the live OS build and boot session against the record.
 - **LaunchServices: unreachable, not measured.** A dedicated account has no GUI domain, so launchd refuses the unsandboxed control with error 125, and the sandbox's LaunchServices rule is not measured. The claim rests on the mandatory null bootstrap port. If a future macOS lets the account launch apps, qualification measures the rule and records `measured_denied`.
-- **Gateway credential.** Each supervisor gets a copy of the helper's client certificate and key, which are deleted after the sandbox stops. Without OIDC on the gateway, any CA-signed client certificate authenticates as a full user, so code that escapes into a supervisor account gets user access to the gateway.
+- **Gateway credential.** Each supervisor gets a copy of the helper's client certificate and key, which are deleted after the sandbox stops. Without OIDC on the gateway, any CA-signed client certificate authenticates as a full user, so code that escapes into a supervisor account gets user access to the gateway. `--gateway-endpoint` may name a remote host; `configure` and the helper log a warning when it is not loopback, because every supervisor authenticates to that host with this certificate.
 - **Root install.** `helper-admin.sh` runs under `/bin/sh` from a root-owned copy. It installs only a candidate that matches the reviewed manifest SHA-256.
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md), not in public issues.

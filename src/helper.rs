@@ -55,6 +55,12 @@ const IO_TIMEOUT: Duration = Duration::from_secs(15);
 // not hold one of the few control-socket slots for the full IO_TIMEOUT.
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(2);
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(180);
+// Pauses before the second and third attempts of a failed qualification.
+const QUALIFICATION_RETRY_DELAYS: [Duration; 2] =
+    [Duration::from_secs(30), Duration::from_secs(60)];
+// Before the operator logs in, launchd has no user/<operator> domain to
+// control the observer with. No create can arrive before that login.
+const OPERATOR_DOMAIN_WAIT: Duration = Duration::from_secs(600);
 const CONTROL_SOCKET: &str = "/private/var/lib/os-asb/run/control.sock";
 const INSTALL_ROOT: &str = "/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox";
 const HELPER_CONFIG_VERSION: u32 = 2;
@@ -2556,6 +2562,8 @@ fn qualify_domain_observer() -> Result<(), Status> {
     )))
 }
 
+const NO_OPERATOR_DOMAIN: &str = "system snapshot lacks the operator user-domain control";
+
 fn system_snapshot_users(stdout: &[u8], operator_uid: u32) -> Result<BTreeSet<u32>, &'static str> {
     // The client uses a one-MiB print buffer. A result near that ceiling cannot
     // establish completeness even when the helper's larger capture limit holds.
@@ -2665,9 +2673,24 @@ fn system_snapshot_users(stdout: &[u8], operator_uid: u32) -> Result<BTreeSet<u3
         return Err("system snapshot identity is incomplete");
     }
     if !users.contains(&operator_uid) {
-        return Err("system snapshot lacks the operator user-domain control");
+        return Err(NO_OPERATOR_DOMAIN);
     }
     Ok(users)
+}
+
+/// Wait, up to `OPERATOR_DOMAIN_WAIT`, for the operator's user domain. Any
+/// other snapshot result is left for the observer to judge.
+fn wait_for_operator_domain(operator_uid: u32, fence: &LeaseFence) -> Result<(), Status> {
+    let deadline = std::time::Instant::now() + OPERATOR_DOMAIN_WAIT;
+    loop {
+        let snapshot = launchctl_operation(LaunchctlOperation::PrintSystem, fence)?;
+        let absent =
+            system_snapshot_users(&snapshot.stdout, operator_uid) == Err(NO_OPERATOR_DOMAIN);
+        if !absent || std::time::Instant::now() >= deadline {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
 }
 
 fn classify_user_domain(
@@ -3821,6 +3844,7 @@ impl Engine {
     /// observer must report it present, then absent.
     fn check_domain_observer(&self, uid: DedicatedUid) -> Result<(), Status> {
         let fence = self.fence()?;
+        wait_for_operator_domain(self.config.operator_uid, fence)?;
         fixed_command_with_fence(
             "/bin/launchctl",
             &["bootstrap".into(), format!("user/{}", uid.get()).into()],
@@ -4952,7 +4976,16 @@ fn start_qualification(registry: &Arc<EngineRegistry>) {
     registry.qualification.send_replace(None);
     let registry = registry.clone();
     tokio::spawn(async move {
-        let qualified = Arc::new(run_qualification(&registry).await);
+        let mut qualified = run_qualification(&registry).await;
+        for delay in QUALIFICATION_RETRY_DELAYS {
+            if !retry_qualification(&qualified.record.result) {
+                break;
+            }
+            tracing::warn!(result = ?qualified.record.result, retry_in_secs = delay.as_secs(), "host qualification failed; retrying");
+            tokio::time::sleep(delay).await;
+            qualified = run_qualification(&registry).await;
+        }
+        let qualified = Arc::new(qualified);
         match &qualified.record.result {
             QualificationResult::Passed => {
                 tracing::info!(sha256 = %qualified.sha256, "host qualification passed")
@@ -4968,6 +5001,14 @@ fn start_qualification(registry: &Arc<EngineRegistry>) {
             *running = false;
         }
     });
+}
+
+/// Whether a failed run is worth repeating. Host facts (`inputs`,
+/// `preconditions`) change only with a reboot or reinstall; other stages can
+/// fail on process churn or launchd timing.
+fn retry_qualification(result: &QualificationResult) -> bool {
+    matches!(result, QualificationResult::Failed { stage, .. }
+        if !matches!(stage.as_str(), "inputs" | "preconditions"))
 }
 
 /// One qualification run: measure inputs, check preconditions, launch the
@@ -7458,6 +7499,11 @@ mod tests {
         let observed_absent = classify_user_domain(uid, 501, &absent, &absent)?;
         require_domain_control(observed_present, observed_absent)?;
         assert!(require_domain_control(observed_absent, observed_absent).is_err());
+        // Before the operator logs in, qualification waits for this result.
+        assert_eq!(
+            system_snapshot_users(&system_domain_fixture("\t\tuser/62000\n"), 501),
+            Err(NO_OPERATOR_DOMAIN)
+        );
         Ok(())
     }
 
@@ -7489,6 +7535,27 @@ mod tests {
             serde_json::json!({"operation": "qualify"})
         );
         Ok(())
+    }
+
+    #[test]
+    fn only_transient_qualification_failures_are_retried() {
+        let failed = |stage: &str| QualificationResult::Failed {
+            stage: stage.to_owned(),
+            message: String::new(),
+        };
+        assert!(!retry_qualification(&QualificationResult::Passed));
+        for stage in ["inputs", "preconditions"] {
+            assert!(!retry_qualification(&failed(stage)), "{stage}");
+        }
+        for stage in [
+            "account",
+            "domain observer",
+            "launch",
+            "supervisor",
+            "cleanup",
+        ] {
+            assert!(retry_qualification(&failed(stage)), "{stage}");
+        }
     }
 
     #[test]

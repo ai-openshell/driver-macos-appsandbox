@@ -140,7 +140,7 @@ The helper runs the full assurance suite once per host in a reserved account, `h
 - when a create finds that the OS build, boot session, helper configuration or sandbox profile differs from the record;
 - when the operator runs `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper qualify`, which waits for the result and prints it.
 
-Creates wait up to 180 s for a running qualification. After a failed qualification, every create fails and names the failed stage; fix the cause and run `qualify`. Qualification requires SIP, a sealed system volume, the helper running as the LaunchDaemon, and a supported macOS major on arm64. There is no override.
+Creates wait up to 180 s for a running qualification. A run that fails at any stage other than `inputs` or `preconditions` is retried twice, after 30 s and then 60 s, because process churn or launchd timing can cause it. A run also waits up to 10 minutes for the operator's launchd domain, which exists only once the operator has logged in. After the last attempt fails, every create fails and names the failed stage; fix the cause and run `qualify`. Qualification requires SIP, a sealed system volume, the helper running as the LaunchDaemon, and a supported macOS major on arm64. There is no override.
 
 ### Restarts and reboots
 
@@ -148,7 +148,7 @@ Supervisors exit with the helper. A helper restart, an upgrade or a reboot stops
 
 A supervisor that exits before it attaches to the gateway is reported as Error with reason `SupervisorExited`, so the CLI fails at once instead of waiting for its timeout. Gateway v0.1.3 refuses to start a sandbox in Error, so delete and recreate it.
 
-The driver and gateway are LaunchAgents, so after a reboot they start when the operator logs in.
+The driver and gateway are LaunchAgents, so after a reboot they start when the operator logs in. If that login comes more than about 30 minutes after boot, the helper's boot-time qualification has already failed; run `qualify` after logging in.
 
 ### Upgrade
 

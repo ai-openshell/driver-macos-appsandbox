@@ -421,11 +421,14 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
             // A failed automatic attempt may already have mutated the host.
             // Retain its error so polling cannot repeat those mutations, even
             // when cleanup succeeded but durable record removal failed.
+            let target = record.target();
             let result = match self.persist(record).await {
                 Ok(()) => self.complete_delete(state, id).await,
                 Err(error) => Err(error),
             };
-            if let Err(error) = &result {
+            if let Err(error) = &result
+                && !self.helper_unreachable(error, target).await
+            {
                 state.paused_deletions.insert(id.into(), error.clone());
             }
             return result;
@@ -436,13 +439,28 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         self.update_observation(record).await
     }
 
+    /// Whether `error` came from a helper that also fails a read-only probe.
+    ///
+    /// The helper client connects afresh for every request, so a helper that
+    /// starts late or is replaced by a new process is reached on the next
+    /// poll. A delete that failed only because the helper was unreachable
+    /// stays retryable; pausing it would repeat that transport error until the
+    /// driver restarts. Any failure from a reachable helper still pauses.
+    async fn helper_unreachable(&self, error: &Status, target: HostTarget) -> bool {
+        error.code() == tonic::Code::Unavailable
+            && matches!(
+                self.host.inspect(target).await,
+                Err(probe) if probe.code() == tonic::Code::Unavailable
+            )
+    }
+
     async fn complete_delete(&self, state: &mut State, id: &str) -> Result<(), Status> {
         let record = state
             .records
             .get(id)
             .ok_or_else(|| Status::internal("retained sandbox missing"))?;
         self.host.delete(record.target()).await?;
-        let path = self.directory.join(format!("sandbox-{id}.json"));
+        let path = self.record_path(id);
         tokio::task::spawn_blocking(move || remove_durable(&path))
             .await
             .map_err(|_| Status::internal("state removal task failed"))??;
@@ -2520,6 +2538,33 @@ mod tests {
             .await?;
         assert_eq!(host.starts.load(Ordering::Relaxed), 2);
         assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Running));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn delete_retries_until_an_unreachable_helper_serves() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        manager.create(sandbox("one")?).await?;
+        // The 2026-10-13 failure: the helper was not serving, so every request
+        // failed to connect, and a paused deletion replayed that error forever.
+        *host.delete_error.lock().await = Some(Status::unavailable("connect root helper"));
+        host.fail_inspect.lock().await.insert("one".into());
+        assert!(manager.delete(delete_request("one")).await.is_err());
+        for _ in 0..3 {
+            assert_eq!(
+                manager.refresh_all().await.err().map(|error| error.code()),
+                Some(tonic::Code::Unavailable)
+            );
+        }
+        assert_eq!(host.deletes.load(Ordering::Relaxed), 4);
+        *host.delete_error.lock().await = None;
+        host.fail_inspect.lock().await.clear();
+        manager.refresh_all().await?;
+        assert_eq!(host.deletes.load(Ordering::Relaxed), 5);
+        assert!(!directory.path().join("sandbox-one.json").exists());
+        assert!(manager.list().await?.is_empty());
         Ok(())
     }
 

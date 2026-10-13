@@ -4971,8 +4971,11 @@ pub async fn serve(config: HelperConfig) -> Result<(), Status> {
         };
         let registry = registry.clone();
         tokio::spawn(async move {
-            let _permit = permit;
-            let result = match read_request(&mut stream).await {
+            let request = read_request(&mut stream).await;
+            // The permits bound idle reads. A create waiting for qualification
+            // must not keep Stop, Delete and Inspect from being read.
+            drop(permit);
+            let result = match request {
                 Ok(request) => dispatch_request(registry, request).await,
                 Err(error) => Err(error),
             };

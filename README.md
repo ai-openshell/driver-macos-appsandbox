@@ -31,7 +31,7 @@ There's no VM and no Linux guest. Workloads are Mach-O processes on the host's D
 
 - An Apple silicon Mac on macOS 26 with SIP on and a sealed system volume.
 - An administrator with `sudo` who can grant the helper [Full Disk Access](docs/install.md#full-disk-access) in System Settings, or an MDM privacy profile that grants it. Without it, no sandbox account can be deleted.
-- Command Line Tools (`xcode-select --install`), fish and uv.
+- Command Line Tools (`xcode-select --install`) and uv.
 - Rust 1.95.0 through rustup, as pinned in `rust-toolchain.toml`: `rustup toolchain install 1.95.0`. The build scripts never install a toolchain.
 - For a source build, a Git clone of OpenShell that contains v0.1.3 (commit `e1f3c82`, see `UPSTREAM_REVISION`).
 - The OpenShell v0.1.3 `openshell` and `openshell-gateway` binaries on `PATH`, from the `openshell-aarch64-apple-darwin.tar.gz` and `openshell-gateway-aarch64-apple-darwin.tar.gz` release assets.
@@ -43,17 +43,17 @@ Qualification checks SIP, the sealed volume and Full Disk Access. Run every step
 
 From source:
 
-```fish
+```bash
 git clone --branch v0.1.3 https://github.com/NVIDIA/OpenShell ../OpenShell
-fish scripts/build-driver.fish --local-repo ../OpenShell --target-dir (pwd)/target --release
-fish build-runner.fish --runtime-dir (pwd)/target/release --output-dir (pwd)/build/candidate
+./scripts/build-driver.sh --local-repo ../OpenShell --target-dir "$PWD/target" --release
+./build-runner.sh --runtime-dir "$PWD/target/release" --output-dir "$PWD/build/candidate"
 ```
 
-`build-runner.fish` prints the candidate's manifest SHA-256. Keep it for step 3.
+`build-runner.sh` prints the candidate's manifest SHA-256. Keep it for step 3.
 
 From a release, download with `gh` or `curl`, as you do the OpenShell binaries, because a browser quarantines the files. Then check the checksum and where the files came from:
 
-```fish
+```bash
 gh release download v0.1.0 --repo NVIDIA-dev/openshell-driver-appsandbox
 shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz.sha256
 gh attestation verify openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz --repo NVIDIA-dev/openshell-driver-appsandbox
@@ -65,8 +65,8 @@ The extracted directory is the candidate. The release notes list its manifest SH
 
 ### 2. Prepare the operator configuration
 
-```fish
-fish scripts/setup-operator.fish prepare
+```bash
+./scripts/setup-operator.sh prepare
 ```
 
 This creates the gateway TLS, the helper's client certificate, the gateway configuration and the LaunchAgent definitions under `~/Library/Application Support/OpenShellAppSandbox`. It registers the gateway `appsandbox` at `https://localhost:18780` with the CLI, then prints the step 3 commands with your paths filled in. See [installation details](docs/install.md#prepare) for its options.
@@ -75,16 +75,16 @@ This creates the gateway TLS, the helper's client certificate, the gateway confi
 
 The administrator runs a root-owned copy of `scripts/helper-admin.sh` from a root-owned directory. Compare its SHA-256 with the release notes, or, for a source build, with the hash of the copy you reviewed.
 
-```fish
-set stage /private/var/root/openshell-appsandbox
-sudo /usr/bin/install -d -o root -g wheel -m 0700 $stage
-sudo /usr/bin/install -o root -g wheel -m 0500 scripts/helper-admin.sh $stage/
+```bash
+stage=/private/var/root/openshell-appsandbox
+sudo /usr/bin/install -d -o root -g wheel -m 0700 "$stage"
+sudo /usr/bin/install -o root -g wheel -m 0500 scripts/helper-admin.sh "$stage/"
 echo "HELPER_ADMIN_SHA256  $stage/helper-admin.sh" | sudo /usr/bin/shasum -a 256 -c
-sudo /bin/sh $stage/helper-admin.sh install \
+sudo /bin/sh "$stage/helper-admin.sh" install \
     --artifacts-dir CANDIDATE_DIR \
     --expected-manifest-sha256 MANIFEST_SHA256 \
     --credentials-dir "$HOME/Library/Application Support/OpenShellAppSandbox/helper-credentials" \
-    --operator-uid (id -u) \
+    --operator-uid "$(id -u)" \
     --gateway-endpoint https://localhost:18780 \
     --bootstrap
 ```
@@ -95,15 +95,15 @@ Then grant Full Disk Access. In System Settings > Privacy & Security > Full Disk
 
 ### 4. Qualify the host and start the services
 
-```fish
-fish scripts/setup-operator.fish start
+```bash
+./scripts/setup-operator.sh start
 ```
 
 This runs `appsandbox-helper qualify`, then loads the driver and gateway LaunchAgents. If qualification fails, it names the failed stage. Fix it and run `start` again.
 
 ### 5. Create a sandbox
 
-```fish
+```bash
 openshell --gateway appsandbox sandbox create --name demo \
     --from appsandbox:offline --policy deploy/native-policy.yaml \
     --detach --no-tty --no-auto-providers \

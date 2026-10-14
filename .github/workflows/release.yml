@@ -26,8 +26,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install fish and uv
-        run: brew install fish uv
+      - name: Install uv
+        run: brew install uv
 
       - name: Install Rust 1.95.0
         run: rustup toolchain install 1.95.0 --profile minimal
@@ -39,11 +39,11 @@ jobs:
 
       - name: Build the ad hoc installation candidate
         run: |
-          fish scripts/build-driver.fish --local-repo "$RUNNER_TEMP/OpenShell" --target-dir "$CARGO_TARGET_DIR" --release
-          fish build-runner.fish --runtime-dir "$CARGO_TARGET_DIR/release" --output-dir "$RUNNER_TEMP/candidate"
+          ./scripts/build-driver.sh --local-repo "$RUNNER_TEMP/OpenShell" --target-dir "$CARGO_TARGET_DIR" --release
+          ./build-runner.sh --runtime-dir "$CARGO_TARGET_DIR/release" --output-dir "$RUNNER_TEMP/candidate"
 
       # OpenShell ships ad hoc signed macOS binaries with checksums and
-      # attestations. scripts/sign-and-notarize.fish is the Developer ID path.
+      # attestations. scripts/sign-and-notarize.sh is the Developer ID path.
       - name: Stage the candidate
         run: |
           mkdir "$RUNNER_TEMP/dist"

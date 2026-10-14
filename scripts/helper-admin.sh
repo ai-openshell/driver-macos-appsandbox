@@ -57,7 +57,7 @@ usage() {
 }
 
 # This closed list is both the assembly format and the installation contract.
-# It must equal appsandbox_artifact_files in artifact-guard.fish.
+# It must equal appsandbox_artifact_files in artifact-guard.sh.
 appsandbox_artifact_files() {
     printf '%s\n' \
         AppSandboxRunner.app/Contents/Info.plist \
@@ -440,7 +440,7 @@ write_service_definition() {
 
 # The helper authenticates taskgated and qualifies the host only as the
 # LaunchDaemon (parent PID 1). The operator then runs appsandbox-helper qualify,
-# as setup-operator.fish start does, and sees the result.
+# as setup-operator.sh start does, and sees the result.
 start_service() {
     "$installation/appsandbox-helper" check-config || exit 1
     if launchctl print "system/$label" >/dev/null 2>&1; then

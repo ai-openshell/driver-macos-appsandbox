@@ -13,9 +13,9 @@ The first public release. It builds against OpenShell v0.1.3 (`e1f3c82caa3ed3b65
 - The `openshell-driver-appsandbox` compute driver, the root `appsandbox-helper` and the patched `appsandbox-supervisor`, with the signed App Sandbox runner and the assurance probes.
 - Once-per-host qualification, rerun when the helper starts, when host inputs change or on `appsandbox-helper qualify`. Each launch checks a per-sandbox subset bound to the qualification record.
 - Support for macOS 26 on Apple silicon. Only 26.7.1 (25G241) has run the lifecycle live. The `unqualified-macos-majors` Cargo feature also admits macOS 14 and 15, for CI qualification only.
-- `scripts/helper-admin.sh` to install, upgrade and uninstall the helper LaunchDaemon, and `scripts/setup-operator.fish` with the `deploy/` templates for the gateway and driver LaunchAgents.
-- Build scripts that pin Rust 1.95.0 and the patched upstream snapshot, and `scripts/test.fish` for the tests that need no root.
-- A CI workflow, a nightly macOS e2e workflow on macOS 14, 15 and 26, and a tag workflow that, like OpenShell's, uploads an ad hoc signed draft release with SHA-256 checksums and build provenance attestations. `scripts/sign-and-notarize.fish` prepares a Developer ID signed, notarized candidate for later use.
+- `scripts/helper-admin.sh` to install, upgrade and uninstall the helper LaunchDaemon, and `scripts/setup-operator.sh` with the `deploy/` templates for the gateway and driver LaunchAgents.
+- Build scripts that pin Rust 1.95.0 and the patched upstream snapshot, and `scripts/test.sh` for the tests that need no root.
+- A CI workflow, a nightly macOS e2e workflow on macOS 14, 15 and 26, and a tag workflow that, like OpenShell's, uploads an ad hoc signed draft release with SHA-256 checksums and build provenance attestations. `scripts/sign-and-notarize.sh` prepares a Developer ID signed, notarized candidate for later use.
 
 ### Known limitations
 

@@ -22,20 +22,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install fish and uv
-        run: brew install fish uv
+      - name: Install uv
+        run: brew install uv
 
       - name: Install Rust 1.95.0
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt,clippy
 
-      # prepare-upstream.fish reads the pinned commit (OpenShell v0.1.3) from a local repository.
+      # prepare-upstream.sh reads the pinned commit (OpenShell v0.1.3) from a local repository.
       - name: Fetch the pinned OpenShell commit
         run: |
           git init -q "$RUNNER_TEMP/OpenShell"
           git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/NVIDIA/OpenShell "$(cat UPSTREAM_REVISION)"
 
       - name: Prepare the patched upstream snapshot
-        run: fish scripts/prepare-upstream.fish --local-repo "$RUNNER_TEMP/OpenShell"
+        run: ./scripts/prepare-upstream.sh --local-repo "$RUNNER_TEMP/OpenShell"
 
       - name: Check formatting
         run: cargo fmt --check
@@ -44,9 +44,9 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Test
-        run: fish scripts/test.fish --local-repo "$RUNNER_TEMP/OpenShell" --target-dir "$CARGO_TARGET_DIR"
+        run: ./scripts/test.sh --local-repo "$RUNNER_TEMP/OpenShell" --target-dir "$CARGO_TARGET_DIR"
 
       - name: Build the installation with ad hoc signing
         run: |
-          fish scripts/build-driver.fish --local-repo "$RUNNER_TEMP/OpenShell" --target-dir "$CARGO_TARGET_DIR" --release
-          fish build-runner.fish --runtime-dir "$CARGO_TARGET_DIR/release" --output-dir "$RUNNER_TEMP/installation"
+          ./scripts/build-driver.sh --local-repo "$RUNNER_TEMP/OpenShell" --target-dir "$CARGO_TARGET_DIR" --release
+          ./build-runner.sh --runtime-dir "$CARGO_TARGET_DIR/release" --output-dir "$RUNNER_TEMP/installation"

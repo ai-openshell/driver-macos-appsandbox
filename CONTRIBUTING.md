@@ -14,13 +14,13 @@ This repository builds an out-of-tree OpenShell compute driver for macOS. It dep
 
 Follow the build steps in the [README](README.md). Run the tests that need no root, installed helper or network access with:
 
-```fish
-fish scripts/test.fish --local-repo /path/to/OpenShell
+```bash
+./scripts/test.sh --local-repo /path/to/OpenShell
 ```
 
 Before you push, also run:
 
-```fish
+```bash
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 ```

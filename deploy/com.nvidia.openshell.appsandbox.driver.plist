@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 
 Per-user LaunchAgent for the operator's compute driver. It runs the driver from
 the protected installation so the driver and helper versions cannot drift.
-scripts/setup-operator.fish fills the @...@ placeholders. launchd keeps the log
+scripts/setup-operator.sh fills the @...@ placeholders. launchd keeps the log
 open, so the wrapper rotates a log over 10 MiB when the job starts and then
 execs the driver in place. The admission JSON must equal the gateway's
 resource admission tables in deploy/gateway.toml.example.

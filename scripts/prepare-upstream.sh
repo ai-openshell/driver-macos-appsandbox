@@ -1,104 +1,117 @@
-#!/usr/bin/env fish
+#!/bin/bash
 
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
 # Rebuild the dependency tree from a commit, then compare it before accepting an
 # existing snapshot. A patch edit never silently blesses an already edited tree.
-function usage
+set -euo pipefail
+
+usage() {
     printf '%s\n' \
-        'Usage: prepare-upstream.fish --local-repo PATH [--verify-only]' \
+        'Usage: prepare-upstream.sh --local-repo PATH [--verify-only]' \
         'Read the pinned commit from an existing local OpenShell Git repository.' \
         'No network access, fetch, reset, or edits to an existing snapshot occur.'
-end
+}
 
-argparse h/help 'local-repo=' verify-only -- $argv
-or exit 2
-if set -q _flag_help
+usage_error() {
+    printf '%s: %s\n' "${0##*/}" "$1" >&2
+    exit 2
+}
+
+help=0
+verify_only=0
+positional=()
+while [ $# -gt 0 ]; do
+    case $1 in
+        -h | --help) help=1 ;;
+        --local-repo) [ $# -ge 2 ] || usage_error "$1 needs a value"; local_repo=$2; shift ;;
+        --local-repo=*) local_repo=${1#*=} ;;
+        --verify-only) verify_only=1 ;;
+        --) shift; positional+=("$@"); break ;;
+        -?*) usage_error "unknown option $1" ;;
+        *) positional+=("$1") ;;
+    esac
+    shift
+done
+if [ "$help" -eq 1 ]; then
     usage
     exit 0
-end
-if not set -q _flag_local_repo; or test (count $argv) -ne 0
+fi
+if [ -z "${local_repo+set}" ] || [ "${#positional[@]}" -ne 0 ]; then
     usage >&2
     exit 2
-end
+fi
 
-set -l repo_root (path resolve (status dirname)/..)
-set -l upstream_root "$repo_root/.upstream"
-set -l snapshot "$upstream_root/OpenShell"
+repo_root=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+upstream_root="$repo_root/.upstream"
+snapshot="$upstream_root/OpenShell"
 # git archive records group-writable modes. Normalize extracted files to the
 # same 0644/0755 modes regardless of the invoking shell's umask.
 umask 022
-for required in git tar shasum mktemp uv
-    if not command -q $required
+for required in git tar shasum mktemp uv; do
+    if ! command -v "$required" >/dev/null 2>&1; then
         printf 'Missing required program: %s\n' "$required" >&2
         exit 1
-    end
-end
-if not test -x /usr/bin/python3
+    fi
+done
+if [ ! -x /usr/bin/python3 ]; then
     printf '%s\n' 'This macOS bootstrap requires /usr/bin/python3 (Xcode command line tools).' >&2
     exit 1
-end
+fi
 
-set -l revision (string trim -- (cat "$repo_root/UPSTREAM_REVISION"))
-if not string match -rq '^[0-9a-f]{40}$' -- "$revision"
+revision=$(cat "$repo_root/UPSTREAM_REVISION")
+revision=${revision#"${revision%%[![:space:]]*}"}
+revision=${revision%"${revision##*[![:space:]]}"}
+if ! [[ $revision =~ ^[0-9a-f]{40}$ ]]; then
     printf '%s\n' 'UPSTREAM_REVISION must contain one full lowercase Git commit ID.' >&2
     exit 1
-end
-set -l source_commit (git --no-replace-objects -C "$_flag_local_repo" rev-parse --verify "$revision^{commit}")
-or exit 1
-if test "$source_commit" != "$revision"
+fi
+source_commit=$(git --no-replace-objects -C "$local_repo" rev-parse --verify "$revision^{commit}") || exit 1
+if [ "$source_commit" != "$revision" ]; then
     printf '%s\n' 'The source repository did not resolve the exact pinned commit.' >&2
     exit 1
-end
-if set -q _flag_verify_only; and not test -d "$snapshot"
+fi
+if [ "$verify_only" -eq 1 ] && [ ! -d "$snapshot" ]; then
     printf 'No prepared dependency exists at %s\n' "$snapshot" >&2
     exit 1
-end
-if test -L "$upstream_root"; or begin
-        test -e "$upstream_root"; and not test -d "$upstream_root"
-    end
+fi
+if [ -L "$upstream_root" ] || { [ -e "$upstream_root" ] && [ ! -d "$upstream_root" ]; }; then
     printf '%s\n' 'The .upstream directory must be a real directory.' >&2
     exit 1
-end
-if test -L "$snapshot"; or begin
-        test -e "$snapshot"; and not test -d "$snapshot"
-    end
+fi
+if [ -L "$snapshot" ] || { [ -e "$snapshot" ] && [ ! -d "$snapshot" ]; }; then
     printf '%s\n' 'The dependency snapshot must be a real directory.' >&2
     exit 1
-end
+fi
 
-mkdir -p "$upstream_root"
-or exit 1
-set -g __appsandbox_upstream_stage (mktemp -d "$upstream_root/.prepare.XXXXXXXX")
-or exit 1
-set -g __appsandbox_upstream_install_lock ""
-function cleanup_upstream_stage --on-event fish_exit
-    if set -q __appsandbox_upstream_stage; and test -d "$__appsandbox_upstream_stage"
-        command rm -rf -- "$__appsandbox_upstream_stage"
-    end
-    if test -n "$__appsandbox_upstream_install_lock"
-        command rmdir -- "$__appsandbox_upstream_install_lock"
-    end
-end
-set -l expected "$__appsandbox_upstream_stage/OpenShell"
-mkdir "$expected"
-or exit 1
+mkdir -p "$upstream_root" || exit 1
+upstream_stage=$(mktemp -d "$upstream_root/.prepare.XXXXXXXX") || exit 1
+upstream_install_lock=
+cleanup_upstream_stage() {
+    if [ -d "$upstream_stage" ]; then
+        command rm -rf -- "$upstream_stage" || true
+    fi
+    if [ -n "$upstream_install_lock" ]; then
+        command rmdir -- "$upstream_install_lock" || true
+    fi
+}
+trap cleanup_upstream_stage EXIT
+expected="$upstream_stage/OpenShell"
+mkdir "$expected" || exit 1
 
 # These paths are the complete dependency source selection. Git archives the
 # commit object, so unrelated source-checkout edits cannot enter the snapshot.
-git --no-replace-objects -c tar.umask=0002 -C "$_flag_local_repo" archive --format=tar \
-    --output="$__appsandbox_upstream_stage/upstream.tar" "$revision" \
-    Cargo.toml Cargo.lock rust-toolchain.toml LICENSE crates proto scripts
-or exit 1
-tar -xf "$__appsandbox_upstream_stage/upstream.tar" -C "$expected"
-or exit 1
+git --no-replace-objects -c tar.umask=0002 -C "$local_repo" archive --format=tar \
+    --output="$upstream_stage/upstream.tar" "$revision" \
+    Cargo.toml Cargo.lock rust-toolchain.toml LICENSE crates proto scripts || exit 1
+tar -xf "$upstream_stage/upstream.tar" -C "$expected" || exit 1
 printf 'source_commit=%s\n' "$revision"
-printf 'source_tree=%s\n' (git --no-replace-objects -C "$_flag_local_repo" rev-parse "$revision^{tree}")
+printf 'source_tree=%s\n' "$(git --no-replace-objects -C "$local_repo" rev-parse "$revision^{tree}")"
 
 # Include every directory, file mode and symlink target. A content-only diff
 # misses executable-bit changes; following symlinks would miss target changes.
-set -l compare_program '
+compare_program='
 import hashlib
 import json
 import os
@@ -148,74 +161,78 @@ if len(sys.argv) == 3:
 # Updating the pin also requires reviewing this digest. It pins the extracted
 # files and modes, not tar header bytes, which vary between Git versions, and
 # still detects local Git attribute or filter rules that alter file contents.
-set -l expected_source_sha256 34aedf51199ed91c173c72e084728929800c53e710dabdb2ef3f76fdecc16086
-set -l source_inventory (uv --no-cache run --no-project --no-config --no-python-downloads --offline \
-    --python /usr/bin/python3 python -c "$compare_program" "$expected")
-or exit 1
-set -l source_sha256 (string replace -rf '^snapshot_sha256=' '' -- $source_inventory)
-if test "$source_sha256" != "$expected_source_sha256"
+expected_source_sha256=34aedf51199ed91c173c72e084728929800c53e710dabdb2ef3f76fdecc16086
+source_inventory=$(uv --no-cache run --no-project --no-config --no-python-downloads --offline \
+    --python /usr/bin/python3 python -c "$compare_program" "$expected") || exit 1
+source_sha256=$(printf '%s\n' "$source_inventory" | sed -n 's/^snapshot_sha256=//p')
+if [ "$source_sha256" != "$expected_source_sha256" ]; then
     printf 'Pinned source snapshot checksum differs: %s\n' "$source_sha256" >&2
     exit 1
-end
+fi
 printf 'source_snapshot_sha256=%s\n' "$source_sha256"
 
 # Patch order is part of the build contract. Do not replace this explicit list
 # with a glob: a newly added patch requires a deliberate ordering decision.
-set -l patches \
-    supervisor-native-composition.patch \
+patches=(
+    supervisor-native-composition.patch
     supervisor-offline-network.patch
-for available_patch in "$repo_root"/patches/*.patch
-    set -l patch_name (path basename "$available_patch")
-    if not contains -- "$patch_name" $patches
+)
+for available_patch in "$repo_root"/patches/*.patch; do
+    [ -e "$available_patch" ] || continue
+    patch_name=$(basename -- "$available_patch")
+    declared=0
+    for known_patch in "${patches[@]}"; do
+        if [ "$known_patch" = "$patch_name" ]; then
+            declared=1
+        fi
+    done
+    if [ "$declared" -ne 1 ]; then
         printf 'Patch has no declared application order: %s\n' "$patch_name" >&2
         exit 1
-    end
-end
-for patch_name in $patches
-    set -l patch_file "$repo_root/patches/$patch_name"
-    if not test -f "$patch_file"
+    fi
+done
+for patch_name in "${patches[@]}"; do
+    patch_file="$repo_root/patches/$patch_name"
+    if [ ! -f "$patch_file" ]; then
         printf 'Missing maintained patch: %s\n' "$patch_name" >&2
         exit 1
-    end
+    fi
     # Stop repository discovery at the staging directory. git apply must act
     # on this source tree without consulting the enclosing workspace index.
-    env GIT_CEILING_DIRECTORIES="$__appsandbox_upstream_stage" \
-        git -C "$expected" apply --check --whitespace=error-all "$patch_file"
-    or exit 1
-    env GIT_CEILING_DIRECTORIES="$__appsandbox_upstream_stage" \
-        git -C "$expected" apply --whitespace=error-all "$patch_file"
-    or exit 1
-    printf 'patch=%s sha256=%s\n' "$patch_name" (shasum -a 256 "$patch_file" | string split -f 1 ' ')
-end
+    env GIT_CEILING_DIRECTORIES="$upstream_stage" \
+        git -C "$expected" apply --check --whitespace=error-all "$patch_file" || exit 1
+    env GIT_CEILING_DIRECTORIES="$upstream_stage" \
+        git -C "$expected" apply --whitespace=error-all "$patch_file" || exit 1
+    patch_sha256=$(shasum -a 256 "$patch_file") || true
+    printf 'patch=%s sha256=%s\n' "$patch_name" "${patch_sha256%% *}"
+done
 
-set -l compare_paths "$expected"
-if test -d "$snapshot"
-    set -a compare_paths "$snapshot"
-end
+compare_paths=("$expected")
+if [ -d "$snapshot" ]; then
+    compare_paths+=("$snapshot")
+fi
 uv --no-cache run --no-project --no-config --no-python-downloads --offline \
-    --python /usr/bin/python3 python -c "$compare_program" $compare_paths
-or exit 1
+    --python /usr/bin/python3 python -c "$compare_program" "${compare_paths[@]}" || exit 1
 
-if test (count $compare_paths) -eq 2
-    if not test -d "$snapshot"; or test -L "$snapshot"
+if [ "${#compare_paths[@]}" -eq 2 ]; then
+    if [ ! -d "$snapshot" ] || [ -L "$snapshot" ]; then
         printf '%s\n' 'The dependency snapshot changed during verification; retry.' >&2
         exit 1
-    end
+    fi
     printf 'Verified existing dependency: %s\n' "$snapshot"
 else
     # Serialize the first installation. Without this lock, mv could nest one
     # prepared tree inside another if a concurrent writer creates the target.
-    set -l install_lock "$upstream_root/.install-lock"
-    if not mkdir "$install_lock"
+    install_lock="$upstream_root/.install-lock"
+    if ! mkdir "$install_lock"; then
         printf '%s\n' 'Another preparation is installing the dependency; retry verification.' >&2
         exit 1
-    end
-    set -g __appsandbox_upstream_install_lock "$install_lock"
-    if test -e "$snapshot"; or test -L "$snapshot"
+    fi
+    upstream_install_lock="$install_lock"
+    if [ -e "$snapshot" ] || [ -L "$snapshot" ]; then
         printf '%s\n' 'A dependency snapshot appeared during preparation; retry verification.' >&2
         exit 1
-    end
-    mv "$expected" "$snapshot"
-    or exit 1
+    fi
+    mv "$expected" "$snapshot" || exit 1
     printf 'Prepared dependency: %s\n' "$snapshot"
-end
+fi

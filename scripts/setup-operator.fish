@@ -113,7 +113,8 @@ set gateway_bin (path resolve "$gateway_bin")
 set cli_bin (path resolve "$cli_bin")
 set -l cli_config "$HOME/.config"
 set -q XDG_CONFIG_HOME; and set cli_config "$XDG_CONFIG_HOME"
-if test -e "$cli_config/openshell/gateways/$gateway_name"
+# `openshell gateway remove` keeps the mtls directory; metadata.json is the registration.
+if test -e "$cli_config/openshell/gateways/$gateway_name/metadata.json"
     fail "The CLI already has a gateway named $gateway_name."
 end
 set -l tls "$state/tls"

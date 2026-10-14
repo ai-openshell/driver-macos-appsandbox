@@ -23,7 +23,7 @@ There is no VM and no Linux guest. Workloads are Mach-O processes on the host's 
 
 ### Account lifetime limit
 
-Every create takes a new UID from 62000..62999, and the helper never reuses one, even after delete, so one sandbox's leftover files cannot pass to the next. Failed creates also use a UID, and the host-qualification account holds one. Account homes stay on disk after delete. Once all 1,000 are used, every create fails with `all 1000 dedicated accounts ... are leased or retired`. To reset the range, delete every sandbox, [uninstall](#uninstall) with `--remove-state`, and install again.
+Every create takes a new UID from 62000..62999, and the helper never reuses one, even after delete, so one sandbox's leftover files cannot pass to the next. Failed creates also use a UID, and the host-qualification account holds one. Account homes stay on disk after delete. Once all 1,000 are used, every create fails with `all 1000 dedicated accounts ... are leased or retired`. To reset the range, delete every sandbox, [uninstall](#uninstall) with `--remove-state`, and install again. The new installation reuses the UIDs. The reset removes the accounts' homes, but macOS keeps each account's folder under `/private/var/folders` and does not let root delete or reassign it, so a sandbox with a reused UID owns its predecessor's folder there; only App Sandbox keeps it out.
 
 ## Quick start
 

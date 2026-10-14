@@ -205,13 +205,27 @@ A driver must not be older than its helper. This release writes helper leases an
 - **Gateway credential.** Each supervisor gets a copy of the helper's client certificate and key, which are deleted after the sandbox stops. Without OIDC on the gateway, any CA-signed client certificate authenticates as a full user, so code that escapes into a supervisor account gets user access to the gateway. `--gateway-endpoint` may name a remote host; `configure` and the helper log a warning when it is not loopback, because every supervisor authenticates to that host with this certificate.
 - **Root install.** `helper-admin.sh` runs under `/bin/sh` from a root-owned copy. It installs only a candidate that matches the reviewed manifest SHA-256.
 
+### Accepted limitations
+
+The project owner reviewed and accepted these limitations on 2026-10-14. A change that weakens any of their conditions needs a new review.
+
+- **Mach rights are classified by ownership.** The capability inventory accepts a right the workload's own task created and owns. A RECEIVE-only name must have no senders; a RECEIVE and SEND name may have senders. Acceptance rests on three conditions:
+  1. The launch chain passes no right to the workload except through special slots that are cleared or required empty. This is measured on 26.7.1 only; slots 7 and 8 are unreadable there.
+  2. The bootstrap port is null for every probe child and workload, and the only external SEND right is the authenticated taskgated right. Both validators enforce this.
+  3. The inventory is not proof that no outside task can send to a RECEIVE and SEND name. The kernel cannot count outside senders, so this is an inference from conditions 1 and 2.
+- **The base App Sandbox profile is accepted at runtime on probe results.** Qualification measures `application.sb` and every create compares it with the record, but a host whose profile differs from the reviewed one still qualifies if the probes pass. CI compares the hash with `ci/reviewed-application-sb.txt`, which lists only 26.7.1 (25G241).
+- **LaunchServices is unreachable, not measured,** as described above. The null bootstrap port is mandatory for this reason.
+- **The inventory admits exactly one clock and one semaphore kernel right**, as measured on 26.7.1.
+- **The helper has Full Disk Access.** Directory Services requires it to delete sandbox accounts. TCC then no longer limits what the root helper can read.
+- **A UID reset leaves old temporary folders.** After `uninstall --remove-state`, a sandbox with a reused UID owns its predecessor's `/private/var/folders` entry, which root cannot delete or reassign; see [Account lifetime limit](#account-lifetime-limit). App Sandbox denies the sandbox access to it, as checked live on 26.7.1.
+
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md), not in public issues.
 
 ## Performance
 
 Measured on macOS 26.7.1 on Apple silicon: a release build hashes the installed artifact set (42.1 MB) in 0.15 s, against 1.6 s for a debug build. The helper hashes it once per create, and the cleanup rehearsal runs only at qualification.
 
-Live create timing on a release build is pending. The target is 15 s per create. To measure it on your Mac, run `fish scripts/e2e-lifecycle.fish --output-dir NEW_DIR --budget-create-seconds 15` and read the `launch step` lines in the helper log.
+Lifecycle on a release build, 5 runs on macOS 26.7.1 on Apple silicon: create 4.1–5.4 s, exec 0.15–0.19 s, stop 1.2–1.4 s, start 2.6–3.0 s and delete 3.0–3.2 s. Host qualification takes 24–29 s, and about 80 s the first time after an install. To measure your Mac, run `fish scripts/e2e-lifecycle.fish --output-dir NEW_DIR --budget-create-seconds 15` and read the `launch step` lines in the helper log.
 
 ## Development
 

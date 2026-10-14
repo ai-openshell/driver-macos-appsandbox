@@ -21,7 +21,7 @@ runtime = [
     "dep:openshell-supervisor-process", "dep:openshell-ocsf",
     "dep:openshell-policy", "dep:miette", "dep:plist", "dep:quick-xml", "dep:rustls",
 ]
-# Also admit macOS 14 and 15, for the e2e workflow only. See the README's CI section.
+# Also admit macOS 14 and 15, for the e2e workflow only. See docs/development.md.
 unqualified-macos-majors = []
 
 [[bin]]

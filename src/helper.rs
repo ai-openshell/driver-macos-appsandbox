@@ -1751,7 +1751,7 @@ fn provision_capacity(reserved: &BTreeSet<u32>) -> Result<(), Status> {
     if reserved.len() >= capacity {
         return Err(Status::resource_exhausted(format!(
             "all {capacity} dedicated accounts (UIDs {}-{}) are leased or retired; retired \
-             accounts are never reused, see the README on the account lifetime limit",
+             accounts are never reused, see docs/operations.md on the account lifetime limit",
             uid::MIN_DEDICATED_ID,
             uid::MAX_DEDICATED_ID
         )));

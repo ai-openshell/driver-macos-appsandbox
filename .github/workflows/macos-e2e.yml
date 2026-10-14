@@ -27,7 +27,7 @@ jobs:
         runner: [macos-14, macos-15]
         experimental: [false]
         # Releases admit only macOS 26. This build also admits 14 and 15 so
-        # CI can qualify them; see the README's CI section.
+        # CI can qualify them; see docs/development.md.
         features: [unqualified-macos-majors]
         include:
           - runner: macos-26

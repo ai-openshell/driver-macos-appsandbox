@@ -61,7 +61,10 @@ const QUALIFICATION_RETRY_DELAYS: [Duration; 2] =
 // Before the operator logs in, launchd has no user/<operator> domain to
 // control the observer with. No create can arrive before that login.
 const OPERATOR_DOMAIN_WAIT: Duration = Duration::from_secs(600);
+// launchctl bootout returns before launchd drops the domain from its snapshot.
+const DOMAIN_REMOVAL_WAIT: Duration = Duration::from_secs(10);
 const CONTROL_SOCKET: &str = "/private/var/lib/os-asb/run/control.sock";
+const CONNECT_FAILURE: &str = "connect root helper";
 const INSTALL_ROOT: &str = "/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox";
 const HELPER_CONFIG_VERSION: u32 = 2;
 // Version 2 added `launch_epoch` and `attached`. Version 1 leases still load,
@@ -771,7 +774,7 @@ impl HelperClient {
         tokio::time::timeout(limit, async {
             let mut stream = UnixStream::connect(&self.socket).await.map_err(|error| {
                 Status::unavailable(format!(
-                    "connect root helper at {}: {error}",
+                    "{CONNECT_FAILURE} at {}: {error}",
                     self.socket.display()
                 ))
             })?;
@@ -831,13 +834,35 @@ pub fn request_host_qualification() -> Result<(), Status> {
         .enable_all()
         .build()
         .map_err(|_| Status::internal("build qualification client runtime"))?;
-    let (sha256, record) =
-        runtime.block_on(HelperClient::new(PathBuf::from(CONTROL_SOCKET)).qualify())?;
+    let client = HelperClient::new(PathBuf::from(CONTROL_SOCKET));
+    // A LaunchDaemon that was just installed or restarted refuses connections
+    // until it listens. A helper that is not installed is reported after the wait.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let (sha256, record) = runtime.block_on(async {
+        loop {
+            match client.qualify().await {
+                Err(error)
+                    if error.code() == tonic::Code::Unavailable
+                        && error.message().starts_with(CONNECT_FAILURE)
+                        && std::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                result => break result,
+            }
+        }
+    })?;
     let inputs = &record.inputs;
-    println!(
-        "macOS {} ({}, {}), boot session {}",
-        inputs.os_product_version, inputs.os_build, inputs.architecture, inputs.boot_session_uuid
-    );
+    // A run that fails before it records the host has no platform to report.
+    if !inputs.os_build.is_empty() {
+        println!(
+            "macOS {} ({}, {}), boot session {}",
+            inputs.os_product_version,
+            inputs.os_build,
+            inputs.architecture,
+            inputs.boot_session_uuid
+        );
+    }
     println!(
         "record sha256 {sha256}, took {} ms",
         record.finished_at.saturating_sub(record.started_at)
@@ -2566,11 +2591,18 @@ fn observe_user_domain(
     // A user-target query can recreate the very domain whose absence matters.
     // The qualified system formatter walks existing children without resolving
     // each UID. Recheck its implementation before trusting either snapshot.
+    let (before, after) = system_snapshots(fence)?;
+    classify_user_domain(uid, operator_uid, &before, &after)
+}
+
+fn system_snapshots(
+    fence: &LeaseFence,
+) -> Result<(LaunchctlObservation, LaunchctlObservation), Status> {
     qualify_domain_observer()?;
     let before = launchctl_operation(LaunchctlOperation::PrintSystem, fence)?;
     let after = launchctl_operation(LaunchctlOperation::PrintSystem, fence)?;
     qualify_domain_observer()?;
-    classify_user_domain(uid, operator_uid, &before, &after)
+    Ok((before, after))
 }
 
 /// launchd and launchctl as Apple ships them; qualification also checks the
@@ -2736,26 +2768,92 @@ fn wait_for_operator_domain(operator_uid: u32, fence: &LeaseFence) -> Result<(),
     }
 }
 
+/// Observe the domain until it is absent, up to `DOMAIN_REMOVAL_WAIT`, and
+/// return the last observation.
+fn await_user_domain_absent(
+    uid: DedicatedUid,
+    operator_uid: u32,
+    fence: &LeaseFence,
+) -> Result<UserDomainState, Status> {
+    poll_until_absent(DOMAIN_REMOVAL_WAIT, || {
+        let (before, after) = system_snapshots(fence)?;
+        let first = snapshot_user_state(
+            uid,
+            operator_uid,
+            &before,
+            DomainObservationFailure::BeforeControl,
+        )?;
+        let last = snapshot_user_state(
+            uid,
+            operator_uid,
+            &after,
+            DomainObservationFailure::AfterControl,
+        )?;
+        removal_pair_state(first, last)
+            .ok_or_else(|| DomainObservationFailure::ChangedSnapshots.status(&after))
+    })
+}
+
+fn poll_until_absent(
+    wait: Duration,
+    mut observe: impl FnMut() -> Result<UserDomainState, Status>,
+) -> Result<UserDomainState, Status> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        let state = observe()?;
+        if state == UserDomainState::Absent || std::time::Instant::now() >= deadline {
+            return Ok(state);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// During a removal, Present then Absent is the drop itself: still present.
+/// Absent then Present means the domain came back, which stays an error.
+fn removal_pair_state(first: UserDomainState, last: UserDomainState) -> Option<UserDomainState> {
+    match (first, last) {
+        (UserDomainState::Present, UserDomainState::Absent) => Some(UserDomainState::Present),
+        _ if first == last => Some(first),
+        _ => None,
+    }
+}
+
+fn snapshot_user_state(
+    uid: DedicatedUid,
+    operator_uid: u32,
+    value: &LaunchctlObservation,
+    failure: DomainObservationFailure,
+) -> Result<UserDomainState, Status> {
+    if value.code != 0 || !value.stderr.is_empty() {
+        return Err(failure.status(value));
+    }
+    let users = system_snapshot_users(&value.stdout, operator_uid)
+        .map_err(|reason| failure.with_detail(value, reason))?;
+    Ok(if users.contains(&uid.get()) {
+        UserDomainState::Present
+    } else {
+        UserDomainState::Absent
+    })
+}
+
 fn classify_user_domain(
     uid: DedicatedUid,
     operator_uid: u32,
     before: &LaunchctlObservation,
     after: &LaunchctlObservation,
 ) -> Result<UserDomainState, Status> {
-    let classify = |value: &LaunchctlObservation, failure: DomainObservationFailure| {
-        if value.code != 0 || !value.stderr.is_empty() {
-            return Err(failure.status(value));
-        }
-        let users = system_snapshot_users(&value.stdout, operator_uid)
-            .map_err(|reason| failure.with_detail(value, reason))?;
-        Ok(if users.contains(&uid.get()) {
-            UserDomainState::Present
-        } else {
-            UserDomainState::Absent
-        })
-    };
-    let first = classify(before, DomainObservationFailure::BeforeControl)?;
-    let last = classify(after, DomainObservationFailure::AfterControl)?;
+    let first = snapshot_user_state(
+        uid,
+        operator_uid,
+        before,
+        DomainObservationFailure::BeforeControl,
+    )?;
+    let last = snapshot_user_state(
+        uid,
+        operator_uid,
+        after,
+        DomainObservationFailure::AfterControl,
+    )?;
     if first != last {
         return Err(DomainObservationFailure::ChangedSnapshots.status(after));
     }
@@ -3150,6 +3248,25 @@ fn require_sip(status: &[u8]) -> Result<(), Status> {
     Ok(())
 }
 
+/// Require Full Disk Access. Directory Services refuses to delete a user
+/// record for a process without it, which would strand every sandbox account.
+/// Opening the TCC database is the same TCC check, attributed to this helper.
+fn require_full_disk_access() -> Result<(), Status> {
+    match File::open("/Library/Application Support/com.apple.TCC/TCC.db") {
+        Ok(_) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+            Err(Status::failed_precondition(
+                "the helper lacks Full Disk Access, which deleting sandbox accounts needs; \
+                 grant it to /Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper \
+                 in System Settings > Privacy & Security > Full Disk Access",
+            ))
+        }
+        Err(error) => Err(Status::failed_precondition(format!(
+            "cannot check Full Disk Access: {error}"
+        ))),
+    }
+}
+
 /// Host facts that make the signature-only checks as strong as the hash pins
 /// they replaced. There is no override.
 fn check_host_preconditions(inputs: &QualificationInputs) -> Result<(), Status> {
@@ -3163,7 +3280,8 @@ fn check_host_preconditions(inputs: &QualificationInputs) -> Result<(), Status> 
         "/usr/sbin/diskutil",
         &["info".into(), "-plist".into(), "/".into()],
     )?)?;
-    require_sip(&fixed_command("/usr/bin/csrutil", &["status".into()])?)
+    require_sip(&fixed_command("/usr/bin/csrutil", &["status".into()])?)?;
+    require_full_disk_access()
 }
 
 /// A qualification starts a fresh launch history. Gateway replay protection
@@ -3607,7 +3725,8 @@ impl Engine {
             || observe_user_domain(uid, self.config.operator_uid, fence),
             || {
                 fence.validate(&self.config, &lease.sandbox_id)?;
-                revoke_user_domain(uid, fence)
+                revoke_user_domain(uid, fence)?;
+                await_user_domain_absent(uid, self.config.operator_uid, fence).map(|_| ())
             },
         )?;
         persist_completed_removal(proven, || {
@@ -3920,7 +4039,11 @@ impl Engine {
         )?;
         let present = observe_user_domain(uid, self.config.operator_uid, fence);
         let revoked = revoke_user_domain(uid, fence);
-        let removed = observe_user_domain(uid, self.config.operator_uid, fence)?;
+        let removed = if revoked.is_ok() {
+            await_user_domain_absent(uid, self.config.operator_uid, fence)?
+        } else {
+            observe_user_domain(uid, self.config.operator_uid, fence)?
+        };
         revoked?;
         require_domain_control(present?, removed)
     }
@@ -7666,6 +7789,28 @@ mod tests {
         for (present, removed) in [(Absent, Absent), (Present, Present), (Absent, Present)] {
             assert!(require_domain_control(present, removed).is_err());
         }
+    }
+
+    #[test]
+    fn domain_removal_waits_for_absence_through_the_drop() {
+        use UserDomainState::{Absent, Present};
+        assert_eq!(removal_pair_state(Present, Absent), Some(Present));
+        assert_eq!(removal_pair_state(Absent, Absent), Some(Absent));
+        assert_eq!(removal_pair_state(Present, Present), Some(Present));
+        assert_eq!(removal_pair_state(Absent, Present), None);
+
+        let mut observed = [Present, Present, Absent].into_iter();
+        let state = poll_until_absent(Duration::from_secs(10), || {
+            observed
+                .next()
+                .ok_or_else(|| Status::internal("observed after absence"))
+        });
+        assert_eq!(state.ok(), Some(Absent));
+        assert_eq!(
+            poll_until_absent(Duration::ZERO, || Ok(Present)).ok(),
+            Some(Present)
+        );
+        assert!(poll_until_absent(Duration::from_secs(10), || Err(Status::internal("x"))).is_err());
     }
 
     #[test]

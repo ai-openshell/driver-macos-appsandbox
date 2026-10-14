@@ -579,6 +579,8 @@ cmd_uninstall() {
     # The host-qualification account is the helper's own; retire it through the
     # helper's normal delete path before checking for remaining accounts.
     if [ "$remove_state" = 1 ] && [ -f "$configuration/state/leases/host-qualification.json" ]; then
+        [ -x "$installation/appsandbox-helper" ] ||
+            die 'The helper that retires the host-qualification account is not installed; reinstall it with upgrade, then rerun uninstall --remove-state.'
         "$installation/appsandbox-helper" retire-qualification || die 'Could not retire the host-qualification account.'
     fi
     # Leases are the only record of dedicated accounts. Never drop them while
@@ -594,7 +596,7 @@ cmd_uninstall() {
     else
         printf '%s\n' 'Removed the helper and its service. Kept configuration, leases, credentials and homes:' \
             "  $configuration" "  $runtime_root" "  $homes_root" \
-            'A new install refuses while they exist; rerun uninstall with --remove-state to delete them.'
+            'A new install refuses while they exist. To delete them, reinstall the helper with upgrade, then run uninstall --remove-state.'
     fi
 }
 

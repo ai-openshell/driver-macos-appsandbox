@@ -30,6 +30,7 @@ Every create takes a new UID from 62000..62999, and the helper never reuses one,
 ### Prerequisites
 
 - An Apple silicon Mac on macOS 26 with SIP on and a sealed system volume. Qualification checks both.
+- An administrator who can grant the helper Full Disk Access in System Settings, or an MDM privacy profile that grants it. Directory Services refuses to delete a user record for a process without it, so every sandbox account would remain. Qualification checks it.
 - Command Line Tools (`xcode-select --install`), fish and uv.
 - Rust 1.95.0 through rustup, as pinned in `rust-toolchain.toml`: `rustup toolchain install 1.95.0`. The build scripts never install a toolchain.
 - For a source build, a Git clone of OpenShell that contains v0.1.3 (commit `e1f3c82`, see `UPSTREAM_REVISION`).
@@ -87,6 +88,8 @@ sudo /bin/sh $stage/helper-admin.sh install \
 
 Before writing anything, `install` checks the candidate against the manifest SHA-256 and verifies its signatures. It then copies the candidate to `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox` and writes the root configuration. `--bootstrap` also starts the LaunchDaemon. `install` refuses an existing installation.
 
+Then grant Full Disk Access: in System Settings > Privacy & Security > Full Disk Access, add `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper` (press Cmd-Shift-G in the file dialog to type the path) and turn it on. Fleets can grant it with an MDM privacy preferences profile for the helper's code requirement instead. A grant to an ad-hoc signed source build names that exact build, so grant it again after every upgrade.
+
 ### 4. Qualify the host and start the services
 
 ```fish
@@ -140,11 +143,13 @@ The helper runs the full assurance suite once per host in a reserved account, `h
 - when a create finds that the OS build, boot session, helper configuration or sandbox profile differs from the record;
 - when the operator runs `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper qualify`, which waits for the result and prints it.
 
-Creates wait up to 180 s for a running qualification. A run that fails at any stage other than `inputs` or `preconditions` is retried twice, after 30 s and then 60 s, because process churn or launchd timing can cause it. A run also waits up to 10 minutes for the operator's launchd domain, which exists only once the operator has logged in. After the last attempt fails, every create fails and names the failed stage; fix the cause and run `qualify`. Qualification requires SIP, a sealed system volume, the helper running as the LaunchDaemon, and a supported macOS major on arm64. There is no override.
+Creates wait up to 180 s for a running qualification. A run that fails at any stage other than `inputs` or `preconditions` is retried twice, after 30 s and then 60 s, because process churn or launchd timing can cause it. A run also waits up to 10 minutes for the operator's launchd domain, which exists only once the operator has logged in. After the last attempt fails, every create fails and names the failed stage; fix the cause and run `qualify`. Qualification requires SIP, a sealed system volume, Full Disk Access for the helper, the helper running as the LaunchDaemon, and a supported macOS major on arm64. There is no override.
 
 ### Restarts and reboots
 
 Supervisors exit with the helper. A helper restart, an upgrade or a reboot stops every sandbox, and each one comes back as Stopped. Recover it with `openshell --gateway appsandbox sandbox start NAME`.
+
+A delete that fails stays in Deleting, and gateway v0.1.3 does not ask the driver again. After a failure that needs an operator change, the driver stops retrying and logs the error every poll, because the failed attempt may have changed the host. Fix the cause, then restart the driver with `launchctl kickstart -k gui/(id -u)/com.nvidia.openshell.appsandbox.driver`; it retries the delete once.
 
 A supervisor that exits before it attaches to the gateway is reported as Error with reason `SupervisorExited`, so the CLI fails at once instead of waiting for its timeout. Gateway v0.1.3 refuses to start a sandbox in Error, so delete and recreate it.
 
@@ -165,8 +170,9 @@ The driver and gateway are LaunchAgents, so after a reboot they start when the o
    ```
 
    It archives the previous tree to `/Library/PrivilegedHelperTools/.com.nvidia.openshell.appsandbox-archive-<time>` and the previous `helper.json`. It then installs and configures the new candidate and restarts the LaunchDaemon, which qualifies again.
-4. Restart the driver so it runs the new binary: `launchctl kickstart -k gui/(id -u)/com.nvidia.openshell.appsandbox.driver`.
-5. Start the sandboxes again.
+4. For an ad-hoc signed build, grant the new helper Full Disk Access as in [step 3](#3-install-the-root-helper): remove the old entry, add the helper again, then run `appsandbox-helper qualify`.
+5. Restart the driver so it runs the new binary: `launchctl kickstart -k gui/(id -u)/com.nvidia.openshell.appsandbox.driver`.
+6. Start the sandboxes again.
 
 A driver must not be older than its helper. This release writes helper leases and driver records in format v2. A binary that finds a newer format than it reads refuses to start and names the file.
 
@@ -181,7 +187,7 @@ A driver must not be older than its helper. This release writes helper leases an
    rm ~/Library/LaunchAgents/com.nvidia.openshell.appsandbox.{gateway,driver}.plist
    ```
 
-3. Run `sudo /bin/sh $stage/helper-admin.sh uninstall`. It removes the helper and its LaunchDaemon. It keeps the configuration, leases, credentials and account homes, and a new install refuses while they exist. Add `--remove-state` to retire the host-qualification account and delete them too. `--remove-state` refuses while any account in UID 62000..62999 still exists.
+3. Run `sudo /bin/sh $stage/helper-admin.sh uninstall`. It removes the helper and its LaunchDaemon. It keeps the configuration, leases, credentials and account homes, and a new install refuses while they exist. Add `--remove-state` to retire the host-qualification account and delete them too. It needs the installed helper, so to remove state after a plain `uninstall`, reinstall with `upgrade` first. `--remove-state` refuses while any account in UID 62000..62999 still exists.
 4. On the operator side, remove `~/Library/Application Support/OpenShellAppSandbox` and run `openshell gateway remove appsandbox`.
 
 ## Security model

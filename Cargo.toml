@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Native macOS App Sandbox compute driver for OpenShell"
-repository = "https://github.com/NVIDIA/openshell-driver-appsandbox"
+repository = "https://github.com/NVIDIA-dev/openshell-driver-appsandbox"
 license = "Apache-2.0"
 publish = false
 

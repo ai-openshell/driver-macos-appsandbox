@@ -54,10 +54,10 @@ fish build-runner.fish --runtime-dir (pwd)/target/release --output-dir (pwd)/bui
 **From a release:** download the release tarball, its `.sha256` file and `helper-admin.sh` with `gh` or `curl`, as you do the OpenShell binaries. A browser marks downloads as quarantined. Releases are ad hoc signed, like OpenShell's macOS binaries, so check where they came from instead. The release notes list the manifest SHA-256 and the `helper-admin.sh` SHA-256.
 
 ```fish
-gh release download v0.1.0 --repo NVIDIA/openshell-driver-appsandbox
+gh release download v0.1.0 --repo NVIDIA-dev/openshell-driver-appsandbox
 shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz.sha256
-gh attestation verify openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz --repo NVIDIA/openshell-driver-appsandbox
-gh attestation verify helper-admin.sh --repo NVIDIA/openshell-driver-appsandbox
+gh attestation verify openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz --repo NVIDIA-dev/openshell-driver-appsandbox
+gh attestation verify helper-admin.sh --repo NVIDIA-dev/openshell-driver-appsandbox
 tar -xzf openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz
 ```
 

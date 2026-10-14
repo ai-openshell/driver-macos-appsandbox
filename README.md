@@ -51,14 +51,17 @@ fish build-runner.fish --runtime-dir (pwd)/target/release --output-dir (pwd)/bui
 
 `build-driver.fish` first runs `prepare-upstream.fish`. That script extracts the pinned commit into `.upstream/OpenShell`, checks its snapshot digest, and applies `patches/` in a fixed order. It never fetches, and it refuses to overwrite a snapshot that differs. `build-runner.fish` compiles the runner and assurance probes, signs everything ad hoc, and prints the candidate's manifest SHA-256. Keep that value for step 3.
 
-**From a signed release:** download the release tarball, its `.sha256` file and `helper-admin.sh`. The release notes list the manifest SHA-256 and the `helper-admin.sh` SHA-256.
+**From a release:** download the release tarball, its `.sha256` file and `helper-admin.sh` with `gh` or `curl`, as you do the OpenShell binaries. A browser marks downloads as quarantined. Releases are ad hoc signed, like OpenShell's macOS binaries, so check where they came from instead. The release notes list the manifest SHA-256 and the `helper-admin.sh` SHA-256.
 
 ```fish
+gh release download v0.1.0 --repo NVIDIA/openshell-driver-appsandbox
 shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz.sha256
+gh attestation verify openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz --repo NVIDIA/openshell-driver-appsandbox
+gh attestation verify helper-admin.sh --repo NVIDIA/openshell-driver-appsandbox
 tar -xzf openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz
 ```
 
-The extracted directory is the candidate. Check out this repository at the same tag for the scripts and `deploy/` templates. No release has been notarized yet; see [Releases](#releases).
+`gh attestation verify` proves that this repository's release workflow built the file from a tagged commit. The extracted directory is the candidate. Check out this repository at the same tag for the scripts and `deploy/` templates.
 
 ### 2. Prepare the operator configuration
 
@@ -88,7 +91,7 @@ sudo /bin/sh $stage/helper-admin.sh install \
 
 Before writing anything, `install` checks the candidate against the manifest SHA-256 and verifies its signatures. It then copies the candidate to `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox` and writes the root configuration. `--bootstrap` also starts the LaunchDaemon. `install` refuses an existing installation.
 
-Then grant Full Disk Access: in System Settings > Privacy & Security > Full Disk Access, add `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper` (press Cmd-Shift-G in the file dialog to type the path) and turn it on. Fleets can grant it with an MDM privacy preferences profile for the helper's code requirement instead. A grant to an ad-hoc signed source build names that exact build, so grant it again after every upgrade.
+Then grant Full Disk Access: in System Settings > Privacy & Security > Full Disk Access, add `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper` (press Cmd-Shift-G in the file dialog to type the path) and turn it on. Fleets can grant it with an MDM privacy preferences profile instead. An ad hoc signed build's code requirement is its exact code hash, so a grant, or a profile, names one build: grant it again after every upgrade.
 
 ### 4. Qualify the host and start the services
 
@@ -250,8 +253,8 @@ A release admits only the majors in `SUPPORTED_MACOS_MAJORS` in `src/descriptor.
 
 ### Releases
 
-Pushing a tag `v<version>` that matches `Cargo.toml` runs `release.yml`. It builds the candidate and signs it with `scripts/sign-and-notarize.fish` (Developer ID, hardened runtime, secure timestamp). It then notarizes the candidate and uploads a draft release with the tarball, its SHA-256, the manifest SHA-256, and `helper-admin.sh` with its SHA-256. The notes list both SHA-256 values. The workflow needs the secrets `DEVELOPER_ID_P12_BASE64`, `DEVELOPER_ID_P12_PASSWORD`, `NOTARY_KEY_P8_BASE64`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`.
+Pushing a tag `v<version>` that matches `Cargo.toml` runs `release.yml`. Like OpenShell's release workflow, it publishes ad hoc signed macOS binaries with SHA-256 checksums and GitHub build provenance attestations, and needs no signing secrets. It builds the candidate as `build-runner.fish` does, attests the tarball and `helper-admin.sh`, and uploads a draft release with the tarball, its SHA-256, the manifest SHA-256, and `helper-admin.sh` with its SHA-256. The notes list both SHA-256 values.
 
-It is unverified whether notarization accepts the private `com.apple.security.temporary-exception.sbpl` entitlement in `strict-runner-entitlements.plist`. It is also unverified whether the hardened runtime changes the probe results. Until both are checked, build from source.
+`scripts/sign-and-notarize.fish` signs a candidate with a Developer ID, the hardened runtime and a secure timestamp, and notarizes it. No release uses it yet. A Developer ID signature would let a Full Disk Access grant survive upgrades. Before a release uses it, check that notarization accepts the private `com.apple.security.temporary-exception.sbpl` entitlement in `strict-runner-entitlements.plist` and that the hardened runtime leaves the probe results unchanged.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for commit and sign-off rules. Licensed under [Apache-2.0](LICENSE).

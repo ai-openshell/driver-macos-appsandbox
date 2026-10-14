@@ -15,16 +15,16 @@ The first public release. It builds against OpenShell v0.1.3 (`e1f3c82caa3ed3b65
 - Support for macOS 26 on Apple silicon. Only 26.7.1 (25G241) has run the lifecycle live. The `unqualified-macos-majors` Cargo feature also admits macOS 14 and 15, for CI qualification only.
 - `scripts/helper-admin.sh` to install, upgrade and uninstall the helper LaunchDaemon, and `scripts/setup-operator.fish` with the `deploy/` templates for the gateway and driver LaunchAgents.
 - Build scripts that pin Rust 1.95.0 and the patched upstream snapshot, and `scripts/test.fish` for the tests that need no root.
-- A CI workflow, a nightly macOS e2e workflow on macOS 14, 15 and 26, and a tag workflow that signs with Developer ID, notarizes and uploads a draft release.
+- A CI workflow, a nightly macOS e2e workflow on macOS 14, 15 and 26, and a tag workflow that, like OpenShell's, uploads an ad hoc signed draft release with SHA-256 checksums and build provenance attestations. `scripts/sign-and-notarize.fish` prepares a Developer ID signed, notarized candidate for later use.
 
 ### Known limitations
 
 - Offline only, with one fixed filesystem profile, and no PTY or SFTP.
 - At most 1,000 sandboxes per installation, because dedicated UIDs are never reused.
+- The helper needs Full Disk Access, granted by an administrator or an MDM profile, to delete sandbox accounts. Releases are ad hoc signed, so the grant names one build and must be repeated after every upgrade.
 - A macOS point release that widens `application.sb` is caught by the CI review against `ci/reviewed-application-sb.txt`, not at runtime. A host that installs such a release qualifies again and runs workloads under the new base profile if the probes pass.
 
 ### Open questions
 
 - macOS 14 and 15 still need a passing CI qualification and a reviewed `application.sb`.
-- Create time on a release build is unmeasured against the 15 s target.
-- Notarization may reject the private `com.apple.security.temporary-exception.sbpl` entitlement in `strict-runner-entitlements.plist`. No signed release has been notarized yet, and whether the hardened runtime changes the native probe results is also unverified. Until both are checked, build from source with ad hoc signatures.
+- Notarization may reject the private `com.apple.security.temporary-exception.sbpl` entitlement in `strict-runner-entitlements.plist`, and the hardened runtime may change the native probe results. Both matter only for a Developer ID signed release.

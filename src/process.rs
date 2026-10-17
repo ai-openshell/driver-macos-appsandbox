@@ -7,25 +7,36 @@
 //! constructing this executor. Every launch checks that UID again and clears
 //! the supervisor environment before starting the signed entry point. Pipes
 //! carry output directly, so a slow reader applies kernel backpressure.
+//!
+//! A terminal exec instead gets a fresh pseudo-terminal allocated here,
+//! outside App Sandbox. The runner leads a new session whose controlling
+//! terminal is that pty, and this executor keeps the master: resize and every
+//! byte of I/O pass through it. Output is merged and post-processed by the line
+//! discipline; a full output queue still blocks the writer.
 
 use std::collections::BTreeMap;
 use std::io;
 #[cfg(target_os = "macos")]
 use std::mem::size_of;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use openshell_core::SandboxSessionId;
 use openshell_core::provider_credentials::ProviderCredentialState;
 use openshell_isolation_interface::contract::{
-    BackendError, BoundaryExec, BoundaryExitStatus, BoundaryProcess, BoundarySignal, ExecSession,
-    ExecSpec, ProcessAttachment, ProviderEnvironmentInstallation,
+    BackendError, BoundaryExec, BoundaryExitStatus, BoundaryProcess, BoundarySignal,
+    BoundaryTerminal, ExecSession, ExecSpec, ProcessAttachment, ProviderEnvironmentInstallation,
 };
+use tokio::io::unix::AsyncFd;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
@@ -34,6 +45,12 @@ use crate::launch_proof::AuthenticatedNativeLaunchProof;
 const MAX_PROCESSES: usize = 128;
 const WAIT_INTERVAL: Duration = Duration::from_millis(10);
 const TERMINATION_TIMEOUT: Duration = Duration::from_secs(5);
+/// Host pseudo-terminals are a shared, bounded resource (`kern.tty.ptmx_max`).
+/// One sandbox must not be able to exhaust them for the operator's terminals.
+const MAX_TERMINALS: usize = 16;
+const DEFAULT_TERMINAL_COLUMNS: u16 = 80;
+const DEFAULT_TERMINAL_ROWS: u16 = 24;
+const DEFAULT_TERMINAL_TYPE: &str = "xterm-256color";
 
 /// Immutable launch inputs supplied by the confirmed native backend.
 #[derive(Debug, Clone)]
@@ -118,11 +135,6 @@ impl NativeLaunchConfig {
     }
 
     fn prepare(&self, spec: &ExecSpec) -> Result<PreparedExec, BackendError> {
-        if spec.pty {
-            return Err(BackendError::Unsupported(
-                "App Sandbox terminal sessions are not implemented".into(),
-            ));
-        }
         if spec.runtime_helper.is_some() {
             return Err(BackendError::Unsupported(
                 "App Sandbox runtime helpers are not implemented".into(),
@@ -188,6 +200,7 @@ impl NativeLaunchConfig {
             program,
             args,
             workdir,
+            terminal: spec.pty,
         })
     }
 }
@@ -197,6 +210,15 @@ struct PreparedExec {
     program: String,
     args: Vec<String>,
     workdir: PathBuf,
+    terminal: bool,
+}
+
+impl PreparedExec {
+    /// The runner verb selects its stdio contract explicitly; the runner never
+    /// infers terminal mode from the descriptors it happens to receive.
+    fn runner_verb(&self) -> &'static str {
+        if self.terminal { "exec-tty" } else { "exec" }
+    }
 }
 
 /// Launches processes after the backend confirms their native boundary.
@@ -264,24 +286,52 @@ impl NativeExecutor {
                 "native boundary process limit reached".into(),
             ));
         }
+        if prepared.terminal
+            && launches
+                .processes
+                .iter()
+                .filter(|process| process.terminal_session)
+                .count()
+                >= MAX_TERMINALS
+        {
+            return Err(BackendError::Unavailable(
+                "native boundary terminal limit reached".into(),
+            ));
+        }
 
         let mut command = Command::new(&self.config.runner);
         command
-            .arg("exec")
+            .arg(prepared.runner_verb())
             .arg("--workdir")
             .arg(&prepared.workdir)
             .arg("--")
             .arg(&prepared.program)
             .args(&prepared.args)
             .env_clear()
-            .envs(&self.config.environment)
+            .envs(&self.config.environment);
+        if prepared.terminal {
+            // The request's TERM (from the SSH pty-req) replaces this default.
+            command.env("TERM", DEFAULT_TERMINAL_TYPE);
+        }
+        command
             .envs(spec.env.iter().map(|(name, value)| (name, value)))
             .current_dir(&self.config.container_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .kill_on_drop(true);
-        command.as_std_mut().process_group(0);
+        let master = if prepared.terminal {
+            // setsid in the child replaces process_group(0): std applies a
+            // process group before pre_exec, and a group leader cannot setsid.
+            // The session leader's PID is still its group ID, so group signals
+            // and group inspection address the same identity as in pipe mode.
+            let terminal = NativePty::open()?;
+            Some(terminal.attach_to_command(command.as_std_mut())?)
+        } else {
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            command.as_std_mut().process_group(0);
+            None
+        };
 
         // No await separates this final identity check from spawn. The runner
         // applies App Sandbox before resolving the user program or its workdir.
@@ -293,7 +343,13 @@ impl NativeExecutor {
         let child = command
             .spawn()
             .map_err(|error| BackendError::Process(format!("start signed app runner: {error}")))?;
-        let process = Arc::new(NativeProcess::from_child(child)?);
+        // Close this supervisor's slave copies now. Otherwise the master never
+        // reports end of file after the workload's session ends.
+        drop(command);
+        let process = Arc::new(match master {
+            Some(master) => NativeProcess::from_terminal_child(child, master)?,
+            None => NativeProcess::from_child(child)?,
+        });
         launches.processes.push(process.clone());
         Ok(process)
     }
@@ -407,6 +463,9 @@ fn ensure_active(launches: &LaunchState) -> Result<(), BackendError> {
 struct NativeProcess {
     state: Mutex<ProcessState>,
     attachment: Mutex<Option<ProcessAttachment>>,
+    // The child leads its own session with a fresh terminal. Group cleanup
+    // also kills every session member, including ones that left the group.
+    terminal_session: bool,
 }
 
 struct ProcessState {
@@ -443,7 +502,53 @@ impl NativeProcess {
                 stderr: Some(Box::new(stderr)),
                 terminal: None,
             })),
+            terminal_session: false,
         })
+    }
+
+    /// Retain a session leader started on a terminal from [`NativePty`].
+    ///
+    /// The master is the only control-side handle: one duplicate reads merged
+    /// output, one writes input, and the terminal handle resizes.
+    fn from_terminal_child(child: Child, master: OwnedFd) -> Result<Self, BackendError> {
+        let duplicate = |master: &OwnedFd| {
+            master.try_clone().map_err(|error| {
+                BackendError::Process(format!("duplicate terminal master: {error}"))
+            })
+        };
+        let output = PtyStream::new(duplicate(&master)?)?;
+        let input = PtyStream::new(duplicate(&master)?)?;
+        let terminal: Arc<dyn BoundaryTerminal> = Arc::new(NativeTerminal { master });
+        Ok(Self {
+            state: Mutex::new(ProcessState {
+                child,
+                status: None,
+                group_cleaned: false,
+                reaped: false,
+            }),
+            attachment: Mutex::new(Some(ProcessAttachment {
+                stdin: Box::new(input),
+                stdout: Box::new(output),
+                stderr: None,
+                terminal: Some(terminal),
+            })),
+            terminal_session: true,
+        })
+    }
+
+    /// Record that SIGKILL reached the whole group. A terminal session's
+    /// members can leave the group with setpgid, so they are killed by session
+    /// before the leader may be reaped and its session ID released.
+    async fn finish_group_kill(
+        &self,
+        state: &mut ProcessState,
+        leader: i32,
+    ) -> Result<(), BackendError> {
+        if self.terminal_session {
+            kill_terminal_session(leader).await?;
+        }
+        state.group_cleaned = true;
+        Ok(())
     }
 
     async fn poll_exit(&self) -> Result<Option<BoundaryExitStatus>, BackendError> {
@@ -511,9 +616,10 @@ impl BoundaryProcess for NativeProcess {
             BoundarySignal::Int => libc::SIGINT,
             BoundarySignal::Hup => libc::SIGHUP,
         };
-        // SAFETY: spawn created a distinct process group with this retained
-        // child's PID. The mutex excludes all reaping while kill addresses
-        // that group; a zombie leader still reserves its PID until try_wait.
+        // SAFETY: spawn created a distinct process group (terminal mode: a
+        // session and its first group) with this retained child's PID. The
+        // mutex excludes all reaping while kill addresses that group; a
+        // zombie leader still reserves its PID until try_wait.
         let result = unsafe { libc::kill(-pid, signal) };
         let group_error = (result != 0).then(io::Error::last_os_error);
         // A running child can change groups after launch. SIGKILL additionally
@@ -527,12 +633,12 @@ impl BoundaryProcess for NativeProcess {
         }
         let Some(error) = group_error else {
             if signal == libc::SIGKILL {
-                state.group_cleaned = true;
+                self.finish_group_kill(&mut state, pid).await?;
             }
             return Ok(());
         };
         if error.raw_os_error() == Some(libc::ESRCH) && signal == libc::SIGKILL {
-            state.group_cleaned = true;
+            self.finish_group_kill(&mut state, pid).await?;
             return Ok(());
         }
         if signal == libc::SIGKILL && error.raw_os_error() == Some(libc::EPERM) {
@@ -544,7 +650,7 @@ impl BoundaryProcess for NativeProcess {
             // WNOWAIT still pins that leader, require two complete group lists
             // containing no other process before acknowledging cleanup.
             if state.status.is_some() && group_contains_only_retained_leader(pid)? {
-                state.group_cleaned = true;
+                self.finish_group_kill(&mut state, pid).await?;
                 return Ok(());
             }
         }
@@ -576,6 +682,9 @@ impl Drop for NativeProcess {
             // and an unreaped child retains this process-group identity.
             // Drop is best effort; terminate_all reports cleanup errors.
             let _ = unsafe { libc::kill(-pid, libc::SIGKILL) };
+            if self.terminal_session {
+                let _ = signal_session_members(pid);
+            }
         }
     }
 }
@@ -644,64 +753,70 @@ fn observe_exit(pid: u32) -> Result<Option<BoundaryExitStatus>, BackendError> {
 }
 
 #[cfg(target_os = "macos")]
-fn group_contains_only_retained_leader(leader: i32) -> Result<bool, BackendError> {
-    const PROC_PGRP_ONLY: u32 = 2;
-    const MAX_GROUP_MEMBERS: usize = 1_048_576;
+const PROC_PGRP_ONLY: u32 = 2;
+#[cfg(target_os = "macos")]
+const PROC_UID_ONLY: u32 = 4;
 
-    let snapshot = || -> Result<Vec<i32>, BackendError> {
-        // SAFETY: __error addresses this thread's errno, and a null output
-        // buffer requests only the kernel's required list capacity.
-        let estimate = unsafe {
-            *libc::__error() = 0;
-            libc::proc_listpids(PROC_PGRP_ONLY, leader as u32, std::ptr::null_mut(), 0)
-        };
-        let error = io::Error::last_os_error();
-        if estimate < 0 || (estimate == 0 && error.raw_os_error() != Some(0)) {
-            return Err(BackendError::Process(format!(
-                "size retained native process group: {error}"
-            )));
-        }
-        let capacity = (estimate as usize / size_of::<i32>()).saturating_add(64);
-        if capacity > MAX_GROUP_MEMBERS {
-            return Err(BackendError::Process(
-                "native process group exceeds inspection capacity".into(),
-            ));
-        }
-        let mut members = vec![0_i32; capacity];
-        let bytes = i32::try_from(capacity * size_of::<i32>())
-            .map_err(|_| BackendError::Process("native process group list size overflow".into()))?;
-        // SAFETY: the vector is initialized and has bytes writable capacity.
-        // This call observes a group whose unreaped leader cannot be reused.
-        let received = unsafe {
-            *libc::__error() = 0;
-            libc::proc_listpids(
-                PROC_PGRP_ONLY,
-                leader as u32,
-                members.as_mut_ptr().cast(),
-                bytes,
-            )
-        };
-        let error = io::Error::last_os_error();
-        if received < 0 || (received == 0 && error.raw_os_error() != Some(0)) {
-            return Err(BackendError::Process(format!(
-                "inspect retained native process group: {error}"
-            )));
-        }
-        if received >= bytes || !(received as usize).is_multiple_of(size_of::<i32>()) {
-            return Err(BackendError::Process(
-                "retained native process group list was incomplete".into(),
-            ));
-        }
-        members.truncate(received as usize / size_of::<i32>());
-        members.retain(|pid| *pid != 0);
-        if members.iter().any(|pid| *pid < 0) {
-            return Err(BackendError::Process(
-                "retained native process group returned an invalid PID".into(),
-            ));
-        }
-        members.sort_unstable();
-        members.dedup();
-        Ok(members)
+/// List the PIDs one `proc_listpids` filter reports, sorted and deduplicated.
+/// `subject` names the list in errors.
+#[cfg(target_os = "macos")]
+fn list_pids(kind: u32, typeinfo: u32, subject: &str) -> Result<Vec<i32>, BackendError> {
+    const MAX_LISTED_PIDS: usize = 1_048_576;
+
+    // SAFETY: __error addresses this thread's errno, and a null output
+    // buffer requests only the kernel's required list capacity.
+    let estimate = unsafe {
+        *libc::__error() = 0;
+        libc::proc_listpids(kind, typeinfo, std::ptr::null_mut(), 0)
+    };
+    let error = io::Error::last_os_error();
+    if estimate < 0 || (estimate == 0 && error.raw_os_error() != Some(0)) {
+        return Err(BackendError::Process(format!("size {subject}: {error}")));
+    }
+    let capacity = (estimate as usize / size_of::<i32>()).saturating_add(64);
+    if capacity > MAX_LISTED_PIDS {
+        return Err(BackendError::Process(format!(
+            "{subject} exceeds inspection capacity"
+        )));
+    }
+    let mut members = vec![0_i32; capacity];
+    let bytes = i32::try_from(capacity * size_of::<i32>())
+        .map_err(|_| BackendError::Process(format!("{subject} list size overflow")))?;
+    // SAFETY: the vector is initialized and has bytes writable capacity.
+    let received = unsafe {
+        *libc::__error() = 0;
+        libc::proc_listpids(kind, typeinfo, members.as_mut_ptr().cast(), bytes)
+    };
+    let error = io::Error::last_os_error();
+    if received < 0 || (received == 0 && error.raw_os_error() != Some(0)) {
+        return Err(BackendError::Process(format!("inspect {subject}: {error}")));
+    }
+    if received >= bytes || !(received as usize).is_multiple_of(size_of::<i32>()) {
+        return Err(BackendError::Process(format!(
+            "{subject} list was incomplete"
+        )));
+    }
+    members.truncate(received as usize / size_of::<i32>());
+    members.retain(|pid| *pid != 0);
+    if members.iter().any(|pid| *pid < 0) {
+        return Err(BackendError::Process(format!(
+            "{subject} returned an invalid PID"
+        )));
+    }
+    members.sort_unstable();
+    members.dedup();
+    Ok(members)
+}
+
+#[cfg(target_os = "macos")]
+fn group_contains_only_retained_leader(leader: i32) -> Result<bool, BackendError> {
+    // Each list observes a group whose unreaped leader cannot be reused.
+    let snapshot = || {
+        list_pids(
+            PROC_PGRP_ONLY,
+            leader as u32,
+            "retained native process group",
+        )
     };
     let before = snapshot()?;
     if before.iter().any(|pid| *pid != leader) {
@@ -716,6 +831,330 @@ fn group_contains_only_retained_leader(_leader: i32) -> Result<bool, BackendErro
     Err(BackendError::Unsupported(
         "native process group inspection requires macOS".into(),
     ))
+}
+
+/// SIGKILL every live process, other than the leader and this supervisor,
+/// whose session is the retained terminal leader's session. Returns how many
+/// were signaled; zero means no other live member remains.
+///
+/// The unreaped leader pins its PID and therefore its session ID: no process
+/// can create a session with that ID until the leader is reaped. Members are
+/// found among this account's processes because every workload runs as this
+/// supervisor's UID. A listed PID can exit and be reused before the signal;
+/// such a reuse can reach only this sandbox's own account. Whole-UID cleanup
+/// at stop stays the final boundary for descendants that call setsid.
+#[cfg(target_os = "macos")]
+fn signal_session_members(leader: i32) -> Result<usize, BackendError> {
+    const SZOMB: u32 = 5;
+
+    // SAFETY: these calls take no pointers and read this process's identity.
+    let (uid, supervisor) = unsafe { (libc::geteuid(), libc::getpid()) };
+    let mut signaled = 0;
+    for pid in list_pids(PROC_UID_ONLY, uid, "terminal session account processes")? {
+        // SAFETY: getsid reads another process's session ID without side effects.
+        if pid <= 1 || pid == leader || pid == supervisor || unsafe { libc::getsid(pid) } != leader
+        {
+            continue;
+        }
+        // SAFETY: zero is a valid proc_bsdinfo and proc_pidinfo writes at most
+        // its size. A zombie member has already released everything it held.
+        let mut information: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = size_of::<libc::proc_bsdinfo>() as i32;
+        let received = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&raw mut information).cast(),
+                size,
+            )
+        };
+        if received != size || information.pbi_status == SZOMB {
+            continue;
+        }
+        // SAFETY: the target was just observed in this exec's own session.
+        if unsafe { libc::kill(pid, libc::SIGKILL) } == 0 {
+            signaled += 1;
+            continue;
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(BackendError::Process(format!(
+                "kill terminal session member: {error}"
+            )));
+        }
+    }
+    Ok(signaled)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn signal_session_members(_leader: i32) -> Result<usize, BackendError> {
+    Err(BackendError::Unsupported(
+        "terminal session inspection requires macOS".into(),
+    ))
+}
+
+/// Kill a terminal session's other members until none remains alive.
+async fn kill_terminal_session(leader: i32) -> Result<(), BackendError> {
+    let deadline = tokio::time::Instant::now() + TERMINATION_TIMEOUT;
+    while signal_session_members(leader)? != 0 {
+        if tokio::time::Instant::now() >= deadline {
+            return Err(BackendError::Unavailable(
+                "terminal session members survived cleanup".into(),
+            ));
+        }
+        tokio::time::sleep(WAIT_INTERVAL).await;
+    }
+    Ok(())
+}
+
+/// A freshly allocated pseudo-terminal, before its slave reaches a child.
+struct NativePty {
+    master: OwnedFd,
+    slave: OwnedFd,
+}
+
+impl NativePty {
+    /// Allocate a pty owned by this supervisor's UID. Both descriptors are
+    /// close-on-exec from creation, so a concurrent spawn cannot inherit them;
+    /// only the explicit stdio duplication gives the slave to one child.
+    #[cfg(target_os = "macos")]
+    fn open() -> Result<Self, BackendError> {
+        use std::os::fd::FromRawFd;
+
+        let failure = |operation: &str| {
+            BackendError::Process(format!("{operation}: {}", io::Error::last_os_error()))
+        };
+        // SAFETY: the path is a static C string. The master never becomes a
+        // controlling terminal here and stays nonblocking for the reactor.
+        let raw = unsafe {
+            libc::open(
+                c"/dev/ptmx".as_ptr(),
+                libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            )
+        };
+        if raw < 0 {
+            return Err(failure("allocate terminal master"));
+        }
+        // SAFETY: open returned a new descriptor that nothing else owns.
+        let master = unsafe { OwnedFd::from_raw_fd(raw) };
+        // SAFETY: grantpt and unlockpt only issue ioctls on this master.
+        if unsafe { libc::grantpt(master.as_raw_fd()) } != 0 {
+            return Err(failure("grant terminal slave"));
+        }
+        if unsafe { libc::unlockpt(master.as_raw_fd()) } != 0 {
+            return Err(failure("unlock terminal slave"));
+        }
+        let mut name = [0 as libc::c_char; 128];
+        // SAFETY: TIOCPTYGNAME writes at most 128 bytes, this buffer's size.
+        // Unlike ptsname, it keeps no shared static buffer.
+        if unsafe {
+            libc::ioctl(
+                master.as_raw_fd(),
+                libc::c_ulong::from(libc::TIOCPTYGNAME),
+                name.as_mut_ptr(),
+            )
+        } != 0
+        {
+            return Err(failure("name terminal slave"));
+        }
+        name[name.len() - 1] = 0;
+        // SAFETY: the buffer holds a NUL-terminated device path.
+        let raw = unsafe {
+            libc::open(
+                name.as_ptr(),
+                libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC,
+            )
+        };
+        if raw < 0 {
+            return Err(failure("open terminal slave"));
+        }
+        // SAFETY: open returned a new descriptor that nothing else owns.
+        let slave = unsafe { OwnedFd::from_raw_fd(raw) };
+        configure_terminal(&slave)?;
+        set_window_size(&master, DEFAULT_TERMINAL_COLUMNS, DEFAULT_TERMINAL_ROWS)?;
+        Ok(Self { master, slave })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn open() -> Result<Self, BackendError> {
+        Err(BackendError::Unsupported(
+            "native terminal allocation requires macOS".into(),
+        ))
+    }
+
+    /// Give the slave to the child as fds 0-2 and make it the controlling
+    /// terminal of a new session the child leads. Returns the master.
+    ///
+    /// TIOCSCTTY runs before the signed runner executes, so before App Sandbox
+    /// applies to it; the sandbox never needs to grant terminal acquisition.
+    fn attach_to_command(
+        self,
+        command: &mut std::process::Command,
+    ) -> Result<OwnedFd, BackendError> {
+        let Self { master, slave } = self;
+        let duplicate = |slave: &OwnedFd| {
+            slave.try_clone().map_err(|error| {
+                BackendError::Process(format!("duplicate terminal slave: {error}"))
+            })
+        };
+        command
+            .stdin(Stdio::from(duplicate(&slave)?))
+            .stdout(Stdio::from(duplicate(&slave)?))
+            .stderr(Stdio::from(slave));
+        // SAFETY: the callback only invokes async-signal-safe setsid and ioctl
+        // after std has installed the slave on fds 0-2. It allocates nothing
+        // and takes no locks.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::ioctl(0, libc::c_ulong::from(libc::TIOCSCTTY), 0) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        Ok(master)
+    }
+}
+
+/// Canonical mode with UTF-8 erase. Suspend characters are disabled: App
+/// Sandbox denies TIOCSPGRP, so no shell inside can take terminal job control,
+/// and ^Z would leave a stopped foreground job that nothing can continue.
+#[cfg(target_os = "macos")]
+fn configure_terminal(slave: &OwnedFd) -> Result<(), BackendError> {
+    // SAFETY: zero is a valid termios; tcgetattr overwrites it entirely.
+    let mut attributes: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: both calls access only this initialized termios value.
+    if unsafe { libc::tcgetattr(slave.as_raw_fd(), &mut attributes) } != 0 {
+        return Err(BackendError::Process(format!(
+            "read terminal attributes: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    attributes.c_iflag |= libc::IUTF8;
+    attributes.c_cc[libc::VSUSP] = libc::_POSIX_VDISABLE;
+    attributes.c_cc[libc::VDSUSP] = libc::_POSIX_VDISABLE;
+    if unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &attributes) } != 0 {
+        return Err(BackendError::Process(format!(
+            "set terminal attributes: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    Ok(())
+}
+
+fn set_window_size(master: &OwnedFd, columns: u16, rows: u16) -> Result<(), BackendError> {
+    let size = libc::winsize {
+        ws_row: rows,
+        ws_col: columns,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: TIOCSWINSZ reads one initialized winsize. The kernel signals
+    // SIGWINCH to the terminal's foreground group. This unsandboxed supervisor
+    // issues it on the master, so App Sandbox does not mediate it.
+    if unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &size) } != 0 {
+        return Err(BackendError::Process(format!(
+            "resize terminal: {}",
+            io::Error::last_os_error()
+        )));
+    }
+    Ok(())
+}
+
+/// Resize control over the master of an exec's terminal.
+struct NativeTerminal {
+    master: OwnedFd,
+}
+
+#[async_trait]
+impl BoundaryTerminal for NativeTerminal {
+    async fn resize(&self, cols: u16, rows: u16) -> Result<(), BackendError> {
+        set_window_size(&self.master, cols, rows)
+    }
+}
+
+/// One nonblocking duplicate of a terminal master driven by the reactor.
+/// Darwin reports pty master readiness through kqueue, so no thread blocks.
+struct PtyStream {
+    fd: AsyncFd<OwnedFd>,
+}
+
+impl PtyStream {
+    fn new(fd: OwnedFd) -> Result<Self, BackendError> {
+        AsyncFd::new(fd)
+            .map(|fd| Self { fd })
+            .map_err(|error| BackendError::Process(format!("register terminal master: {error}")))
+    }
+}
+
+impl AsyncRead for PtyStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        loop {
+            let mut guard = ready!(this.fd.poll_read_ready(context))?;
+            let unfilled = buffer.initialize_unfilled();
+            let result = guard.try_io(|fd| {
+                // SAFETY: the slice is initialized writable memory of this length.
+                let count = unsafe {
+                    libc::read(fd.as_raw_fd(), unfilled.as_mut_ptr().cast(), unfilled.len())
+                };
+                usize::try_from(count).map_err(|_| io::Error::last_os_error())
+            });
+            match result {
+                Ok(Ok(count)) => {
+                    buffer.advance(count);
+                    return Poll::Ready(Ok(()));
+                }
+                // The last slave descriptor closed, or the session leader's
+                // exit revoked the terminal. Both mean end of output.
+                Ok(Err(error)) if error.raw_os_error() == Some(libc::EIO) => {
+                    return Poll::Ready(Ok(()));
+                }
+                Ok(Err(error)) => return Poll::Ready(Err(error)),
+                Err(_would_block) => {}
+            }
+        }
+    }
+}
+
+impl AsyncWrite for PtyStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        loop {
+            let mut guard = ready!(this.fd.poll_write_ready(context))?;
+            let result = guard.try_io(|fd| {
+                // SAFETY: the slice is initialized memory of this length.
+                let count =
+                    unsafe { libc::write(fd.as_raw_fd(), data.as_ptr().cast(), data.len()) };
+                usize::try_from(count).map_err(|_| io::Error::last_os_error())
+            });
+            if let Ok(result) = result {
+                return Poll::Ready(result);
+            }
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    // Terminal input ends with the VEOF character, which the client sends
+    // itself. Shutting down this writer leaves the master open for output.
+    fn poll_shutdown(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
 }
 
 fn boundary_status(status: ExitStatus) -> Result<BoundaryExitStatus, BackendError> {
@@ -791,7 +1230,7 @@ mod tests {
     use std::collections::HashMap;
 
     use openshell_isolation_interface::contract::{RuntimeHelper, ShellSpec};
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
     use crate::toolchain::SYSTEM_PATH;
@@ -937,18 +1376,224 @@ mod tests {
             spec.workdir = Some(workdir.into());
             assert!(config.prepare(&spec).is_err());
         }
-        spec = exec_spec();
+        for pty in [false, true] {
+            spec = exec_spec();
+            spec.pty = pty;
+            spec.runtime_helper = Some(RuntimeHelper::Sftp);
+            assert!(matches!(
+                config.prepare(&spec),
+                Err(BackendError::Unsupported(_))
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_request_selects_the_runner_terminal_verb() -> Result<(), BackendError> {
+        let config = launch_config();
+        let mut spec = exec_spec();
+        let prepared = config.prepare(&spec)?;
+        assert!(!prepared.terminal);
+        assert_eq!(prepared.runner_verb(), "exec");
         spec.pty = true;
-        assert!(matches!(
-            config.prepare(&spec),
-            Err(BackendError::Unsupported(_))
-        ));
-        spec = exec_spec();
-        spec.runtime_helper = Some(RuntimeHelper::Sftp);
-        assert!(matches!(
-            config.prepare(&spec),
-            Err(BackendError::Unsupported(_))
-        ));
+        spec.shell = Some(ShellSpec {
+            command: None,
+            login: true,
+        });
+        spec.env.push(("TERM".into(), "vt100".into()));
+        let prepared = config.prepare(&spec)?;
+        assert!(prepared.terminal);
+        assert_eq!(prepared.runner_verb(), "exec-tty");
+        assert_eq!(prepared.program, "/bin/sh");
+        assert!(prepared.args.is_empty());
+        // Terminal mode keeps every environment and workdir restriction.
+        spec.env
+            .push(("DYLD_INSERT_LIBRARIES".into(), "value".into()));
+        assert!(config.prepare(&spec).is_err());
+        spec.env.pop();
+        spec.workdir = Some("../escape".into());
+        assert!(config.prepare(&spec).is_err());
+        Ok(())
+    }
+
+    /// Start a trusted shell through the production terminal plumbing.
+    fn terminal_child(script: &str) -> Result<NativeProcess, BackendError> {
+        let terminal = NativePty::open()?;
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", script])
+            .env_clear()
+            .env("PATH", SYSTEM_PATH)
+            .kill_on_drop(true);
+        let master = terminal.attach_to_command(command.as_std_mut())?;
+        let child = command.spawn().map_err(|error| {
+            BackendError::Process(format!("spawn trusted terminal test helper: {error}"))
+        })?;
+        drop(command);
+        NativeProcess::from_terminal_child(child, master)
+    }
+
+    /// Read terminal output until it contains `needle`, returning all output.
+    async fn read_until(
+        attachment: &mut ProcessAttachment,
+        output: &mut Vec<u8>,
+        needle: &str,
+    ) -> Result<(), BackendError> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !String::from_utf8_lossy(output).contains(needle) {
+            let mut buffer = [0; 256];
+            let count = tokio::time::timeout_at(deadline, attachment.stdout.read(&mut buffer))
+                .await
+                .map_err(|_| {
+                    BackendError::Process(format!(
+                        "terminal output lacked {needle:?}: {:?}",
+                        String::from_utf8_lossy(output)
+                    ))
+                })?
+                .map_err(|error| BackendError::Process(format!("read terminal: {error}")))?;
+            if count == 0 {
+                return Err(BackendError::Process(format!(
+                    "terminal closed before {needle:?}: {:?}",
+                    String::from_utf8_lossy(output)
+                )));
+            }
+            output.extend_from_slice(&buffer[..count]);
+        }
+        Ok(())
+    }
+
+    async fn read_to_end_within(
+        attachment: &mut ProcessAttachment,
+        output: &mut Vec<u8>,
+    ) -> Result<(), BackendError> {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            attachment.stdout.read_to_end(output),
+        )
+        .await
+        .map_err(|_| BackendError::Process("terminal output never reached end of file".into()))?
+        .map_err(|error| BackendError::Process(format!("read terminal: {error}")))?;
+        Ok(())
+    }
+
+    fn background_pid(output: &[u8]) -> Result<i32, BackendError> {
+        let text = String::from_utf8_lossy(output);
+        text.split("bg=")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|pid| pid.parse().ok())
+            .ok_or_else(|| BackendError::Process(format!("no background PID in {text:?}")))
+    }
+
+    async fn assert_process_gone(pid: i32) -> Result<(), BackendError> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        // SAFETY: signal 0 only probes for existence. A killed orphan is
+        // reaped by launchd, after which the PID no longer exists.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(BackendError::Process(format!(
+                    "terminal session member {pid} survived cleanup"
+                )));
+            }
+            tokio::time::sleep(WAIT_INTERVAL).await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn terminal_child_leads_a_session_on_a_resizable_controlling_terminal()
+    -> Result<(), BackendError> {
+        let process = terminal_child(
+            "test -t 0 && test -t 1 && test -t 2 && : </dev/tty && echo controlling-tty; \
+             stty -a | grep -q iutf8 && echo utf8-erase; \
+             stty size; read line; stty size; echo \"line=$line\"; exit 7",
+        )?;
+        let mut attachment = process.attach().await?;
+        assert!(attachment.stderr.is_none(), "a terminal merges stderr");
+        let terminal = attachment
+            .terminal
+            .clone()
+            .ok_or_else(|| BackendError::Process("terminal exec lacks resize control".into()))?;
+        let mut output = Vec::new();
+        read_until(&mut attachment, &mut output, "24 80").await?;
+        let text = String::from_utf8_lossy(&output).into_owned();
+        assert!(text.contains("controlling-tty"), "{text:?}");
+        assert!(text.contains("utf8-erase"), "{text:?}");
+        terminal.resize(100, 30).await?;
+        attachment
+            .stdin
+            .write_all(b"typed\n")
+            .await
+            .map_err(|error| BackendError::Process(format!("write terminal: {error}")))?;
+        read_until(&mut attachment, &mut output, "line=typed").await?;
+        let text = String::from_utf8_lossy(&output).into_owned();
+        assert!(text.contains("30 100"), "{text:?}");
+        // The line discipline echoes input and maps output newlines to CRLF.
+        assert!(text.contains("typed\r\n"), "{text:?}");
+        assert_eq!(process.wait().await?, BoundaryExitStatus::Exited(7));
+        read_to_end_within(&mut attachment, &mut output).await?;
+        process.terminate().await?;
+        assert!(process.state.lock().await.reaped);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn terminal_eof_follows_leader_exit_despite_a_background_holder()
+    -> Result<(), BackendError> {
+        // The background child ignores SIGHUP and keeps the slave open. The
+        // session leader's exit still revokes the terminal, so output ends.
+        let process = terminal_child("trap '' HUP; /bin/sleep 30 & echo \"bg=$!\"; exit 0")?;
+        let mut attachment = process.attach().await?;
+        let mut output = Vec::new();
+        read_until(&mut attachment, &mut output, "bg=").await?;
+        assert_eq!(process.wait().await?, BoundaryExitStatus::Exited(0));
+        read_to_end_within(&mut attachment, &mut output).await?;
+        let background = background_pid(&output)?;
+        process.terminate().await?;
+        assert_process_gone(background).await?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn terminal_cleanup_kills_session_members_that_left_the_group() -> Result<(), BackendError>
+    {
+        // Job control moves the background job into its own process group,
+        // so the group kill cannot reach it; the session sweep must.
+        let process = Arc::new(terminal_child(
+            "trap '' HUP; set -m; /bin/sleep 30 & echo \"bg=$!\"; wait",
+        )?);
+        let mut attachment = process.attach().await?;
+        let mut output = Vec::new();
+        read_until(&mut attachment, &mut output, "bg=").await?;
+        let background = background_pid(&output)?;
+        let leader = process
+            .state
+            .lock()
+            .await
+            .child
+            .id()
+            .and_then(|pid| i32::try_from(pid).ok())
+            .ok_or_else(|| BackendError::Process("test lost its session leader".into()))?;
+        // The shell moves the job just after reporting it.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        // SAFETY: these calls only read process identities.
+        while unsafe { libc::getpgid(background) } == leader {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(BackendError::Process(
+                    "job control never moved the background job".into(),
+                ));
+            }
+            tokio::time::sleep(WAIT_INTERVAL).await;
+        }
+        assert_eq!(unsafe { libc::getsid(background) }, leader);
+        let mut processes = vec![process.clone()];
+        prune_finished_processes(&mut processes).await?;
+        assert_eq!(processes.len(), 1, "a live terminal leader stays retained");
+        process.terminate().await?;
+        assert_process_gone(background).await?;
+        read_to_end_within(&mut attachment, &mut output).await?;
+        assert!(process.state.lock().await.reaped);
         Ok(())
     }
 

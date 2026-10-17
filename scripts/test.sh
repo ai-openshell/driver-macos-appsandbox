@@ -66,6 +66,9 @@ cflags=(-O2 -Wall -Wextra -Werror)
     "$build/native_launch_proof_source" "$root/tests/fixtures/native-launch-proof-v1.bin.fixture"; } || exit 1
 { /usr/bin/clang -std=c11 "${cflags[@]}" "$root/tests/runner_environment_source.c" -o "$build/runner_environment_source" &&
     "$build/runner_environment_source"; } || exit 1
+# Same flags as build-runner.sh, so the tested runner source compiles as shipped.
+{ /usr/bin/clang "${cflags[@]}" "$root/tests/runner_terminal_source.c" -o "$build/runner_terminal_source" &&
+    "$build/runner_terminal_source"; } || exit 1
 printf '%s\n' 'C and Objective-C source tests passed.'
 
 for name in test-install-admin test-install-artifacts test-install-bundle-modes test-install-deploy test-install-manifest test-install-parent-guard; do

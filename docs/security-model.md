@@ -19,9 +19,18 @@ The full suite runs once per host at [qualification](operations.md#host-qualific
 - the launch proof;
 - the hashes of the runner, inherit helper, supervisor and preflight control;
 - a probe pair that compares an unsandboxed control with the sandboxed runner for file, network and container access and inherited file descriptors;
+- the runner's standard I/O: supervisor pipes, or for a terminal exec a fresh pseudo-terminal that is the controlling terminal of the runner's own session;
 - the capability inventory: a null bootstrap port, a single authenticated taskgated right, exactly one clock and one semaphore kernel right, and denied process control;
 - a watcher challenge that proves the helper watches this supervisor;
 - the live OS build and boot session against the record.
+
+## Terminal sessions
+
+An exec that requests a terminal gets a fresh pseudo-terminal. The supervisor allocates it outside App Sandbox, keeps the master, and starts the runner as the leader of a new session with the slave as its controlling terminal on fds 0-2. The runner is told to expect a terminal by an explicit `exec-tty` verb and refuses to start unless its stdio is exactly that: one read-write character device that is the controlling terminal of the session it leads, with its group in the foreground. Its fixed helper checks the same terminal from inside that session. A terminal controls at most one session, so the runner can't be handed the operator's, the gateway's or another exec's terminal. Each exec gets its own pty, never reused, and one sandbox may hold at most 16 at a time.
+
+Inside App Sandbox the workload can read and write the terminal, read its attributes and window size, and receive the signals the line discipline sends (^C, ^\\, SIGWINCH). App Sandbox denies changing terminal attributes, the foreground process group and TIOCSTI on the slave, so raw mode, job control and input injection don't work; the supervisor disables the suspend characters for that reason. Resizing goes through the master in the supervisor.
+
+Stopping an exec kills its process group and then every other live process in its session, including ones that left the group. Processes that create a new session are left to whole-UID cleanup at sandbox stop, as before. Source tests cover these terminal properties; they haven't yet been checked live in App Sandbox or added to qualification.
 
 ## LaunchServices
 

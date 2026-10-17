@@ -431,6 +431,43 @@ static int require_pipe_stdio(void) {
     return 0;
 }
 
+/* Terminal mode admits only a fresh pseudo-terminal from the executor: fds 0-2
+ * are one read-write character device that is the controlling terminal of the
+ * runner's session, with the runner's group in the foreground. The runner must
+ * lead that session; its fixed helper must be a direct child in the runner's
+ * group. A terminal controls at most one session and a session leader can
+ * only acquire one after setsid, so this cannot be the operator's, the
+ * gateway's or another exec's terminal. proc_pidinfo reports the kernel's
+ * session and terminal state without a tty ioctl, which App Sandbox mediates
+ * on /dev/ttys* nodes. */
+static int require_terminal_stdio(bool inherited) {
+    struct stat first = {0};
+    for (int fd = 0; fd <= 2; ++fd) {
+        struct stat metadata;
+        if (fstat(fd, &metadata) != 0) return -1;
+        int flags = fcntl(fd, F_GETFL);
+        if (flags == -1) return -1;
+        if (fd == 0) first = metadata;
+        if (!S_ISCHR(metadata.st_mode) || (flags & O_ACCMODE) != O_RDWR || metadata.st_rdev != first.st_rdev ||
+            metadata.st_dev != first.st_dev || metadata.st_ino != first.st_ino) {
+            errno = EPERM;
+            return -1;
+        }
+    }
+    pid_t self = getpid();
+    pid_t leader = inherited ? getppid() : self;
+    struct proc_bsdinfo session = {0};
+    if (leader <= 1 || getsid(0) != leader || getpgrp() != leader ||
+        proc_pidinfo(self, PROC_PIDTBSDINFO, 0, &session, sizeof(session)) != sizeof(session) ||
+        session.pbi_pid != (uint32_t)self || (session.pbi_flags & PROC_FLAG_CONTROLT) == 0 ||
+        ((session.pbi_flags & PROC_FLAG_SLEADER) != 0) == inherited ||
+        session.e_tdev != (uint32_t)first.st_rdev || session.e_tpgid != (uint32_t)leader) {
+        errno = EPERM;
+        return -1;
+    }
+    return 0;
+}
+
 static int require_empty_registered_ports(void) {
     mach_port_array_t ports = NULL;
     mach_msg_type_number_t count = 0;
@@ -592,28 +629,60 @@ static void record_parent_signal(int signal_number) {
     if (signal_number != SIGCHLD) forwarded_signal = signal_number;
 }
 
+/* Pipe mode forwards every termination request. In terminal mode the line
+ * discipline already sends ^C, ^\ and job-control stops to the whole foreground
+ * group, which includes the workload. Forwarding INT or QUIT again would deliver
+ * them twice, and a stop would suspend the runner, so the runner ignores those
+ * and forwards only TERM and HUP. The child restores every one to default. */
+static const int pipe_forwarded_signals[] = {SIGTERM, SIGINT, SIGHUP, SIGQUIT};
+static const int terminal_forwarded_signals[] = {SIGTERM, SIGHUP};
+static const int terminal_ignored_signals[] = {SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU};
+
+static void runner_signal_sets(bool terminal, sigset_t *forwarded, sigset_t *ignored, sigset_t *child_default) {
+    const int *forward = terminal ? terminal_forwarded_signals : pipe_forwarded_signals;
+    size_t forward_count = terminal ? sizeof(terminal_forwarded_signals) / sizeof(terminal_forwarded_signals[0]) :
+                                      sizeof(pipe_forwarded_signals) / sizeof(pipe_forwarded_signals[0]);
+    sigemptyset(forwarded);
+    sigemptyset(ignored);
+    for (size_t index = 0; index < forward_count; ++index) sigaddset(forwarded, forward[index]);
+    if (terminal) {
+        for (size_t index = 0; index < sizeof(terminal_ignored_signals) / sizeof(terminal_ignored_signals[0]); ++index) {
+            sigaddset(ignored, terminal_ignored_signals[index]);
+        }
+    }
+    *child_default = *forwarded;
+    sigaddset(child_default, SIGCHLD);
+    for (int signal_number = 1; signal_number < NSIG; ++signal_number) {
+        if (sigismember(ignored, signal_number) == 1) sigaddset(child_default, signal_number);
+    }
+}
+
 /* Public posix_spawn creates the child without libc atfork callbacks that can
  * restore cached registered rights. The fixed helper rechecks every slot after
  * exec before accepting a workload. The parent only forwards termination and waits for its
  * unreaped child, so a numeric PID cannot be reused before a forwarded signal.
- * Both remain in the executor's process group. Whole-UID lease cleanup remains
- * responsible for descendants which later change their process group. */
-static int spawn_sanitized_exec(const char *helper_path, char *const arguments[]) {
+ * Both start in the executor's process group (terminal mode: the runner's own
+ * session). Whole-UID lease cleanup remains responsible for descendants which
+ * later change their process group or session. */
+static int spawn_sanitized_exec(const char *helper_path, char *const arguments[], bool terminal) {
     if (require_single_thread() != 0 || sanitize_mach_capabilities(false) != 0 ||
         require_single_thread() != 0) return fail("normalize inherited Mach capabilities");
-    const int forwarded[] = {SIGTERM, SIGINT, SIGHUP, SIGQUIT};
-    sigset_t protected_signals;
-    sigemptyset(&protected_signals);
-    for (size_t index = 0; index < sizeof(forwarded) / sizeof(forwarded[0]); ++index) {
-        sigaddset(&protected_signals, forwarded[index]);
-    }
-    sigaddset(&protected_signals, SIGCHLD);
-    if (sigprocmask(SIG_BLOCK, &protected_signals, NULL) != 0) return fail("block spawn signals");
+    sigset_t forwarded, ignored, protected_signals;
+    runner_signal_sets(terminal, &forwarded, &ignored, &protected_signals);
+    sigset_t blocked = forwarded;
+    sigaddset(&blocked, SIGCHLD);
+    if (sigprocmask(SIG_BLOCK, &blocked, NULL) != 0) return fail("block spawn signals");
     struct sigaction action = {0};
     sigemptyset(&action.sa_mask);
+    action.sa_handler = SIG_IGN;
+    for (int signal_number = 1; signal_number < NSIG; ++signal_number) {
+        if (sigismember(&ignored, signal_number) == 1 && sigaction(signal_number, &action, NULL) != 0)
+            return fail("ignore terminal-generated signal");
+    }
     action.sa_handler = record_parent_signal;
-    for (size_t index = 0; index < sizeof(forwarded) / sizeof(forwarded[0]); ++index) {
-        if (sigaction(forwarded[index], &action, NULL) != 0) return fail("install parent signal handler");
+    for (int signal_number = 1; signal_number < NSIG; ++signal_number) {
+        if (sigismember(&forwarded, signal_number) == 1 && sigaction(signal_number, &action, NULL) != 0)
+            return fail("install parent signal handler");
     }
     if (sigaction(SIGCHLD, &action, NULL) != 0) return fail("retain child wait status");
     forwarded_signal = 0;
@@ -663,6 +732,8 @@ static int spawn_sanitized_exec(const char *helper_path, char *const arguments[]
         if (signal_number != 0 && kill(child, signal_number) != 0 && errno != ESRCH) {
             kill(child, SIGKILL);
         }
+        /* A terminal workload can be stopped; it must still act on TERM or HUP. */
+        if (signal_number != 0 && terminal) (void)kill(child, SIGCONT);
         pid_t waited = waitpid(child, &status, WNOHANG);
         if (waited == child) break;
         if (waited == 0) {
@@ -708,13 +779,13 @@ static int resolve_bundled_executable(const char *name, char resolved[PATH_MAX])
     return 0;
 }
 
-static int invoke_inheriting_helper(char **arguments, const char *mode) {
+static int invoke_inheriting_helper(char **arguments, const char *mode, bool terminal) {
     char resolved[PATH_MAX];
     int result = resolve_bundled_executable("helper", resolved);
     if (result != 0) return result;
     arguments[0] = resolved;
     arguments[1] = (char *)mode;
-    return spawn_sanitized_exec(resolved, arguments);
+    return spawn_sanitized_exec(resolved, arguments, terminal);
 }
 
 /* Qualification measures the profile's lookup denial before removing the
@@ -744,7 +815,7 @@ static bool inside_directory(const char *path, const char *directory) {
            (path[length] == '\0' || path[length] == '/');
 }
 
-static int run_command(int argc, char **argv, bool inherited) {
+static int run_command(int argc, char **argv, bool inherited, bool terminal) {
     if (argc < 6 || strcmp(argv[2], "--workdir") != 0 || strcmp(argv[4], "--") != 0 ||
         argv[3][0] != '/' || argv[5][0] == '\0') {
         errno = EINVAL;
@@ -760,7 +831,7 @@ static int run_command(int argc, char **argv, bool inherited) {
         return fail("app workdir admission");
     }
     if (!inherited) {
-        return invoke_inheriting_helper(argv, "inherited-exec");
+        return invoke_inheriting_helper(argv, terminal ? "inherited-exec-tty" : "inherited-exec", terminal);
     }
     if (chdir(real_workdir) != 0) return fail("enter app workdir");
     /* The workload never receives proof authority or any supervisor descriptor,
@@ -768,6 +839,25 @@ static int run_command(int argc, char **argv, bool inherited) {
     if (close_extra_descriptors() != 0) return fail("close workload descriptors");
     execvp(argv[5], &argv[5]);
     return fail("exec sandbox workload");
+}
+
+/* The executor selects the stdio contract by verb. The runner never infers a
+ * terminal from whatever descriptors happen to be present. */
+static bool exec_verb(const char *verb, bool *inherited, bool *terminal) {
+    static const struct { const char *name; bool inherited; bool terminal; } verbs[] = {
+        {"exec", false, false},
+        {"inherited-exec", true, false},
+        {"exec-tty", false, true},
+        {"inherited-exec-tty", true, true},
+    };
+    for (size_t index = 0; index < sizeof(verbs) / sizeof(verbs[0]); ++index) {
+        if (strcmp(verb, verbs[index].name) == 0) {
+            *inherited = verbs[index].inherited;
+            *terminal = verbs[index].terminal;
+            return true;
+        }
+    }
+    return false;
 }
 #endif
 
@@ -993,9 +1083,13 @@ int main(int argc, char **argv) {
     int group_count = 0;
     if (!dedicated_identity(&groups, &group_count)) return fail("dedicated identity");
 #ifndef APPSANDBOX_PREFLIGHT_CONTROL
-    bool inherited = argc >= 2 && (strcmp(argv[1], "inherited-exec") == 0 || strcmp(argv[1], "inherited-preflight") == 0);
+    bool inherited = false;
+    bool terminal = false;
+    bool exec_mode = argc >= 2 && exec_verb(argv[1], &inherited, &terminal);
+    if (!exec_mode) inherited = argc >= 2 && strcmp(argv[1], "inherited-preflight") == 0;
     const char *strict_check = NULL;
-    if (require_pipe_stdio() != 0) strict_check = "validate strict launch state: pipe stdio";
+    if (terminal && require_terminal_stdio(inherited) != 0) strict_check = "validate strict launch state: terminal stdio";
+    else if (!terminal && require_pipe_stdio() != 0) strict_check = "validate strict launch state: pipe stdio";
     else if (require_single_thread() != 0) strict_check = "validate strict launch state: single thread";
     else if (validate_native_launch_proof(inherited ? NATIVE_PROOF_INHERIT : NATIVE_PROOF_RUNNER) != 0)
         strict_check = "validate strict launch state: launch proof";
@@ -1012,9 +1106,9 @@ int main(int argc, char **argv) {
         errno = saved;
         return fail(strict_check);
     }
-    if (argc >= 2 && (strcmp(argv[1], "exec") == 0 || strcmp(argv[1], "inherited-exec") == 0)) {
+    if (exec_mode) {
         free(groups);
-        return run_command(argc, argv, inherited);
+        return run_command(argc, argv, inherited, terminal);
     }
     if (argc >= 2 && (strcmp(argv[1], "qualify-probe") == 0 || strcmp(argv[1], "qualify-ls") == 0 ||
                       strcmp(argv[1], "qualify-capabilities") == 0)) {
@@ -1023,7 +1117,7 @@ int main(int argc, char **argv) {
     }
     if (argc >= 2 && strcmp(argv[1], "preflight") == 0) {
         free(groups);
-        return invoke_inheriting_helper(argv, "inherited-preflight");
+        return invoke_inheriting_helper(argv, "inherited-preflight", false);
     }
 #endif
     struct preflight_options options;

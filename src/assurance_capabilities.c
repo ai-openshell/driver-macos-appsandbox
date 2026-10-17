@@ -693,7 +693,8 @@ static int cap_parent(const char *nonce, pid_t supervisor, uint64_t start_time, 
             snprintf(parent_start_text, sizeof(parent_start_text), "%" PRIu64, parent_identity.start_time_micros);
             char *arguments[] = {path, "child", (char *)nonce, pid_text, start_text,
                                  parent_text, parent_start_text, NULL};
-            int child_status = spawn_sanitized_exec(path, arguments);
+            /* Pipe mode: the probe measures the workload launch's signal policy. */
+            int child_status = spawn_sanitized_exec(path, arguments, false);
             kern_return_t direct = cap_receive(nonce, 1, 0);
             kern_return_t transferred = cap_receive(nonce, 2, 0);
             cap_prefix("capability_observation", nonce);

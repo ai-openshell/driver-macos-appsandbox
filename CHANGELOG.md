@@ -16,10 +16,11 @@ The first public release. It builds against OpenShell v0.1.3 (`e1f3c82caa3ed3b65
 - `scripts/helper-admin.sh` to install, upgrade and uninstall the helper LaunchDaemon, and `scripts/setup-operator.sh` with the `deploy/` templates for the gateway and driver LaunchAgents.
 - Build scripts that pin Rust 1.95.0 and the patched upstream snapshot, and `scripts/test.sh` for the tests that need no root.
 - A CI workflow, a nightly macOS e2e workflow on macOS 14, 15 and 26, and a tag workflow that, like OpenShell's, uploads an ad hoc signed draft release with SHA-256 checksums and build provenance attestations. `scripts/sign-and-notarize.sh` prepares a Developer ID signed, notarized candidate for later use.
+- Terminal exec sessions (`exec --tty`, auto-TTY exec, `ssh -t`): the supervisor allocates a fresh pseudo-terminal, the runner checks it in a new `exec-tty` mode, and cleanup also kills the terminal's session. The workload gets a canonical-mode terminal; raw mode and job control need a profile change that is still under design.
 
 ### Known limitations
 
-- Offline only, with one fixed filesystem profile, and no PTY or SFTP.
+- Offline only, with one fixed filesystem profile, and no SFTP. Terminal sessions are canonical mode only, and the main process has no terminal.
 - At most 1,000 sandboxes per installation, because dedicated UIDs are never reused.
 - The helper needs Full Disk Access, granted by an administrator or an MDM profile, to delete sandbox accounts. Releases are ad hoc signed, so the grant names one build and must be repeated after every upgrade.
 - A macOS point release that widens `application.sb` is caught by the CI review against `ci/reviewed-application-sb.txt`, not at runtime. A host that installs such a release qualifies again and runs workloads under the new base profile if the probes pass.

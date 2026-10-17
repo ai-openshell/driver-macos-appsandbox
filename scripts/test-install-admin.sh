@@ -115,4 +115,115 @@ log=$admin_fixture/helper.log
 /bin/sh -c "$wrapper" /bin/echo "$log" || fail 'service wrapper failed'
 { [ -f "$log.1" ] && [ "$(/bin/cat "$log")" = serve ]; } ||
     fail 'service wrapper did not rotate an oversized log'
-printf '%s\n' 'helper-admin.sh source, location, argument, lease and service checks passed.'
+# The host-qualification UID comes only from an in-range lease value.
+expect_qualification_uid() {
+    local expected=$1 actual
+    printf '%s\n' "$2" >"$admin_fixture/qualification.json"
+    actual=$(admin appsandbox_qualification_uid "$admin_fixture/qualification.json") || actual=refused
+    [ "$actual" = "$expected" ] || fail "expected qualification UID $expected, got $actual: $2"
+}
+expect_qualification_uid 62000 '{"sandbox_id":"host-qualification","account":{"uid":62000,"gid":62000}}'
+expect_qualification_uid refused '{"sandbox_id":"host-qualification","account":{"uid":501,"gid":20}}'
+expect_qualification_uid refused '{"sandbox_id":"host-qualification","account":{"uid":63000,"gid":63000}}'
+expect_qualification_uid refused '{"sandbox_id":"host-qualification"}'
+expect_qualification_uid refused 'truncated {'
+
+# Only an orphaned host-qualification canary of the installed helper matches.
+installed=/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper
+started='Thu Oct 15 19:36:13 2026'
+canary="$installed cleanup-self-test --mode canary --sandbox-id host-qualification --nonce 0123456789abcdef0123456789abcdef"
+expect_canary() {
+    local expected=$1 actual=0
+    admin appsandbox_orphaned_canary "$2" 62000 || actual=$?
+    [ "$actual" = "$expected" ] || fail "expected canary match status $expected, got $actual: $2"
+}
+expect_canary 0 "73410 62000 62000 1 $started $canary"
+expect_canary 1 "73410 62001 62001 1 $started $canary"
+expect_canary 1 "73410 0 62000 1 $started $canary"
+expect_canary 1 "73410 62000 62000 73400 $started $canary"
+expect_canary 1 "73410 62000 62000 1 $started ${canary/canary --sandbox-id/helper-watch --sandbox-id}"
+expect_canary 1 "73410 62000 62000 1 $started ${canary/host-qualification/sandbox-a}"
+expect_canary 1 "73410 62000 62000 1 $started ${canary%?}"
+expect_canary 1 "73410 62000 62000 1 $started ${canary%?}F"
+expect_canary 1 "73410 62000 62000 1 $started $canary extra"
+expect_canary 1 "73410 62000 62000 1 $started /private/tmp/appsandbox-helper ${canary#"$installed "}"
+expect_canary 1 "73410 62000 62000 1 $started $installed serve"
+
+# stop_service and the reaper run against stubbed launchctl, ps, kill and
+# sleep. The Nth ps call prints ps.N when that file exists, else ps; kill
+# records its arguments and removes the PID's row from ps.
+stubs=$admin_fixture/stubs.sh
+/bin/cat >"$stubs" <<'STUBS'
+launchctl() { return 1; }
+sleep() { :; }
+ps() {
+    calls=$(($(cat "$fixture/calls") + 1))
+    printf '%s\n' "$calls" >"$fixture/calls"
+    if [ -f "$fixture/ps.$calls" ]; then cat "$fixture/ps.$calls"; else cat "$fixture/ps"; fi
+}
+kill() {
+    printf '%s\n' "$*" >>"$fixture/kills"
+    grep -v "^ *$2 " "$fixture/ps" >"$fixture/ps.next" || true
+    mv "$fixture/ps.next" "$fixture/ps"
+}
+STUBS
+stop_fixture=$admin_fixture/stop
+# Arguments: the function to run, the process table, and optionally the
+# process table for the second ps call.
+run_stubbed() {
+    /bin/rm -rf "$stop_fixture" && /bin/mkdir -p "$stop_fixture/state/leases" || exit 1
+    printf '%s\n' 0 >"$stop_fixture/calls"
+    : >"$stop_fixture/kills"
+    printf '%s\n' "$2" >"$stop_fixture/ps"
+    if [ $# -ge 3 ]; then
+        printf '%s\n' "$3" >"$stop_fixture/ps.2"
+    fi
+    printf '%s\n' '{"sandbox_id":"host-qualification","account":{"uid":62000,"gid":62000}}' \
+        >"$stop_fixture/state/leases/host-qualification.json"
+    # shellcheck disable=SC2016 # The positional parameters expand in the inner shell.
+    /usr/bin/env APPSANDBOX_HELPER_ADMIN_LIBRARY=1 fixture="$stop_fixture" /bin/sh -c \
+        '. "$0" && . "$1" && configuration=$2 && qualification_lease=$2/state/leases/host-qualification.json && "$3"' \
+        "$helper_admin" "$stubs" "$stop_fixture" "$1" >"$stop_fixture/out" 2>&1
+}
+ps_row() {
+    printf '%6s %5s %5s %5s %s     %s\n' "$1" "$2" "$3" "$4" "${6:-$started}" "$5"
+}
+launchd=$(ps_row 1 0 0 0 /sbin/launchd)
+orphan=$(ps_row 73410 62000 62000 1 "$canary")
+
+run_stubbed stop_service "$launchd" || fail 'stop_service refused with no helper process left'
+[ ! -s "$stop_fixture/kills" ] || fail 'stop_service signalled with no helper process left'
+
+run_stubbed stop_service "$launchd
+$orphan" || fail "stop_service did not reap an orphaned canary: $(/bin/cat "$stop_fixture/out")"
+[ "$(/bin/cat "$stop_fixture/kills")" = '-KILL 73410' ] || fail 'stop_service did not SIGKILL only the orphaned canary'
+/usr/bin/grep -q 'Killing an orphaned host-qualification canary: 73410 ' "$stop_fixture/out" ||
+    fail 'stop_service did not name the canary it killed'
+
+# Any other survivor stops the reaper from signalling anything, and the
+# refusal names every survivor.
+if run_stubbed stop_service "$launchd
+$orphan
+$(ps_row 73500 501 501 900 "$installed qualify")"; then
+    fail 'stop_service accepted an unrecognized helper process'
+fi
+[ ! -s "$stop_fixture/kills" ] || fail 'stop_service signalled while an unrecognized helper process ran'
+for pid in 73410 73500; do
+    /usr/bin/grep -q "pid $pid, " "$stop_fixture/out" || fail "stop_service refusal did not name PID $pid"
+done
+/usr/bin/grep -q 'nothing was changed' "$stop_fixture/out" || fail 'stop_service refusal did not explain the state'
+
+if run_stubbed stop_service "$launchd
+$(ps_row 73410 62001 62001 1 "$canary")"; then
+    fail 'stop_service accepted a canary of another account'
+fi
+[ ! -s "$stop_fixture/kills" ] || fail 'stop_service signalled a canary of another account'
+
+# A PID whose start time changed after the snapshot names another process.
+run_stubbed appsandbox_reap_orphaned_canaries "$launchd
+$orphan" "$launchd
+$(ps_row 73410 62000 62000 1 "$canary" 'Thu Oct 15 19:40:00 2026')" ||
+    fail 'reaper rejected a snapshot of only orphaned canaries'
+[ ! -s "$stop_fixture/kills" ] || fail 'reaper signalled a reused PID'
+
+printf '%s\n' 'helper-admin.sh source, location, argument, lease, service and stop checks passed.'

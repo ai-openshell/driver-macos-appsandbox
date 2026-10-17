@@ -36,6 +36,7 @@ homes_root=/private/var/lib/openshell-appsandbox
 active_service=/Library/LaunchDaemons/$label.plist
 prepared_service="$configuration/$label.plist.disabled"
 helper_log="$configuration/state/helper.log"
+qualification_lease="$configuration/state/leases/host-qualification.json"
 
 die() {
     printf 'helper-admin: %s\n' "$*" >&2
@@ -353,6 +354,90 @@ appsandbox_running() {
     pgrep -f "$installation/$1" >/dev/null
 }
 
+# Prints one line per running process of the installed helper binary: PID,
+# real UID, effective UID, parent PID, the five-field start time, and command.
+# The start time makes a line name one process even if its PID is reused.
+appsandbox_helper_processes() {
+    ps -axww -o pid= -o ruid= -o uid= -o ppid= -o lstart= -o command= |
+        while read -r pid ruid euid ppid weekday month day time year command; do
+            case $command in
+                *"$installation/appsandbox-helper"*)
+                    printf '%s %s %s %s %s %s %s %s %s %s\n' "$pid" "$ruid" "$euid" "$ppid" \
+                        "$weekday" "$month" "$day" "$time" "$year" "$command"
+                    ;;
+            esac
+        done
+}
+
+# Prints the host-qualification account's UID from its root-owned lease.
+appsandbox_qualification_uid() {
+    local uid
+    uid=$(plutil -extract account.uid raw -o - "$1" 2>/dev/null) || return 1
+    case $uid in '' | *[!0-9]*) return 1 ;; esac
+    [ ${#uid} -eq 5 ] && [ "$uid" -ge 62000 ] && [ "$uid" -le 62999 ] || return 1
+    printf '%s\n' "$uid"
+}
+
+# Arguments: one appsandbox_helper_processes line and the host-qualification
+# UID. Succeeds only for an orphaned cleanup-rehearsal canary: both UIDs are
+# the qualification account's, launchd is the parent, and the command is the
+# helper's fixed canary invocation with its 32-digit lowercase hex nonce.
+appsandbox_orphaned_canary() {
+    local pid ruid euid ppid weekday month day time year command prefix nonce
+    read -r pid ruid euid ppid weekday month day time year command <<EOF
+$1
+EOF
+    [ "$ruid" = "$2" ] && [ "$euid" = "$2" ] && [ "$ppid" = 1 ] || return 1
+    prefix="$installation/appsandbox-helper cleanup-self-test --mode canary --sandbox-id host-qualification --nonce "
+    case $command in "$prefix"*) ;; *) return 1 ;; esac
+    nonce=${command#"$prefix"}
+    case $nonce in '' | *[!0-9a-f]*) return 1 ;; esac
+    [ ${#nonce} -eq 32 ]
+}
+
+# The qualification cleanup rehearsal leaves a detached canary that ignores
+# SIGTERM and exits only through a UID sweep. A helper stopped mid-rehearsal
+# can orphan it, and only the next helper start would sweep it. With the job
+# booted out, nothing else creates or owns processes of that account, and only
+# a process already running as that account can forge the command, so SIGKILL
+# the canaries here. Signal nothing unless every helper process left is one,
+# and signal a PID only while it keeps the same start time, credentials,
+# parent and command.
+appsandbox_reap_orphaned_canaries() {
+    local uid snapshot line
+    uid=$(appsandbox_qualification_uid "$qualification_lease") || return 1
+    snapshot=$(appsandbox_helper_processes)
+    [ -n "$snapshot" ] || return 1
+    while IFS= read -r line; do
+        appsandbox_orphaned_canary "$line" "$uid" || return 1
+    done <<EOF
+$snapshot
+EOF
+    while IFS= read -r line; do
+        case "
+$(appsandbox_helper_processes)
+" in
+            *"
+$line
+"*) ;;
+            *) continue ;;
+        esac
+        printf 'Killing an orphaned host-qualification canary: %s\n' "$line"
+        kill -KILL "${line%% *}" 2>/dev/null || true
+    done <<EOF
+$snapshot
+EOF
+}
+
+appsandbox_report_helper_processes() {
+    printf '%s\n' 'helper-admin: These processes of the installed helper still run after its service stopped:'
+    appsandbox_helper_processes |
+        while read -r pid ruid euid ppid weekday month day time year command; do
+            printf '  pid %s, uid %s, euid %s, ppid %s, started %s %s %s %s %s: %s\n' "$pid" "$ruid" "$euid" "$ppid" \
+                "$weekday" "$month" "$day" "$time" "$year" "$command"
+        done
+}
+
 require_root() {
     [ "$(id -u)" = 0 ] || die 'This operation requires root. Review the inputs before running it with sudo.'
     appsandbox_require_protected_script "$0" ||
@@ -452,14 +537,29 @@ start_service() {
     printf 'Next, as the operator, qualify the host: %s qualify\n' "$installation/appsandbox-helper"
 }
 
+# Callers change nothing before this succeeds, so a refusal leaves the
+# installed tree as it was, with its service stopped.
 stop_service() {
-    local wait
+    local wait reaped restart
     if launchctl print "system/$label" >/dev/null 2>&1; then
         launchctl bootout "system/$label" || exit 1
     fi
     wait=0
-    while appsandbox_running appsandbox-helper; do
-        [ $wait -lt 40 ] || die 'An appsandbox-helper from the installed tree is still running; stop it first.'
+    reaped=0
+    while [ -n "$(appsandbox_helper_processes)" ]; do
+        if [ $wait -ge 40 ]; then
+            if [ $reaped = 0 ] && appsandbox_reap_orphaned_canaries; then
+                reaped=1
+                wait=30
+                continue
+            fi
+            appsandbox_report_helper_processes >&2
+            restart=
+            if [ -f "$active_service" ]; then
+                restart=" To restart the installed helper instead, run: sudo launchctl bootstrap system $active_service"
+            fi
+            die "Stop them, then rerun this command. The helper service is stopped and nothing was changed.$restart"
+        fi
         sleep 0.5
         wait=$((wait + 1))
     done

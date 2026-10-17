@@ -56,6 +56,8 @@ The driver and gateway are LaunchAgents, so after a reboot they start when the o
 5. Restart the driver so it runs the new binary: `launchctl kickstart -k gui/$(id -u)/com.nvidia.openshell.appsandbox.driver`.
 6. Start the sandboxes again.
 
+`upgrade` and `uninstall` stop the LaunchDaemon, then wait up to 20 s for every installed `appsandbox-helper` process to exit. A helper stopped during qualification can leave the cleanup rehearsal's canary running as the host-qualification account, and the canary ignores SIGTERM by design. If such canaries are the only processes left, the script kills them with SIGKILL and prints each one. Otherwise it lists the remaining processes with their PIDs, UIDs and commands and stops before changing anything, with the helper service stopped. End those processes and run the command again, or restart the installed helper with `sudo launchctl bootstrap system /Library/LaunchDaemons/com.nvidia.openshell.appsandbox.plist`. To avoid interrupting a qualification, run `appsandbox-helper qualify` before upgrading a helper that has just started; it waits for the running qualification.
+
 A driver must not be older than its helper. This release writes helper leases and driver records in format v2. A binary that finds a newer format than it reads refuses to start and names the file.
 
 ## Uninstall

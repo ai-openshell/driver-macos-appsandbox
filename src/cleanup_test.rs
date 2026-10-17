@@ -19,7 +19,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::FileTypeExt;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -136,9 +136,10 @@ pub fn run_mode(mode: &str, sandbox_id: &str, nonce: &str) -> Result<(), Status>
             let result = watch_case(
                 &config, &account, &authority, &fence, kind, input, &liveness, output,
             );
-            // A vanished daemon revokes the controller's request. Dropping its
-            // owned canary closes that canary's liveness writer; the old worker
-            // must not begin an independent sweep after losing its parent.
+            // A vanished daemon revokes the controller's request. watch_case
+            // has already released its canary, which ran its own liveness
+            // sweep; the old worker must not begin an independent root sweep
+            // after losing its parent.
             if result.is_err() && require_parent_alive(&liveness).is_ok() {
                 let _ = helper::cleanup_lease_processes(&config, &account, &authority, &fence);
             }
@@ -302,6 +303,41 @@ impl Drop for OwnedController {
     }
 }
 
+/// A watch controller's canary and the sole writer of the canary's liveness pipe.
+///
+/// The canary's detached descendant ignores SIGTERM and SIGHUP and leaves only
+/// through a UID sweep. A canary that is killed before its liveness watcher
+/// runs therefore leaves that descendant in the account with no owner, so
+/// disposal never starts with a kill. It closes the writer, which makes a live
+/// canary run its own liveness sweep and exit. The controller's disposal then
+/// kills only a canary that did not exit in time.
+struct WatchedCanary {
+    controller: OwnedController,
+    liveness: Option<File>,
+    release_timeout: Duration,
+}
+
+impl WatchedCanary {
+    fn controller(&mut self) -> &mut OwnedController {
+        &mut self.controller
+    }
+
+    /// Close the liveness writer and wait for the canary's own exit.
+    fn release(&mut self) -> Result<ExitStatus, Status> {
+        drop(self.liveness.take());
+        self.controller
+            .wait_until(Instant::now() + self.release_timeout)
+    }
+}
+
+impl Drop for WatchedCanary {
+    fn drop(&mut self) {
+        // An expired or uncertain wait leaves the kill to OwnedController,
+        // which drops after this body.
+        let _ = self.release();
+    }
+}
+
 fn run_case(
     config: &HelperConfig,
     account: &AccountLease,
@@ -436,18 +472,24 @@ fn watch_case(
         .as_deref()
         .ok_or_else(|| Status::permission_denied("cleanup test has no generation nonce"))?;
     let (commands, _command_writer) = helper::pipe()?;
-    let (liveness, _sole_liveness_writer) = helper::pipe()?;
+    let (liveness, sole_liveness_writer) = helper::pipe()?;
     let (mut observations, report) = helper::pipe()?;
-    let mut supervisor = spawn_mode(
-        config,
-        "canary",
-        &authority.sandbox_id,
-        nonce,
-        &commands,
-        &liveness,
-        &report,
-        fence,
-    )?;
+    // Every return below, including a lost parent, releases the canary
+    // through WatchedCanary rather than killing it first.
+    let mut supervisor = WatchedCanary {
+        controller: spawn_mode(
+            config,
+            "canary",
+            &authority.sandbox_id,
+            nonce,
+            &commands,
+            &liveness,
+            &report,
+            fence,
+        )?,
+        liveness: Some(sole_liveness_writer),
+        release_timeout: CLEANUP_TIMEOUT,
+    };
     drop((commands, liveness, report));
     let setup_deadline = Instant::now() + SETUP_TIMEOUT;
     let ready = match read_event_live(&mut observations, setup_deadline, Some(parent_liveness))? {
@@ -458,7 +500,8 @@ fn watch_case(
             ));
         }
     };
-    if ready.supervisor_pid != supervisor.pid || ready.helper_pid != std::process::id() {
+    if ready.supervisor_pid != supervisor.controller().pid || ready.helper_pid != std::process::id()
+    {
         return Err(Status::permission_denied(
             "canary report does not identify the owned supervisor",
         ));
@@ -481,7 +524,7 @@ fn watch_case(
     match kind {
         CleanupCaseKind::SupervisorLoss => {
             require_parent_alive(parent_liveness)?;
-            let exit = supervisor.kill_and_wait(deadline)?;
+            let exit = supervisor.controller().kill_and_wait(deadline)?;
             require_parent_alive(parent_liveness)?;
             helper::cleanup_lease_processes(config, account, authority, fence)?;
             remaining(deadline)?;
@@ -511,7 +554,7 @@ fn canary(
     fence: LeaseFence,
     _input: File,
     liveness: File,
-    mut output: File,
+    output: File,
 ) -> Result<(), Status> {
     let uid = dedicated_uid(config, account)?;
     // This helper mode is freshly exec'd and single-threaded. No fork occurs
@@ -523,6 +566,28 @@ fn canary(
     // must neither extend that privileged lifetime nor pass it to descendants.
     // Release only after permanent credential drop, before any fork or thread.
     drop(fence);
+    let Err(error) = armed_canary(uid, liveness, output);
+    // Returning ends the liveness watcher with this process, and a detached
+    // descendant may already exist. Sweep the account before reporting failure.
+    Err(sweep_before_exit(error, || {
+        uid::kill_own_uid_peers(uid).map(|_| ())
+    }))
+}
+
+/// Sweep a failed canary's account, then return the original failure.
+fn sweep_before_exit<E>(error: Status, sweep: impl FnOnce() -> Result<(), E>) -> Status {
+    if sweep().is_err() {
+        eprintln!("cleanup canary failure sweep failed");
+    }
+    error
+}
+
+/// Run the dedicated canary. It returns only on failure.
+fn armed_canary(
+    uid: DedicatedUid,
+    liveness: File,
+    mut output: File,
+) -> Result<std::convert::Infallible, Status> {
     let (descendant_pid, detached_session) = escaped_descendant()?;
     arm_parent_liveness(liveness, uid)?;
     // SAFETY: getppid reads the identity of this directly spawned helper parent.
@@ -704,6 +769,7 @@ fn spawn_mode(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    place_in_process_group(&mut command, mode);
     helper::inherit_fds(&mut command, input, life, output)?;
     helper::inherit_lease_fence(&mut command, fence)?;
     let child = helper::spawn_launch_command(command)?;
@@ -711,6 +777,20 @@ fn spawn_mode(
         pid: child.id(),
         child: Some(child),
     })
+}
+
+/// Make a canary lead its own process group.
+///
+/// When the helper's LaunchDaemon job exits, launchd kills the processes left
+/// in the job's process group, unless the job sets `AbandonProcessGroup`. A
+/// canary killed that way never runs its liveness sweep. In its own group it
+/// outlives the job's root processes and sweeps its account when their
+/// liveness writer closes, as in the measured helper-loss case. Root watch
+/// controllers stay in the job's group.
+fn place_in_process_group(command: &mut Command, mode: &str) {
+    if mode == "canary" {
+        command.process_group(0);
+    }
 }
 
 /// Build the fixed hidden helper invocation used by cleanup controllers.
@@ -1117,6 +1197,110 @@ mod tests {
             Some(tonic::Code::FailedPrecondition)
         );
         Ok(())
+    }
+
+    fn spawn_fixture(program: &str, args: &[&str], stdin: File) -> Result<OwnedController, Status> {
+        let child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::from(stdin))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| Status::internal("spawn canary fixture"))?;
+        Ok(OwnedController {
+            pid: child.id(),
+            child: Some(child),
+        })
+    }
+
+    #[test]
+    fn only_the_canary_leaves_the_helper_process_group() -> Result<(), Status> {
+        // SAFETY: getpgrp has no arguments and only reads this process's group.
+        let helper_group = unsafe { libc::getpgrp() };
+        for (mode, own_group) in [
+            ("canary", true),
+            ("supervisor-watch", false),
+            ("helper-watch", false),
+        ] {
+            let mut command = Command::new("/bin/cat");
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            place_in_process_group(&mut command, mode);
+            let mut child = command
+                .spawn()
+                .map_err(|_| Status::internal("spawn process group fixture"))?;
+            let pid = i32::try_from(child.id())
+                .map_err(|_| Status::internal("process group fixture PID"))?;
+            // SAFETY: getpgid only reads the group of this unreaped child.
+            let group = unsafe { libc::getpgid(pid) };
+            drop(child.stdin.take());
+            child
+                .wait()
+                .map_err(|_| Status::internal("reap process group fixture"))?;
+            let expected = if own_group { pid } else { helper_group };
+            assert_eq!(group, expected, "{mode} process group");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn released_canary_exits_on_its_own_liveness_eof() -> Result<(), Status> {
+        let (read, write) = helper::pipe()?;
+        let mut canary = WatchedCanary {
+            controller: spawn_fixture("/bin/cat", &[], read)?,
+            liveness: Some(write),
+            release_timeout: Duration::from_secs(5),
+        };
+        let exit = canary.release()?;
+        // No kill reached the canary: it saw EOF and exited by itself.
+        assert_eq!(exit.signal(), None);
+        assert_eq!(exit.code(), Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn unresponsive_canary_is_killed_after_its_release_timeout() -> Result<(), Status> {
+        let (read, write) = helper::pipe()?;
+        let controller = spawn_fixture("/bin/sleep", &["30"], read)?;
+        let pid =
+            i32::try_from(controller.pid).map_err(|_| Status::internal("release fixture PID"))?;
+        let mut canary = WatchedCanary {
+            controller,
+            liveness: Some(write),
+            release_timeout: Duration::from_millis(50),
+        };
+        assert_eq!(
+            canary.release().err().map(|error| error.code()),
+            Some(tonic::Code::DeadlineExceeded)
+        );
+        let started = Instant::now();
+        drop(canary);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // SAFETY: signal 0 only probes whether the fixture PID still exists.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "release fallback left the canary alive"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_canary_sweeps_its_account_before_returning() {
+        let mut swept = false;
+        let error = sweep_before_exit(Status::internal("fixture failure"), || {
+            swept = true;
+            Ok::<(), ()>(())
+        });
+        assert!(swept);
+        assert_eq!(error.code(), tonic::Code::Internal);
+        let error = sweep_before_exit(Status::cancelled("fixture failure"), || Err(()));
+        assert_eq!(error.code(), tonic::Code::Cancelled);
     }
 
     #[test]

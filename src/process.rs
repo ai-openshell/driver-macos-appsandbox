@@ -137,10 +137,11 @@ impl NativeLaunchConfig {
             }
         }
         let (program, args) = if let Some(shell) = &spec.shell {
+            // A login request runs as a non-login shell. App Sandbox denies
+            // reading /private/etc/profile, so `sh -l` printed an error on every
+            // exec, and the path_helper it runs would reorder the baseline PATH.
+            // The baseline environment is this platform's login environment.
             let mut args = Vec::new();
-            if shell.login {
-                args.push("-l".to_owned());
-            }
             if let Some(command) = &shell.command {
                 args.push("-c".to_owned());
                 args.push(command.clone());
@@ -889,7 +890,29 @@ mod tests {
         });
         let prepared = launch_config().prepare(&spec)?;
         assert_eq!(prepared.program, "/bin/sh");
-        assert_eq!(prepared.args, ["-l", "-c", "printf '%s' 'a; b'"]);
+        assert_eq!(prepared.args, ["-c", "printf '%s' 'a; b'"]);
+        Ok(())
+    }
+
+    #[test]
+    fn login_request_runs_without_the_system_profile() -> Result<(), BackendError> {
+        for (login, command) in [(true, Some("true")), (false, Some("true")), (true, None)] {
+            let mut spec = exec_spec();
+            spec.shell = Some(ShellSpec {
+                command: command.map(str::to_owned),
+                login,
+            });
+            let prepared = launch_config().prepare(&spec)?;
+            assert_eq!(prepared.program, "/bin/sh");
+            assert!(
+                !prepared.args.iter().any(|argument| argument == "-l"),
+                "login={login} command={command:?} passed -l"
+            );
+            let expected: Vec<String> = command
+                .map(|command| vec!["-c".to_owned(), command.to_owned()])
+                .unwrap_or_default();
+            assert_eq!(prepared.args, expected);
+        }
         Ok(())
     }
 

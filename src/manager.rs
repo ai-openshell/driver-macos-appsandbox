@@ -19,15 +19,16 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant, SystemTime},
 };
 
 use openshell_core::{
     jwt::SandboxLaunchAuthentication,
     proto::compute::v1::{
-        DeleteSandboxRequest, DriverCondition, DriverSandbox, DriverSandboxStatus,
-        GetSandboxRequest, StartSandboxRequest, StopSandboxRequest, WatchSandboxesDeletedEvent,
-        WatchSandboxesEvent, WatchSandboxesSandboxEvent, watch_sandboxes_event,
+        DeleteSandboxRequest, DriverCondition, DriverPlatformEvent, DriverSandbox,
+        DriverSandboxStatus, GetSandboxRequest, StartSandboxRequest, StopSandboxRequest,
+        WatchSandboxesDeletedEvent, WatchSandboxesEvent, WatchSandboxesPlatformEvent,
+        WatchSandboxesSandboxEvent, watch_sandboxes_event,
     },
     resource_admission::{
         CONFIG_USED_LABEL, DriverAdmissionConfig, check_config_provenance,
@@ -36,7 +37,7 @@ use openshell_core::{
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex, broadcast, mpsc};
+use tokio::sync::{Mutex, Notify, OwnedMutexGuard, broadcast, mpsc};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -53,6 +54,9 @@ const MAX_RECORD_BYTES: u64 = 1024 * 1024;
 const MAX_RETAINED_SANDBOXES: usize = 1024;
 const MAX_GENERATIONS: usize = 4096;
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
+// A failed background cleanup is retried after 2 s, then 4 s, 8 s and so on,
+// at most this far apart.
+const CLEANUP_RETRY_MAX: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,19 +137,144 @@ struct State {
     // This shares the lifecycle lock across manager clones. Only successful
     // removal clears it; reopening the durable store permits one new attempt.
     paused_deletions: BTreeMap<String, Status>,
+    // One operation lock per retained sandbox. An entry exists only while its
+    // record does; removing the record removes the entry, so a waiter holding
+    // the old lock sees the change and resolves the sandbox again.
+    operations: BTreeMap<String, Arc<Mutex<()>>>,
+    // Background cleanups that failed after Delete returned. The poll retries
+    // each one with backoff, and its sandbox reports the failure, until a
+    // retry succeeds. Kept in memory only: a restarted driver makes its usual
+    // single attempt on every Deleting record.
+    cleanup_failures: BTreeMap<String, CleanupFailure>,
+    // Publication number of each sandbox's last event, from `publications`.
+    // `watch` compares it to tell whether a sandbox changed after it
+    // subscribed. An entry is removed with its record.
+    published: BTreeMap<String, u64>,
+    publications: u64,
+    // New creates whose record holds the name but is not durable yet. Reads
+    // (`get`, `list`, `watch`) skip them; a conflicting create or workspace
+    // deletion waits until the reservation is persisted or dropped.
+    reserved: BTreeSet<String>,
+}
+
+#[derive(Clone)]
+struct CleanupFailure {
+    error: Status,
+    attempts: u32,
+    retry_at: Instant,
+}
+
+impl CleanupFailure {
+    /// Report the failure on a snapshot of its Deleting sandbox.
+    fn describe(&self, sandbox: &mut DriverSandbox) {
+        let retry = self.retry_at.saturating_duration_since(Instant::now());
+        if let Some(status) = sandbox.status.as_mut() {
+            status.conditions.push(DriverCondition {
+                r#type: "CleanupFailed".into(),
+                status: "True".into(),
+                reason: "CleanupRetrying".into(),
+                message: self.message(retry),
+                transition_time: None,
+            });
+        }
+    }
+
+    fn message(&self, retry: Duration) -> String {
+        format!(
+            "background cleanup failed {} time(s), last with {:?}: {}; the driver retries in {} s",
+            self.attempts,
+            self.error.code(),
+            self.error.message(),
+            retry.as_secs().max(1)
+        )
+    }
+}
+
+/// The exclusive right to change one sandbox's record and call the helper
+/// for it. Only the holder persists that record, so the durable file and the
+/// shared map change in the order the holder commits them.
+struct Operation {
+    id: String,
+    kind: &'static str,
+    _guard: OwnedMutexGuard<()>,
+}
+
+impl Operation {
+    /// Time one helper call for this sandbox and log it as a manager step.
+    async fn host<T>(
+        &self,
+        step: &'static str,
+        call: impl Future<Output = Result<T, Status>>,
+    ) -> Result<T, Status> {
+        let started = Instant::now();
+        let result = call.await;
+        tracing::info!(
+            operation = self.kind,
+            sandbox_id = %self.id,
+            step,
+            ok = result.is_ok(),
+            elapsed_ms = elapsed_ms(started),
+            "manager step"
+        );
+        result
+    }
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn log_wait(operation: &'static str, sandbox_id: &str, step: &'static str, waited: Duration) {
+    tracing::info!(
+        operation,
+        sandbox_id,
+        step,
+        elapsed_ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX),
+        "manager step"
+    );
+}
+
+fn log_total<T>(
+    operation: &'static str,
+    sandbox_id: &str,
+    started: Instant,
+    result: &Result<T, Status>,
+) {
+    tracing::info!(
+        operation,
+        sandbox_id,
+        step = "total",
+        ok = result.is_ok(),
+        elapsed_ms = elapsed_ms(started),
+        "manager step"
+    );
 }
 
 /// Runtime manager backed by a privileged host helper and private state files.
 ///
-/// Lifecycle operations share one asynchronous lock. It covers state writes
-/// and helper calls so an admission check cannot race a local stop or delete.
-/// The helper separately serializes account ownership and process creation.
+/// The `state` lock covers the shared record map, name and capacity checks,
+/// and event publication. It is never held across a helper call. Each sandbox
+/// also has its own operation lock, held across its durable writes and helper
+/// calls, so one sandbox's slow launch or cleanup does not stall another's
+/// lifecycle calls or `get`/`list`. The helper separately serializes account
+/// ownership and process creation per lease.
+///
+/// Lock order: an operation lock may be awaited only without the `state`
+/// lock; the `state` lock may be taken while holding an operation lock. Under
+/// the `state` lock an operation lock is only ever *tried*, never awaited.
 pub struct RuntimeManager<H> {
     host: Arc<H>,
     admission: DriverAdmissionConfig,
     directory: PathBuf,
     state: Arc<Mutex<State>>,
     events: broadcast::Sender<Result<WatchSandboxesEvent, Status>>,
+    // Finish account and domain removal after Delete returns. Tests that
+    // exercise synchronous delete error handling turn this off.
+    background_delete: bool,
+    // First retry delay of a failed background cleanup; doubles per failure.
+    cleanup_retry: Duration,
+    // Woken whenever a create's reservation is persisted or dropped.
+    reservations: Arc<Notify>,
     // Keeping this descriptor open excludes a second manager using this state.
     _ownership: Arc<File>,
     #[cfg(test)]
@@ -160,6 +289,9 @@ impl<H> Clone for RuntimeManager<H> {
             directory: self.directory.clone(),
             state: Arc::clone(&self.state),
             events: self.events.clone(),
+            background_delete: self.background_delete,
+            cleanup_retry: self.cleanup_retry,
+            reservations: Arc::clone(&self.reservations),
             _ownership: Arc::clone(&self._ownership),
             #[cfg(test)]
             persistence_faults: Arc::clone(&self.persistence_faults),
@@ -178,6 +310,25 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         host: Arc<H>,
         admission: DriverAdmissionConfig,
     ) -> Result<Arc<Self>, Status> {
+        Self::open_with(
+            directory,
+            host,
+            admission,
+            true,
+            POLL_INTERVAL,
+            POLL_INTERVAL,
+        )
+        .await
+    }
+
+    async fn open_with(
+        directory: PathBuf,
+        host: Arc<H>,
+        admission: DriverAdmissionConfig,
+        background_delete: bool,
+        cleanup_retry: Duration,
+        poll_interval: Duration,
+    ) -> Result<Arc<Self>, Status> {
         admission.validate().map_err(Status::invalid_argument)?;
         let path = directory.clone();
         let (ownership, records, workspaces) =
@@ -193,8 +344,16 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                 records,
                 workspaces,
                 paused_deletions: BTreeMap::new(),
+                operations: BTreeMap::new(),
+                cleanup_failures: BTreeMap::new(),
+                published: BTreeMap::new(),
+                publications: 0,
+                reserved: BTreeSet::new(),
             })),
             events,
+            background_delete,
+            cleanup_retry,
+            reservations: Arc::new(Notify::new()),
             _ownership: Arc::new(ownership),
             #[cfg(test)]
             persistence_faults: Arc::new(PersistenceFaults::default()),
@@ -216,7 +375,7 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         }
         let weak = Arc::downgrade(&manager);
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(POLL_INTERVAL);
+            let mut interval = tokio::time::interval(poll_interval);
             interval.tick().await;
             loop {
                 interval.tick().await;
@@ -279,9 +438,10 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         let path = self.record_path(&record.sandbox_id);
         let bytes =
             serde_json::to_vec(record).map_err(|_| Status::internal("serialize sandbox state"))?;
-        // The operation task owns the lifecycle guard and cannot be cancelled
-        // by the RPC caller. Retain the file lock in the writer too, so manager
-        // teardown cannot admit another process before this rename completes.
+        // The operation task owns the sandbox's operation lock and cannot be
+        // cancelled by the RPC caller. Retain the file lock in the writer too,
+        // so manager teardown cannot admit another process before this rename
+        // completes.
         let ownership = Arc::clone(&self._ownership);
         #[cfg(test)]
         let faults = Arc::clone(&self.persistence_faults);
@@ -314,18 +474,111 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
             .map_err(|_| Status::internal("runtime operation task failed"))?
     }
 
-    fn publish(&self, record: &Record) -> Result<(), Status> {
+    /// Wait for the operation lock of the sandbox `select` names and return it
+    /// with a copy of the record as it stands under that lock.
+    ///
+    /// `select` runs under the `state` lock. The operation lock is awaited
+    /// without it. A record removed or replaced while this waited is resolved
+    /// afresh, so the caller sees exactly what a caller serialized behind the
+    /// previous operation would have seen.
+    async fn lock_sandbox(
+        &self,
+        kind: &'static str,
+        select: impl Fn(&mut State) -> Result<String, Status>,
+    ) -> Result<(Operation, Record), Status> {
+        loop {
+            let waiting = Instant::now();
+            let (id, lock) = {
+                let mut state = self.state.lock().await;
+                let id = select(&mut state)?;
+                let lock = Arc::clone(state.operations.entry(id.clone()).or_default());
+                (id, lock)
+            };
+            log_wait(kind, &id, "state lock wait", waiting.elapsed());
+            let waiting = Instant::now();
+            let guard = Arc::clone(&lock).lock_owned().await;
+            let state = self.state.lock().await;
+            if let (Some(record), Some(current)) =
+                (state.records.get(&id), state.operations.get(&id))
+                && Arc::ptr_eq(current, &lock)
+            {
+                log_wait(kind, &id, "sandbox lock wait", waiting.elapsed());
+                return Ok((
+                    Operation {
+                        id,
+                        kind,
+                        _guard: guard,
+                    },
+                    record.clone(),
+                ));
+            }
+            // Removed, or removed and created again, while this waited.
+        }
+    }
+
+    /// Take a sandbox's operation lock only if it is free. A busy sandbox has
+    /// an operation in flight that publishes its own result.
+    fn try_lock_sandbox(
+        state: &mut State,
+        kind: &'static str,
+        id: &str,
+    ) -> Result<Option<Operation>, Status> {
+        if !state.records.contains_key(id) {
+            return Ok(None);
+        }
+        let lock = Arc::clone(state.operations.entry(id.to_owned()).or_default());
+        Ok(lock.try_lock_owned().ok().map(|guard| Operation {
+            id: id.to_owned(),
+            kind,
+            _guard: guard,
+        }))
+    }
+
+    /// Send a snapshot event for `record` and number it. Called under the
+    /// `state` lock, by the sandbox's operation holder or for a new record.
+    fn publish(&self, state: &mut State, record: &Record) -> Result<(), Status> {
+        let sandbox = Self::reported(state, record)?;
+        state.publications += 1;
+        let number = state.publications;
+        state.published.insert(record.sandbox_id.clone(), number);
         let _ = self.events.send(Ok(WatchSandboxesEvent {
             payload: Some(watch_sandboxes_event::Payload::Sandbox(
                 WatchSandboxesSandboxEvent {
-                    sandbox: Some(record.snapshot()?),
+                    sandbox: Some(sandbox),
                 },
             )),
         }));
         Ok(())
     }
 
-    async fn update_observation(&self, record: &mut Record) -> Result<(), Status> {
+    /// The snapshot `get`, `list` and `watch` report for `record`, with any
+    /// failed background cleanup added as a `CleanupFailed` condition.
+    fn reported(state: &State, record: &Record) -> Result<DriverSandbox, Status> {
+        let mut sandbox = record.snapshot()?;
+        if let Some(failure) = state.cleanup_failures.get(&record.sandbox_id) {
+            failure.describe(&mut sandbox);
+        }
+        Ok(sandbox)
+    }
+
+    /// Install a record its operation has already persisted, and publish it.
+    /// Publishing under the `state` lock keeps events in installation order
+    /// relative to a watch subscription's initial snapshot.
+    async fn install(&self, operation: &Operation, record: &Record) -> Result<(), Status> {
+        let mut state = self.state.lock().await;
+        let slot = state
+            .records
+            .get_mut(&operation.id)
+            .ok_or_else(|| Status::internal("locked sandbox record missing"))?;
+        *slot = record.clone();
+        self.publish(&mut state, record)
+    }
+
+    async fn update_observation(
+        &self,
+        operation: &Operation,
+        record: &mut Record,
+    ) -> Result<(), Status> {
         let instance = self.host.inspect(record.target()).await?;
         let mut candidate = record.clone();
         if let Some(instance) = instance {
@@ -366,7 +619,7 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         // Missing resources do not disprove pending launch intents. Only a
         // previously observed running resource becomes failed when it vanishes.
         if candidate != *record {
-            self.commit(record, candidate).await?;
+            self.commit(operation, record, candidate).await?;
         }
         Ok(())
     }
@@ -392,18 +645,32 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         Ok(true)
     }
 
-    async fn commit(&self, record: &mut Record, candidate: Record) -> Result<(), Status> {
+    async fn commit(
+        &self,
+        operation: &Operation,
+        record: &mut Record,
+        candidate: Record,
+    ) -> Result<(), Status> {
         self.persist(&candidate).await?;
         *record = candidate;
-        self.publish(record)
+        self.install(operation, record).await
     }
 
     async fn refresh_all(&self) -> Result<(), Status> {
-        let mut state = self.state.lock().await;
-        let ids: Vec<_> = state.records.keys().cloned().collect();
+        let ids: Vec<_> = self.state.lock().await.records.keys().cloned().collect();
         let mut first_error = None;
         for id in ids {
-            if let Err(error) = self.refresh_one(&mut state, &id).await {
+            let locked = {
+                let mut state = self.state.lock().await;
+                Self::try_lock_sandbox(&mut state, "reconcile", &id)?
+                    .and_then(|operation| Some((operation, state.records.get(&id)?.clone())))
+            };
+            // A busy sandbox's operation publishes its own result; a missing
+            // one was removed since the list was taken.
+            let Some((operation, record)) = locked else {
+                continue;
+            };
+            if let Err(error) = self.refresh_one(&operation, record).await {
                 tracing::warn!(
                     sandbox_id = %id,
                     code = ?error.code(),
@@ -417,34 +684,60 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         first_error.map_or(Ok(()), Err)
     }
 
-    async fn refresh_one(&self, state: &mut State, id: &str) -> Result<(), Status> {
-        let record = state
-            .records
-            .get_mut(id)
-            .ok_or_else(|| Status::internal("retained sandbox missing"))?;
+    async fn refresh_one(&self, operation: &Operation, mut record: Record) -> Result<(), Status> {
         if record.lifecycle == Lifecycle::Deleting {
-            if let Some(error) = state.paused_deletions.get(id) {
-                return Err(error.clone());
+            let (paused, failed) = {
+                let state = self.state.lock().await;
+                (
+                    state.paused_deletions.get(&operation.id).cloned(),
+                    state
+                        .cleanup_failures
+                        .get(&operation.id)
+                        .map(|failure| failure.retry_at),
+                )
+            };
+            if let Some(error) = paused {
+                return Err(error);
+            }
+            if let Some(retry_at) = failed {
+                // A background cleanup that failed after Delete returned is
+                // retried with backoff and reported on the sandbox, never
+                // paused: no request is left to report it to.
+                if Instant::now() < retry_at {
+                    return Ok(());
+                }
+                let result = match self.persist(&record).await {
+                    Ok(()) => self.complete_delete(operation, &record).await,
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = result {
+                    self.record_cleanup_failure(operation, error).await;
+                }
+                return Ok(());
             }
             // A failed automatic attempt may already have mutated the host.
             // Retain its error so polling cannot repeat those mutations, even
             // when cleanup succeeded but durable record removal failed.
             let target = record.target();
-            let result = match self.persist(record).await {
-                Ok(()) => self.complete_delete(state, id).await,
+            let result = match self.persist(&record).await {
+                Ok(()) => self.complete_delete(operation, &record).await,
                 Err(error) => Err(error),
             };
             if let Err(error) = &result
                 && !self.helper_unreachable(error, target).await
             {
-                state.paused_deletions.insert(id.into(), error.clone());
+                self.state
+                    .lock()
+                    .await
+                    .paused_deletions
+                    .insert(operation.id.clone(), error.clone());
             }
             return result;
         }
         if record.lifecycle == Lifecycle::Stopping {
-            self.complete_stop(record).await?;
+            self.complete_stop(operation, &mut record).await?;
         }
-        self.update_observation(record).await
+        self.update_observation(operation, &mut record).await
     }
 
     /// Whether `error` came from a helper that also fails a read-only probe.
@@ -462,31 +755,40 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
             )
     }
 
-    async fn complete_delete(&self, state: &mut State, id: &str) -> Result<(), Status> {
-        let record = state
-            .records
-            .get(id)
-            .ok_or_else(|| Status::internal("retained sandbox missing"))?;
-        self.host.delete(record.target()).await?;
-        let path = self.record_path(id);
+    async fn complete_delete(&self, operation: &Operation, record: &Record) -> Result<(), Status> {
+        operation
+            .host("helper delete", self.host.delete(record.target()))
+            .await?;
+        let path = self.record_path(&operation.id);
         tokio::task::spawn_blocking(move || remove_durable(&path))
             .await
             .map_err(|_| Status::internal("state removal task failed"))??;
-        state.records.remove(id);
-        state.paused_deletions.remove(id);
+        let mut state = self.state.lock().await;
+        state.records.remove(&operation.id);
+        state.paused_deletions.remove(&operation.id);
+        state.cleanup_failures.remove(&operation.id);
+        state.published.remove(&operation.id);
+        // Waiters holding this lock see the entry gone and resolve again.
+        state.operations.remove(&operation.id);
         let _ = self.events.send(Ok(WatchSandboxesEvent {
             payload: Some(watch_sandboxes_event::Payload::Deleted(
                 WatchSandboxesDeletedEvent {
-                    sandbox_id: id.into(),
+                    sandbox_id: operation.id.clone(),
                 },
             )),
         }));
         Ok(())
     }
 
-    async fn complete_stop(&self, record: &mut Record) -> Result<(), Status> {
+    async fn complete_stop(
+        &self,
+        operation: &Operation,
+        record: &mut Record,
+    ) -> Result<(), Status> {
         self.persist(record).await?;
-        self.host.stop(record.target()).await?;
+        operation
+            .host("helper stop", self.host.stop(record.target()))
+            .await?;
         let observed = self.host.inspect(record.target()).await?;
         if let Some(instance) = &observed
             && !self.known_stopped_generation(record, instance)?
@@ -507,11 +809,12 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                 .filter(|instance| instance.generation_id == record.generation),
         )
         .encode_to_vec();
-        self.commit(record, candidate).await
+        self.commit(operation, record, candidate).await
     }
 
     async fn finish_launch(
         &self,
+        operation: &Operation,
         record: &mut Record,
         instance: HostInstance,
     ) -> Result<RuntimeLaunch, Status> {
@@ -528,8 +831,24 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         };
         candidate.observed_generation = Some(instance.generation_id.clone());
         candidate.status = status(&candidate, Some(&instance)).encode_to_vec();
-        self.commit(record, candidate).await?;
+        self.commit(operation, record, candidate).await?;
         record.launch_result()
+    }
+
+    /// Observe each named sandbox whose operation lock is free and return its
+    /// snapshot; a busy sandbox reports its record as its operation left it.
+    async fn observe_snapshot(
+        &self,
+        id: &str,
+        operation: Option<Operation>,
+        mut record: Record,
+    ) -> Result<DriverSandbox, Status> {
+        if let Some(operation) = operation {
+            self.update_observation(&operation, &mut record).await?;
+        } else {
+            tracing::debug!(sandbox_id = %id, "sandbox operation in flight; reporting its last state");
+        }
+        Self::reported(&*self.state.lock().await, &record)
     }
 }
 
@@ -551,69 +870,148 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         let epoch = authentication.supervisor.auth_epoch.get();
         let credentials = spec.launch_authentication.clone();
         let clean = sanitize(sandbox);
-        let mut state = self.state.lock().await;
-        if let Some(record) = state.records.get_mut(&clean.id) {
+        let id = clean.id.clone();
+        let same_request = |record: &Record| -> Result<(), Status> {
             if record.specification()? != clean || record.create_generation != generation {
                 return Err(Status::already_exists(
                     "sandbox id belongs to another create request",
                 ));
             }
-            if record.lifecycle == Lifecycle::Provisioning {
-                self.persist(record).await?;
-                let instance = self
-                    .host
-                    .provision(launch_request(record, credentials)?)
-                    .await?;
-                return self.finish_launch(record, instance).await;
-            }
-            if record.lifecycle == Lifecycle::Failed || record.lifecycle == Lifecycle::Deleting {
-                return Err(Status::failed_precondition(
-                    "original sandbox launch cannot be replayed",
-                ));
-            }
-            self.update_observation(record).await?;
-            return record.launch_result();
-        }
-        if state.records.len() >= MAX_RETAINED_SANDBOXES {
-            return Err(Status::resource_exhausted("too many retained sandboxes"));
-        }
-        for record in state.records.values() {
-            let existing = record.specification()?;
-            if existing.workspace == clean.workspace && existing.name == clean.name {
-                return Err(Status::already_exists(
-                    "sandbox name already exists in this workspace",
-                ));
-            }
-        }
-        let id = clean.id.clone();
-        let mut record = Record {
-            version: RECORD_VERSION,
-            sandbox_id: id.clone(),
-            runtime_identity: Uuid::new_v4().to_string(),
-            create_generation: generation.clone(),
-            generation: generation.clone(),
-            observed_generation: None,
-            used_generations: BTreeSet::from([generation]),
-            launch_epoch: epoch,
-            lifecycle: Lifecycle::Provisioning,
-            specification: clean.encode_to_vec(),
-            status: Vec::new(),
+            Ok(())
         };
-        record.status = status(&record, None).encode_to_vec();
-        // The durable intent precedes the privileged side effect. If the client
-        // disconnects, a retry finds the same identity and generation here.
-        self.persist(&record).await?;
-        self.publish(&record)?;
-        state.records.insert(id.clone(), record);
-        let record = state
-            .records
-            .get_mut(&id)
-            .ok_or_else(|| Status::internal("new sandbox record missing"))?;
-        let instance = self
-            .host
-            .provision(launch_request(record, credentials)?)
-            .await?;
-        self.finish_launch(record, instance).await
+        loop {
+            let waiting = Instant::now();
+            let mut state = self.state.lock().await;
+            log_wait("create", &id, "state lock wait", waiting.elapsed());
+            if let Some(record) = state.records.get(&id) {
+                same_request(record)?;
+                drop(state);
+                // A retry of the same create waits for the original behind its
+                // operation lock, exactly as it waited for the global lock.
+                let (operation, mut record) = match self
+                    .lock_sandbox("create", |state| {
+                        state
+                            .records
+                            .contains_key(&id)
+                            .then(|| id.clone())
+                            .ok_or_else(|| Status::not_found("sandbox not found"))
+                    })
+                    .await
+                {
+                    Ok(locked) => locked,
+                    // Deleted while waiting: decide again as a fresh create.
+                    Err(error) if error.code() == tonic::Code::NotFound => continue,
+                    Err(error) => return Err(error),
+                };
+                same_request(&record)?;
+                if record.lifecycle == Lifecycle::Provisioning {
+                    self.persist(&record).await?;
+                    let instance = operation
+                        .host(
+                            "helper provision",
+                            self.host.provision(launch_request(&record, credentials)?),
+                        )
+                        .await?;
+                    return self.finish_launch(&operation, &mut record, instance).await;
+                }
+                if record.lifecycle == Lifecycle::Failed || record.lifecycle == Lifecycle::Deleting
+                {
+                    return Err(Status::failed_precondition(
+                        "original sandbox launch cannot be replayed",
+                    ));
+                }
+                self.update_observation(&operation, &mut record).await?;
+                return record.launch_result();
+            }
+            // A reservation that fails to persist releases its name and its
+            // capacity. Wait for it instead of rejecting this create on its
+            // account, as this create waited for the global lock before.
+            let mut reservation_pending = false;
+            if state.records.len() >= MAX_RETAINED_SANDBOXES {
+                if state.reserved.is_empty() {
+                    return Err(Status::resource_exhausted("too many retained sandboxes"));
+                }
+                reservation_pending = true;
+            }
+            for record in state.records.values() {
+                let existing = record.specification()?;
+                if existing.workspace == clean.workspace && existing.name == clean.name {
+                    if !state.reserved.contains(&record.sandbox_id) {
+                        return Err(Status::already_exists(
+                            "sandbox name already exists in this workspace",
+                        ));
+                    }
+                    reservation_pending = true;
+                }
+            }
+            if reservation_pending {
+                // Created under `state`, so the settling create's notify_waiters
+                // (also under `state`) cannot be missed.
+                let settled = self.reservations.notified();
+                drop(state);
+                settled.await;
+                continue;
+            }
+            let mut record = Record {
+                version: RECORD_VERSION,
+                sandbox_id: id.clone(),
+                runtime_identity: Uuid::new_v4().to_string(),
+                create_generation: generation.clone(),
+                generation: generation.clone(),
+                observed_generation: None,
+                used_generations: BTreeSet::from([generation.clone()]),
+                launch_epoch: epoch,
+                lifecycle: Lifecycle::Provisioning,
+                specification: clean.encode_to_vec(),
+                status: Vec::new(),
+            };
+            record.status = status(&record, None).encode_to_vec();
+            // Reserve the ID and name under `state`, atomically with the
+            // checks above, holding the new sandbox's operation lock. A fresh
+            // lock replaces any stale entry, so a waiter on an old one
+            // re-resolves instead of sharing this sandbox.
+            let lock = Arc::new(Mutex::new(()));
+            let guard = Arc::clone(&lock)
+                .try_lock_owned()
+                .map_err(|_| Status::internal("new sandbox operation lock is busy"))?;
+            state.operations.insert(id.clone(), lock);
+            state.records.insert(id.clone(), record.clone());
+            state.reserved.insert(id.clone());
+            drop(state);
+            let operation = Operation {
+                id: id.clone(),
+                kind: "create",
+                _guard: guard,
+            };
+            // The durable intent still precedes the privileged side effect,
+            // but its fsync no longer holds `state`. If the client
+            // disconnects, a retry finds the same identity and generation.
+            let persisted = self.persist(&record).await;
+            {
+                let mut state = self.state.lock().await;
+                state.reserved.remove(&id);
+                let published = match &persisted {
+                    Ok(()) => self.publish(&mut state, &record),
+                    Err(_) => {
+                        // Nothing was published for it; waiters on its lock
+                        // find it gone and resolve again.
+                        state.records.remove(&id);
+                        state.operations.remove(&id);
+                        Ok(())
+                    }
+                };
+                self.reservations.notify_waiters();
+                published?;
+            }
+            persisted?;
+            let instance = operation
+                .host(
+                    "helper provision",
+                    self.host.provision(launch_request(&record, credentials)?),
+                )
+                .await?;
+            return self.finish_launch(&operation, &mut record, instance).await;
+        }
     }
 
     async fn start_inner(&self, request: StartSandboxRequest) -> Result<RuntimeLaunch, Status> {
@@ -624,8 +1022,13 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
             ));
         }
         let epoch = authentication.supervisor.auth_epoch.get();
-        let mut state = self.state.lock().await;
-        let record = resolve(&mut state, &request.sandbox_id, &request.name)?;
+        let (operation, mut record) = self
+            .lock_sandbox("start", |state| {
+                resolve(state, &request.sandbox_id, &request.name)
+                    .map(|record| record.sandbox_id.clone())
+            })
+            .await?;
+        let record = &mut record;
         self.validate_record(record)?;
         // The pinned gateway supplies this field only for driver-authenticated
         // bootstraps. Empty is its gateway-token mode, not permission to replace
@@ -639,7 +1042,7 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         }
         if request.generation_id == record.generation {
             if record.lifecycle == Lifecycle::Running {
-                self.update_observation(record).await?;
+                self.update_observation(&operation, record).await?;
             }
             if record.lifecycle == Lifecycle::Running {
                 // A start from Completed carries a strictly newer epoch while
@@ -656,8 +1059,8 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                 let mut candidate = record.clone();
                 candidate.lifecycle = Lifecycle::Stopping;
                 candidate.status = status(&candidate, None).encode_to_vec();
-                self.commit(record, candidate).await?;
-                self.complete_stop(record).await?;
+                self.commit(&operation, record, candidate).await?;
+                self.complete_stop(&operation, record).await?;
             }
             if record.lifecycle == Lifecycle::Starting {
                 // Match the helper fence: only the pending start's own epoch
@@ -669,11 +1072,14 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                     ));
                 }
                 self.persist(record).await?;
-                let instance = self
-                    .host
-                    .start(launch_request(record, request.launch_authentication)?)
+                let instance = operation
+                    .host(
+                        "helper start",
+                        self.host
+                            .start(launch_request(record, request.launch_authentication)?),
+                    )
                     .await?;
-                return self.finish_launch(record, instance).await;
+                return self.finish_launch(&operation, record, instance).await;
             }
             // A start after stop or failure keeps the generation and carries a
             // strictly higher credential epoch. Equal or lower epochs stay
@@ -685,12 +1091,15 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                 candidate.launch_epoch = epoch;
                 candidate.lifecycle = Lifecycle::Starting;
                 candidate.status = status(&candidate, None).encode_to_vec();
-                self.commit(record, candidate).await?;
-                let instance = self
-                    .host
-                    .start(launch_request(record, request.launch_authentication)?)
+                self.commit(&operation, record, candidate).await?;
+                let instance = operation
+                    .host(
+                        "helper start",
+                        self.host
+                            .start(launch_request(record, request.launch_authentication)?),
+                    )
                     .await?;
-                return self.finish_launch(record, instance).await;
+                return self.finish_launch(&operation, record, instance).await;
             }
             return Err(Status::failed_precondition(
                 "completed runtime generation cannot be replayed",
@@ -719,18 +1128,26 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         candidate.launch_epoch = epoch;
         candidate.lifecycle = Lifecycle::Starting;
         candidate.status = status(&candidate, None).encode_to_vec();
-        self.commit(record, candidate).await?;
-        let instance = self
-            .host
-            .start(launch_request(record, request.launch_authentication)?)
+        self.commit(&operation, record, candidate).await?;
+        let instance = operation
+            .host(
+                "helper start",
+                self.host
+                    .start(launch_request(record, request.launch_authentication)?),
+            )
             .await?;
-        self.finish_launch(record, instance).await
+        self.finish_launch(&operation, record, instance).await
     }
 
     async fn stop_inner(&self, request: StopSandboxRequest) -> Result<(), Status> {
-        let mut state = self.state.lock().await;
-        let record = match resolve(&mut state, &request.sandbox_id, &request.name) {
-            Ok(record) => record,
+        let (operation, mut record) = match self
+            .lock_sandbox("stop", |state| {
+                resolve(state, &request.sandbox_id, &request.name)
+                    .map(|record| record.sandbox_id.clone())
+            })
+            .await
+        {
+            Ok(locked) => locked,
             Err(error) if error.code() == tonic::Code::NotFound => return Ok(()),
             Err(error) => return Err(error),
         };
@@ -742,49 +1159,183 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         let mut candidate = record.clone();
         candidate.lifecycle = Lifecycle::Stopping;
         candidate.status = status(&candidate, None).encode_to_vec();
-        self.commit(record, candidate).await?;
-        self.complete_stop(record).await
+        self.commit(&operation, &mut record, candidate).await?;
+        self.complete_stop(&operation, &mut record).await
     }
 
     async fn delete_inner(&self, request: DeleteSandboxRequest) -> Result<bool, Status> {
-        let mut state = self.state.lock().await;
-        let record = match resolve(&mut state, &request.sandbox_id, &request.name) {
-            Ok(record) => record,
+        let (operation, mut record) = match self
+            .lock_sandbox("delete", |state| {
+                resolve(state, &request.sandbox_id, &request.name)
+                    .map(|record| record.sandbox_id.clone())
+            })
+            .await
+        {
+            Ok(locked) => locked,
             Err(error) if error.code() == tonic::Code::NotFound => return Ok(false),
             Err(error) => return Err(error),
         };
         let mut candidate = record.clone();
         candidate.lifecycle = Lifecycle::Deleting;
         candidate.status = status(&candidate, None).encode_to_vec();
-        self.commit(record, candidate).await?;
-        let id = record.sandbox_id.clone();
-        // Explicit requests always retry. A precondition failure requires an
-        // operator change before another automatic attempt; other failures get
-        // one recovery attempt unless this manager already paused the record.
-        if let Err(error) = self.complete_delete(&mut state, &id).await {
-            if error.code() == tonic::Code::FailedPrecondition
-                || state.paused_deletions.contains_key(&id)
+        self.commit(&operation, &mut record, candidate).await?;
+        if self.background_delete {
+            // Every process of the sandbox UID is killed and proven gone, with
+            // the helper's lease fence held, before Delete returns. The
+            // record stays Deleting (name reserved, listed with deleting=true)
+            // and the helper lease keeps its UID until account and domain
+            // removal finish below; only then does the Deleted event go out.
+            match operation
+                .host("helper stop", self.host.stop(record.target()))
+                .await
             {
-                state.paused_deletions.insert(id, error.clone());
+                Ok(()) => {
+                    let manager = self.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = manager.complete_delete(&operation, &record).await {
+                            manager.record_cleanup_failure(&operation, error).await;
+                        }
+                    });
+                    return Ok(true);
+                }
+                Err(error) => {
+                    // The helper's Delete does more than its Stop: it first
+                    // recovers a lease whose account removal already finished
+                    // (for example, one that never launched and whose earlier
+                    // delete lost its last step). Stop requires a verified
+                    // account and fails on that lease. Fall back to the
+                    // synchronous helper Delete, exactly as before Delete
+                    // returned early; its error and pause rules apply.
+                    tracing::info!(
+                        sandbox_id = %operation.id,
+                        code = ?error.code(),
+                        message = %error.message(),
+                        "helper stop failed; deleting synchronously"
+                    );
+                }
             }
-            return Err(error);
         }
+        self.finish_delete(&operation, &record).await?;
         Ok(true)
     }
 
-    async fn get_inner(&self, request: GetSandboxRequest) -> Result<DriverSandbox, Status> {
+    /// Report a failed background cleanup on its sandbox and schedule the
+    /// next attempt. The caller holds the sandbox's operation lock.
+    async fn record_cleanup_failure(&self, operation: &Operation, error: Status) {
+        tracing::warn!(
+            sandbox_id = %operation.id,
+            code = ?error.code(),
+            message = %error.message(),
+            "background sandbox cleanup failed; the driver retries it with backoff"
+        );
         let mut state = self.state.lock().await;
-        let record = resolve(&mut state, &request.sandbox_id, &request.name)?;
-        self.update_observation(record).await?;
-        record.snapshot()
+        let attempts = state
+            .cleanup_failures
+            .get(&operation.id)
+            .map_or(0, |failure| failure.attempts)
+            .saturating_add(1);
+        let exponent = attempts.saturating_sub(1).min(16);
+        let delay = self
+            .cleanup_retry
+            .saturating_mul(1 << exponent)
+            .min(CLEANUP_RETRY_MAX);
+        let failure = CleanupFailure {
+            error,
+            attempts,
+            retry_at: Instant::now() + delay,
+        };
+        let message = failure.message(delay);
+        state.cleanup_failures.insert(operation.id.clone(), failure);
+        // Republish the unchanged record so a watcher sees the failure, and
+        // send it once as a platform warning, which gateways keep for a
+        // sandbox even while it is Deleting.
+        if let Some(record) = state.records.get(&operation.id).cloned()
+            && let Err(error) = self.publish(&mut state, &record)
+        {
+            tracing::warn!(sandbox_id = %operation.id, message = %error.message(), "cannot publish cleanup failure");
+        }
+        let _ = self.events.send(Ok(WatchSandboxesEvent {
+            payload: Some(watch_sandboxes_event::Payload::PlatformEvent(
+                WatchSandboxesPlatformEvent {
+                    sandbox_id: operation.id.clone(),
+                    event: Some(DriverPlatformEvent {
+                        event_time: Some(prost_types::Timestamp::from(SystemTime::now())),
+                        source: "appsandbox".into(),
+                        r#type: "Warning".into(),
+                        reason: "CleanupFailed".into(),
+                        message,
+                        metadata: Default::default(),
+                    }),
+                },
+            )),
+        }));
+    }
+
+    /// Remove the account and record of a sandbox already marked Deleting.
+    ///
+    /// Explicit requests always retry. A precondition failure requires an
+    /// operator change before another automatic attempt; other failures get
+    /// one recovery attempt unless this manager already paused the record.
+    async fn finish_delete(&self, operation: &Operation, record: &Record) -> Result<(), Status> {
+        let result = self.complete_delete(operation, record).await;
+        if let Err(error) = &result {
+            self.pause_failed_delete(&operation.id, error).await;
+        }
+        result
+    }
+
+    async fn pause_failed_delete(&self, id: &str, error: &Status) {
+        let mut state = self.state.lock().await;
+        if error.code() == tonic::Code::FailedPrecondition
+            || state.paused_deletions.contains_key(id)
+        {
+            state.paused_deletions.insert(id.to_owned(), error.clone());
+        }
+    }
+
+    async fn get_inner(&self, request: GetSandboxRequest) -> Result<DriverSandbox, Status> {
+        let (id, operation, record) = {
+            let mut state = self.state.lock().await;
+            let id = resolve(&mut state, &request.sandbox_id, &request.name)?
+                .sandbox_id
+                .clone();
+            // A reserved create is not durable yet; it exists once its
+            // record is persisted and published.
+            if state.reserved.contains(&id) {
+                return Err(Status::not_found("sandbox not found"));
+            }
+            let operation = Self::try_lock_sandbox(&mut state, "get", &id)?;
+            let record = state
+                .records
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| Status::not_found("sandbox not found"))?;
+            (id, operation, record)
+        };
+        self.observe_snapshot(&id, operation, record).await
     }
 
     async fn list_inner(&self) -> Result<Vec<DriverSandbox>, Status> {
-        let mut state = self.state.lock().await;
-        let mut snapshots = Vec::with_capacity(state.records.len());
-        for record in state.records.values_mut() {
-            self.update_observation(record).await?;
-            snapshots.push(record.snapshot()?);
+        let ids: Vec<_> = self.state.lock().await.records.keys().cloned().collect();
+        let mut snapshots = Vec::with_capacity(ids.len());
+        for id in ids {
+            let selected = {
+                let mut state = self.state.lock().await;
+                if state.reserved.contains(&id) {
+                    continue;
+                }
+                let operation = Self::try_lock_sandbox(&mut state, "list", &id)?;
+                state
+                    .records
+                    .get(&id)
+                    .cloned()
+                    .map(|record| (operation, record))
+            };
+            // Removed since the list was taken.
+            let Some((operation, record)) = selected else {
+                continue;
+            };
+            snapshots.push(self.observe_snapshot(&id, operation, record).await?);
         }
         Ok(snapshots)
     }
@@ -809,14 +1360,27 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
 
     async fn delete_workspace_inner(&self, workspace: String) -> Result<(), Status> {
         validate_identifier(&workspace, "workspace")?;
-        let mut state = self.state.lock().await;
-        for record in state.records.values() {
-            if record.specification()?.workspace == workspace {
-                return Err(Status::failed_precondition(
-                    "workspace still contains retained sandboxes",
-                ));
+        let mut state = loop {
+            let state = self.state.lock().await;
+            let mut reservation_pending = false;
+            for record in state.records.values() {
+                if record.specification()?.workspace == workspace {
+                    if !state.reserved.contains(&record.sandbox_id) {
+                        return Err(Status::failed_precondition(
+                            "workspace still contains retained sandboxes",
+                        ));
+                    }
+                    reservation_pending = true;
+                }
             }
-        }
+            if !reservation_pending {
+                break state;
+            }
+            // Decide once the pending create is persisted or dropped.
+            let settled = self.reservations.notified();
+            drop(state);
+            settled.await;
+        };
         let mut workspaces = state.workspaces.clone();
         workspaces.remove(&workspace);
         let path = self.directory.join("workspaces.json");
@@ -830,20 +1394,47 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
     }
 
     async fn watch_inner(&self) -> Result<RuntimeWatch, Status> {
-        let mut state = self.state.lock().await;
-        let mut events = self.events.subscribe();
-        let mut snapshots = Vec::with_capacity(state.records.len());
-        for record in state.records.values_mut() {
-            self.update_observation(record).await?;
+        // Subscribe and copy every record, with the number of its last event,
+        // in one state-lock hold. Each sandbox is then observed in turn, and
+        // its operation lock is tried only when its turn comes, so a
+        // lifecycle call on one sandbox never waits for another's inspection.
+        //
+        // Ordering: a sandbox whose event number is unchanged at its turn has
+        // published nothing since the subscription, and nothing can publish
+        // for it while this holds its lock, so a fresh observation is newer
+        // than every event the stream will carry for it. A sandbox that
+        // changed or is busy reports the copy, which is older than every
+        // event the stream will carry for it. Either way the stream never
+        // goes back to an older state.
+        let (mut events, selected) = {
+            let state = self.state.lock().await;
+            let events = self.events.subscribe();
+            let selected: Vec<_> = state
+                .records
+                .iter()
+                .filter(|(id, _)| !state.reserved.contains(*id))
+                .map(|(id, record)| (id.clone(), record.clone(), state.published.get(id).copied()))
+                .collect();
+            (events, selected)
+        };
+        let mut snapshots = Vec::with_capacity(selected.len());
+        for (id, record, published) in selected {
+            let operation = {
+                let mut state = self.state.lock().await;
+                if state.published.get(&id).copied() == published {
+                    Self::try_lock_sandbox(&mut state, "watch", &id)?
+                } else {
+                    None
+                }
+            };
             snapshots.push(WatchSandboxesEvent {
                 payload: Some(watch_sandboxes_event::Payload::Sandbox(
                     WatchSandboxesSandboxEvent {
-                        sandbox: Some(record.snapshot()?),
+                        sandbox: Some(self.observe_snapshot(&id, operation, record).await?),
                     },
                 )),
             });
         }
-        drop(state);
         let (sender, receiver) = mpsc::channel(WATCH_CAPACITY);
         tokio::spawn(async move {
             // Send after returning the receiver; initial state can exceed the
@@ -887,23 +1478,47 @@ impl<H: HostRuntime + 'static> RuntimeControl for RuntimeManager<H> {
     }
 
     async fn create(&self, sandbox: DriverSandbox) -> Result<RuntimeLaunch, Status> {
-        self.owned(move |manager| async move { manager.create_inner(sandbox).await })
-            .await
+        self.owned(move |manager| async move {
+            let started = Instant::now();
+            let id = sandbox.id.clone();
+            let result = manager.create_inner(sandbox).await;
+            log_total("create", &id, started, &result);
+            result
+        })
+        .await
     }
 
     async fn start(&self, request: StartSandboxRequest) -> Result<RuntimeLaunch, Status> {
-        self.owned(move |manager| async move { manager.start_inner(request).await })
-            .await
+        self.owned(move |manager| async move {
+            let started = Instant::now();
+            let id = request.sandbox_id.clone();
+            let result = manager.start_inner(request).await;
+            log_total("start", &id, started, &result);
+            result
+        })
+        .await
     }
 
     async fn stop(&self, request: StopSandboxRequest) -> Result<(), Status> {
-        self.owned(move |manager| async move { manager.stop_inner(request).await })
-            .await
+        self.owned(move |manager| async move {
+            let started = Instant::now();
+            let id = request.sandbox_id.clone();
+            let result = manager.stop_inner(request).await;
+            log_total("stop", &id, started, &result);
+            result
+        })
+        .await
     }
 
     async fn delete(&self, request: DeleteSandboxRequest) -> Result<bool, Status> {
-        self.owned(move |manager| async move { manager.delete_inner(request).await })
-            .await
+        self.owned(move |manager| async move {
+            let started = Instant::now();
+            let id = request.sandbox_id.clone();
+            let result = manager.delete_inner(request).await;
+            log_total("delete", &id, started, &result);
+            result
+        })
+        .await
     }
 
     async fn get(&self, request: GetSandboxRequest) -> Result<DriverSandbox, Status> {
@@ -1467,6 +2082,8 @@ fn remove_durable(path: &Path) -> Result<(), Status> {
 struct PersistenceFaults {
     before_rename: std::sync::Mutex<Option<Arc<WriteBarrier>>>,
     fail_running: std::sync::atomic::AtomicUsize,
+    // Fail this many next record writes of any lifecycle.
+    fail_any: std::sync::atomic::AtomicUsize,
     writes: std::sync::atomic::AtomicUsize,
 }
 
@@ -1512,14 +2129,14 @@ impl PersistenceFaults {
                     .map_err(|_| Status::internal("test release lock poisoned"))?;
             }
         }
-        if running
-            && self
-                .fail_running
+        let take = |counter: &std::sync::atomic::AtomicUsize| {
+            counter
                 .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
                     remaining.checked_sub(1)
                 })
                 .is_ok()
-        {
+        };
+        if (running && take(&self.fail_running)) || take(&self.fail_any) {
             return Err(Status::unavailable("injected state write failure"));
         }
         Ok(())
@@ -1551,9 +2168,103 @@ mod tests {
         fail_inspect: Mutex<BTreeSet<String>>,
         exit_on_launch: AtomicBool,
         attach_before_exit: AtomicBool,
+        // Provision and delete for these sandbox IDs wait until released.
+        provision_gates: std::sync::Mutex<BTreeMap<String, Arc<HostGate>>>,
+        delete_gates: std::sync::Mutex<BTreeMap<String, Arc<HostGate>>>,
+        active_provisions: AtomicUsize,
+        most_active_provisions: AtomicUsize,
+        // Inspect for these sandbox IDs waits until released.
+        inspect_gates: std::sync::Mutex<BTreeMap<String, Arc<HostGate>>>,
+        // Stop fails as the helper's does for a lease whose account is
+        // already removed; Delete recovers such a lease without a stop.
+        account_removed: AtomicBool,
+    }
+
+    /// A host call that announces itself and then waits for the test.
+    struct HostGate {
+        entered: tokio::sync::Semaphore,
+        released: tokio::sync::Semaphore,
+    }
+
+    impl HostGate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                entered: tokio::sync::Semaphore::new(0),
+                released: tokio::sync::Semaphore::new(0),
+            })
+        }
+
+        async fn pass(&self) -> Result<(), Status> {
+            self.entered.add_permits(1);
+            self.released
+                .acquire()
+                .await
+                .map_err(|_| Status::internal("test gate closed"))?
+                .forget();
+            Ok(())
+        }
+
+        async fn wait_entered(&self) -> Result<(), Status> {
+            tokio::time::timeout(Duration::from_secs(5), self.entered.acquire())
+                .await
+                .map_err(|_| Status::deadline_exceeded("gated host call was not reached"))?
+                .map_err(|_| Status::internal("test gate closed"))?
+                .forget();
+            Ok(())
+        }
+
+        fn release(&self) {
+            self.released.add_permits(1);
+        }
     }
 
     impl FakeHost {
+        fn gate(
+            gates: &std::sync::Mutex<BTreeMap<String, Arc<HostGate>>>,
+            id: &str,
+        ) -> Result<Option<Arc<HostGate>>, Status> {
+            Ok(gates
+                .lock()
+                .map_err(|_| Status::internal("test gates poisoned"))?
+                .get(id)
+                .cloned())
+        }
+
+        fn gate_provision(&self, id: &str) -> Result<Arc<HostGate>, Status> {
+            let gate = HostGate::new();
+            self.provision_gates
+                .lock()
+                .map_err(|_| Status::internal("test gates poisoned"))?
+                .insert(id.into(), Arc::clone(&gate));
+            Ok(gate)
+        }
+
+        fn gate_inspect(&self, id: &str) -> Result<Arc<HostGate>, Status> {
+            let gate = HostGate::new();
+            self.inspect_gates
+                .lock()
+                .map_err(|_| Status::internal("test gates poisoned"))?
+                .insert(id.into(), Arc::clone(&gate));
+            Ok(gate)
+        }
+
+        fn ungate_inspect(&self, id: &str) -> Result<(), Status> {
+            self.inspect_gates
+                .lock()
+                .map_err(|_| Status::internal("test gates poisoned"))?
+                .remove(id);
+            Ok(())
+        }
+
+        fn gate_delete(&self, id: &str) -> Result<Arc<HostGate>, Status> {
+            let gate = HostGate::new();
+            self.delete_gates
+                .lock()
+                .map_err(|_| Status::internal("test gates poisoned"))?
+                .insert(id.into(), Arc::clone(&gate));
+            Ok(gate)
+        }
+
         async fn launch(&self, request: HostLaunchRequest) -> Result<HostInstance, Status> {
             let mut instances = self.instances.lock().await;
             if let Some(existing) = instances.get(&request.sandbox_id) {
@@ -1596,6 +2307,16 @@ mod tests {
             if self.fail_provision.load(Ordering::Relaxed) {
                 return Err(Status::unavailable("test provision not applied"));
             }
+            let active = self.active_provisions.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most_active_provisions
+                .fetch_max(active, Ordering::SeqCst);
+            let gated = match Self::gate(&self.provision_gates, &request.sandbox_id) {
+                Ok(Some(gate)) => gate.pass().await,
+                Ok(None) => Ok(()),
+                Err(error) => Err(error),
+            };
+            self.active_provisions.fetch_sub(1, Ordering::SeqCst);
+            gated?;
             self.launch(request).await
         }
 
@@ -1612,6 +2333,11 @@ mod tests {
             if self.fail_stop.load(Ordering::Relaxed) {
                 return Err(Status::unavailable("test cleanup failed"));
             }
+            if self.account_removed.load(Ordering::Relaxed) {
+                return Err(Status::failed_precondition(
+                    "directory account tool rejected the operation",
+                ));
+            }
             if let Some(instance) = self.instances.lock().await.get_mut(&target.sandbox_id) {
                 if instance.runtime_identity != target.runtime_identity {
                     return Err(Status::failed_precondition(
@@ -1626,15 +2352,25 @@ mod tests {
 
         async fn delete(&self, target: HostTarget) -> Result<(), Status> {
             self.deletes.fetch_add(1, Ordering::Relaxed);
+            if let Some(gate) = Self::gate(&self.delete_gates, &target.sandbox_id)? {
+                gate.pass().await?;
+            }
             if let Some(error) = self.delete_error.lock().await.as_ref() {
                 return Err(error.clone());
             }
-            self.stop(target.clone()).await?;
+            // The helper's completed-removal recovery retires such a lease
+            // before, and instead of, its stop.
+            if !self.account_removed.load(Ordering::Relaxed) {
+                self.stop(target.clone()).await?;
+            }
             self.instances.lock().await.remove(&target.sandbox_id);
             Ok(())
         }
 
         async fn inspect(&self, target: HostTarget) -> Result<Option<HostInstance>, Status> {
+            if let Some(gate) = Self::gate(&self.inspect_gates, &target.sandbox_id)? {
+                gate.pass().await?;
+            }
             if self.fail_inspect.lock().await.contains(&target.sandbox_id) {
                 return Err(Status::unavailable("test instance inspection failed"));
             }
@@ -1697,11 +2433,47 @@ mod tests {
         tempfile::tempdir().map_err(|_| Status::internal("create test directory"))
     }
 
+    /// A manager whose Delete finishes cleanup before it returns, so tests
+    /// can check each cleanup error where the request sees it.
     async fn manager(
         path: &Path,
         host: Arc<FakeHost>,
     ) -> Result<Arc<RuntimeManager<FakeHost>>, Status> {
+        RuntimeManager::open_with(
+            path.to_owned(),
+            host,
+            DriverAdmissionConfig::default(),
+            false,
+            POLL_INTERVAL,
+            POLL_INTERVAL,
+        )
+        .await
+    }
+
+    /// The production manager: Delete returns once processes are gone.
+    async fn background_manager(
+        path: &Path,
+        host: Arc<FakeHost>,
+    ) -> Result<Arc<RuntimeManager<FakeHost>>, Status> {
         RuntimeManager::open(path.to_owned(), host, DriverAdmissionConfig::default()).await
+    }
+
+    /// The production manager with a short first cleanup retry and no
+    /// automatic poll, so the test decides when reconciliation runs.
+    async fn background_manager_retrying_after(
+        path: &Path,
+        host: Arc<FakeHost>,
+        retry: Duration,
+    ) -> Result<Arc<RuntimeManager<FakeHost>>, Status> {
+        RuntimeManager::open_with(
+            path.to_owned(),
+            host,
+            DriverAdmissionConfig::default(),
+            true,
+            retry,
+            Duration::from_secs(3600),
+        )
+        .await
     }
 
     fn start_request(generation: &str) -> Result<StartSandboxRequest, Status> {
@@ -2798,6 +3570,664 @@ mod tests {
             .ok_or_else(|| Status::internal("record with unknown field loaded"))?;
         assert!(malformed.message().contains(&path.display().to_string()));
         assert!(malformed.message().contains("added_in_v3"));
+        Ok(())
+    }
+
+    fn named(id: &str, name: &str) -> Result<DriverSandbox, Status> {
+        let mut sandbox = sandbox(id)?;
+        sandbox.name = name.into();
+        Ok(sandbox)
+    }
+
+    async fn within<T>(
+        what: &'static str,
+        future: impl Future<Output = Result<T, Status>>,
+    ) -> Result<T, Status> {
+        tokio::time::timeout(Duration::from_secs(2), future)
+            .await
+            .map_err(|_| Status::deadline_exceeded(what))?
+    }
+
+    async fn joined<T>(task: tokio::task::JoinHandle<Result<T, Status>>) -> Result<T, Status> {
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .map_err(|_| Status::deadline_exceeded("operation did not finish"))?
+            .map_err(|_| Status::internal("operation task failed"))?
+    }
+
+    #[tokio::test]
+    async fn concurrent_creates_of_different_sandboxes_overlap() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        let gates = [host.gate_provision("a")?, host.gate_provision("b")?];
+        let tasks = ["a", "b"].map(|id| {
+            let manager = Arc::clone(&manager);
+            tokio::spawn(async move { manager.create(sandbox(id)?).await })
+        });
+        // Both provisions are inside the helper at the same time; the first
+        // no longer holds a lock that the second needs.
+        for gate in &gates {
+            gate.wait_entered().await?;
+        }
+        assert_eq!(host.most_active_provisions.load(Ordering::SeqCst), 2);
+        for gate in &gates {
+            gate.release();
+        }
+        let [a, b] = tasks;
+        let (a, b) = (joined(a).await?, joined(b).await?);
+        assert_ne!(a.runtime_identity, b.runtime_identity);
+        assert!(lifecycle(&manager, "a").await == Some(Lifecycle::Running));
+        assert!(lifecycle(&manager, "b").await == Some(Lifecycle::Running));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn same_name_concurrent_creates_still_conflict() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        let gate = host.gate_provision("a")?;
+        let first_manager = Arc::clone(&manager);
+        let first = tokio::spawn(async move { first_manager.create(named("a", "shared")?).await });
+        gate.wait_entered().await?;
+        // The pending record already holds the name: the duplicate fails at
+        // once instead of waiting for, or racing, the first provision.
+        let duplicate = within("duplicate create blocked", async {
+            Ok(manager.create(named("b", "shared")?).await)
+        })
+        .await?;
+        assert_eq!(
+            duplicate.err().map(|error| error.code()),
+            Some(tonic::Code::AlreadyExists)
+        );
+        // A different create request reusing the pending ID also conflicts.
+        let mut other = named("a", "shared")?;
+        if let Some(spec) = other.spec.as_mut() {
+            spec.command = vec!["/bin/echo".into()];
+        }
+        let reused = within("conflicting id blocked", async {
+            Ok(manager.create(other).await)
+        })
+        .await?;
+        assert_eq!(
+            reused.err().map(|error| error.code()),
+            Some(tonic::Code::AlreadyExists)
+        );
+        gate.release();
+        joined(first).await?;
+        assert_eq!(host.provisions.load(Ordering::Relaxed), 1);
+        assert!(!directory.path().join("sandbox-b.json").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retried_create_waits_for_the_pending_one_and_does_not_provision_again()
+    -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        let gate = host.gate_provision("one")?;
+        let first_manager = Arc::clone(&manager);
+        let first = tokio::spawn(async move { first_manager.create(sandbox("one")?).await });
+        gate.wait_entered().await?;
+        let retry_manager = Arc::clone(&manager);
+        let retry = tokio::spawn(async move { retry_manager.create(sandbox("one")?).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!retry.is_finished());
+        gate.release();
+        let (first, retry) = (joined(first).await?, joined(retry).await?);
+        assert_eq!(first.runtime_identity, retry.runtime_identity);
+        assert_eq!(host.provisions.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn get_list_and_watch_do_not_wait_for_a_slow_provision() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        manager.create(sandbox("ready")?).await?;
+        let gate = host.gate_provision("slow")?;
+        let creating_manager = Arc::clone(&manager);
+        let creating = tokio::spawn(async move { creating_manager.create(sandbox("slow")?).await });
+        gate.wait_entered().await?;
+        let pending = within(
+            "get blocked behind provision",
+            manager.get(GetSandboxRequest {
+                sandbox_id: "slow".into(),
+                name: String::new(),
+            }),
+        )
+        .await?;
+        assert_eq!(ready_reason(&pending), Some("ContainerStarting"));
+        let listed = within("list blocked behind provision", manager.list()).await?;
+        assert_eq!(listed.len(), 2);
+        let mut watch = within("watch blocked behind provision", manager.watch()).await?;
+        for _ in 0..2 {
+            within("initial watch event missing", async {
+                watch
+                    .recv()
+                    .await
+                    .ok_or_else(|| Status::internal("watch closed"))?
+            })
+            .await?;
+        }
+        // Reconciliation also passes over the busy sandbox.
+        within("reconciliation blocked", manager.refresh_all()).await?;
+        // Other sandboxes still change while the create is pending.
+        within(
+            "stop blocked behind provision",
+            manager.stop(StopSandboxRequest {
+                sandbox_id: "ready".into(),
+                name: String::new(),
+            }),
+        )
+        .await?;
+        gate.release();
+        joined(creating).await?;
+        // The finished create reaches an existing watcher.
+        let running = within("create result not published", async {
+            loop {
+                let event = watch
+                    .recv()
+                    .await
+                    .ok_or_else(|| Status::internal("watch closed"))??;
+                if let Some(watch_sandboxes_event::Payload::Sandbox(event)) = event.payload
+                    && let Some(sandbox) = event.sandbox
+                    && sandbox.id == "slow"
+                    && ready_reason(&sandbox) != Some("ContainerStarting")
+                {
+                    return Ok(sandbox);
+                }
+            }
+        })
+        .await?;
+        assert!(running.status.as_ref().is_some_and(|status| {
+            status
+                .conditions
+                .iter()
+                .any(|condition| condition.r#type == "Ready" && condition.status == "True")
+        }));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn delete_during_create_waits_for_the_launch_and_then_deletes() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        let gate = host.gate_provision("one")?;
+        let creating_manager = Arc::clone(&manager);
+        let creating = tokio::spawn(async move { creating_manager.create(sandbox("one")?).await });
+        gate.wait_entered().await?;
+        let deleting_manager = Arc::clone(&manager);
+        let deleting = tokio::spawn(async move {
+            deleting_manager
+                .delete(DeleteSandboxRequest {
+                    sandbox_id: String::new(),
+                    name: "one".into(),
+                })
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!deleting.is_finished());
+        assert_eq!(host.deletes.load(Ordering::Relaxed), 0);
+        gate.release();
+        joined(creating).await?;
+        assert!(joined(deleting).await?);
+        assert_eq!(host.deletes.load(Ordering::Relaxed), 1);
+        assert!(lifecycle(&manager, "one").await.is_none());
+        assert!(!directory.path().join("sandbox-one.json").exists());
+        // The name is free again once the record is gone.
+        manager.create(named("two", "one")?).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn background_delete_returns_after_stop_and_keeps_the_name_until_cleanup()
+    -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = background_manager(directory.path(), Arc::clone(&host)).await?;
+        manager.create(sandbox("one")?).await?;
+        let mut events = manager.events.subscribe();
+        let gate = host.gate_delete("one")?;
+        let deleted = within(
+            "delete waited for account removal",
+            manager.delete(delete_request("one")),
+        )
+        .await?;
+        assert!(deleted);
+        // Processes were stopped before Delete returned.
+        assert_eq!(host.stops.load(Ordering::Relaxed), 1);
+        assert!(
+            host.instances
+                .lock()
+                .await
+                .get("one")
+                .is_some_and(|instance| !instance.running)
+        );
+        gate.wait_entered().await?;
+        // While cleanup runs, the sandbox stays listed as deleting, its name
+        // stays reserved, and reconciliation does not start a second delete.
+        let listed = manager.list().await?;
+        assert!(
+            listed
+                .first()
+                .and_then(|sandbox| sandbox.status.as_ref())
+                .is_some_and(|status| status.deleting)
+        );
+        assert_eq!(
+            manager
+                .create(named("two", "one")?)
+                .await
+                .err()
+                .map(|error| error.code()),
+            Some(tonic::Code::AlreadyExists)
+        );
+        manager.refresh_all().await?;
+        assert_eq!(host.deletes.load(Ordering::Relaxed), 1);
+        assert!(directory.path().join("sandbox-one.json").exists());
+        gate.release();
+        within("deleted event missing", async {
+            loop {
+                match events.recv().await {
+                    Ok(Ok(WatchSandboxesEvent {
+                        payload: Some(watch_sandboxes_event::Payload::Deleted(event)),
+                    })) if event.sandbox_id == "one" => return Ok(()),
+                    Ok(_) => {}
+                    Err(_) => return Err(Status::internal("event stream ended")),
+                }
+            }
+        })
+        .await?;
+        assert!(!directory.path().join("sandbox-one.json").exists());
+        assert!(manager.list().await?.is_empty());
+        manager.create(named("two", "one")?).await?;
+        Ok(())
+    }
+
+    fn cleanup_condition(sandbox: &DriverSandbox) -> Option<&DriverCondition> {
+        sandbox
+            .status
+            .as_ref()?
+            .conditions
+            .iter()
+            .find(|condition| condition.r#type == "CleanupFailed")
+    }
+
+    async fn cleanup_attempts(manager: &RuntimeManager<FakeHost>, id: &str) -> Option<u32> {
+        manager
+            .state
+            .lock()
+            .await
+            .cleanup_failures
+            .get(id)
+            .map(|failure| failure.attempts)
+    }
+
+    #[tokio::test]
+    async fn background_delete_failure_is_reported_and_retried_with_backoff() -> Result<(), Status>
+    {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = background_manager_retrying_after(
+            directory.path(),
+            Arc::clone(&host),
+            Duration::from_millis(300),
+        )
+        .await?;
+        manager.create(sandbox("one")?).await?;
+        let mut events = manager.events.subscribe();
+        *host.delete_error.lock().await = Some(Status::failed_precondition("cleanup refused"));
+        assert!(manager.delete(delete_request("one")).await?);
+        within("background cleanup failure not recorded", async {
+            while cleanup_attempts(&manager, "one").await != Some(1) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Ok(())
+        })
+        .await?;
+        // Not paused: the failure is on the sandbox's status, and the name
+        // and record stay reserved while Deleting.
+        assert!(manager.state.lock().await.paused_deletions.is_empty());
+        let reported = manager
+            .get(GetSandboxRequest {
+                sandbox_id: "one".into(),
+                name: String::new(),
+            })
+            .await?;
+        assert!(
+            reported
+                .status
+                .as_ref()
+                .is_some_and(|status| status.deleting)
+        );
+        let condition = cleanup_condition(&reported)
+            .ok_or_else(|| Status::internal("cleanup failure not reported"))?;
+        assert_eq!(condition.status, "True");
+        assert!(condition.message.contains("cleanup refused"));
+        assert!(condition.message.contains("1 time(s)"));
+        assert!(
+            manager
+                .list()
+                .await?
+                .first()
+                .and_then(cleanup_condition)
+                .is_some()
+        );
+        // Watchers got the failure, as a snapshot and as a platform warning.
+        let (mut snapshot, mut warning) = (false, false);
+        while let Ok(event) = events.try_recv() {
+            match event.ok().and_then(|event| event.payload) {
+                Some(watch_sandboxes_event::Payload::Sandbox(event)) => {
+                    snapshot |= event.sandbox.as_ref().and_then(cleanup_condition).is_some();
+                }
+                Some(watch_sandboxes_event::Payload::PlatformEvent(event)) => {
+                    warning |= event.sandbox_id == "one"
+                        && event
+                            .event
+                            .is_some_and(|event| event.reason == "CleanupFailed");
+                }
+                _ => {}
+            }
+        }
+        assert!(snapshot && warning);
+        // Before the backoff elapses the poll leaves it alone, without error.
+        manager.refresh_all().await?;
+        assert_eq!(host.deletes.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            manager
+                .create(named("two", "one")?)
+                .await
+                .err()
+                .map(|error| error.code()),
+            Some(tonic::Code::AlreadyExists)
+        );
+        // After it (300 ms), the poll retries; a second failure doubles the
+        // backoff to 600 ms.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        manager.refresh_all().await?;
+        assert_eq!(host.deletes.load(Ordering::Relaxed), 2);
+        assert_eq!(cleanup_attempts(&manager, "one").await, Some(2));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        manager.refresh_all().await?;
+        assert_eq!(host.deletes.load(Ordering::Relaxed), 2);
+        // Once the cause is fixed, the next retry finishes the delete.
+        *host.delete_error.lock().await = None;
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        manager.refresh_all().await?;
+        assert_eq!(host.deletes.load(Ordering::Relaxed), 3);
+        assert!(lifecycle(&manager, "one").await.is_none());
+        assert!(!directory.path().join("sandbox-one.json").exists());
+        assert!(manager.state.lock().await.cleanup_failures.is_empty());
+        manager.create(named("two", "one")?).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn background_delete_failure_of_stop_is_reported_to_the_caller() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = background_manager(directory.path(), Arc::clone(&host)).await?;
+        manager.create(sandbox("two")?).await?;
+        host.fail_stop.store(true, Ordering::Relaxed);
+        // The synchronous fallback's helper Delete fails the same way, and
+        // that error reaches the caller before anything returns.
+        assert_eq!(
+            manager
+                .delete(delete_request("two"))
+                .await
+                .err()
+                .map(|error| error.code()),
+            Some(tonic::Code::Unavailable)
+        );
+        assert_eq!(host.deletes.load(Ordering::Relaxed), 1);
+        assert!(lifecycle(&manager, "two").await == Some(Lifecycle::Deleting));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn background_delete_recovers_an_already_removed_account_through_helper_delete()
+    -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = background_manager(directory.path(), Arc::clone(&host)).await?;
+        manager.create(sandbox("one")?).await?;
+        // The account is already gone: helper Stop fails with
+        // FailedPrecondition and only helper Delete can retire the lease.
+        host.account_removed.store(true, Ordering::Relaxed);
+        assert!(manager.delete(delete_request("one")).await?);
+        assert_eq!(host.stops.load(Ordering::Relaxed), 1);
+        assert_eq!(host.deletes.load(Ordering::Relaxed), 1);
+        assert!(lifecycle(&manager, "one").await.is_none());
+        assert!(!directory.path().join("sandbox-one.json").exists());
+        let state = manager.state.lock().await;
+        assert!(state.paused_deletions.is_empty() && state.cleanup_failures.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn watch_does_not_hold_other_sandboxes_while_it_inspects_one() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        for id in ["a", "b"] {
+            manager.create(sandbox(id)?).await?;
+        }
+        let gate = host.gate_inspect("a")?;
+        let watching_manager = Arc::clone(&manager);
+        let watching = tokio::spawn(async move { watching_manager.watch().await });
+        gate.wait_entered().await?;
+        host.ungate_inspect("a")?;
+        // The watch is inside a's inspection. A stop of b doesn't wait for it.
+        within(
+            "stop waited for another sandbox's watch inspection",
+            manager.stop(StopSandboxRequest {
+                sandbox_id: "b".into(),
+                name: String::new(),
+            }),
+        )
+        .await?;
+        gate.release();
+        let mut watch = joined(watching).await?;
+        // b's reports never go back once its stop has been seen.
+        let mut stopped = false;
+        within("b's stop never reached the watch", async {
+            loop {
+                let event = watch
+                    .recv()
+                    .await
+                    .ok_or_else(|| Status::internal("watch closed"))??;
+                if let Some(watch_sandboxes_event::Payload::Sandbox(event)) = event.payload
+                    && let Some(sandbox) = event.sandbox
+                    && sandbox.id == "b"
+                {
+                    let reason = ready_reason(&sandbox);
+                    if stopped {
+                        assert_ne!(reason, Some("Running"));
+                    }
+                    if reason == Some("ContainerStopped") {
+                        stopped = true;
+                        return Ok(());
+                    }
+                }
+            }
+        })
+        .await?;
+        assert!(stopped);
+        Ok(())
+    }
+
+    /// Releases a write barrier when dropped, so a failed assertion cannot
+    /// leave a blocked writer that keeps the test runtime from shutting down.
+    struct ReleaseOnDrop(Arc<WriteBarrier>);
+
+    impl Drop for ReleaseOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.release();
+        }
+    }
+
+    #[tokio::test]
+    async fn create_persists_without_holding_the_state_lock() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        let barrier = Arc::new(WriteBarrier {
+            entered: tokio::sync::Notify::new(),
+            released: std::sync::Mutex::new(false),
+            changed: std::sync::Condvar::new(),
+        });
+        *manager
+            .persistence_faults
+            .before_rename
+            .lock()
+            .map_err(|_| Status::internal("test write gate poisoned"))? =
+            Some(Arc::clone(&barrier));
+        let _release = ReleaseOnDrop(Arc::clone(&barrier));
+        let entered = barrier.entered.notified();
+        let creating_manager = Arc::clone(&manager);
+        let creating = tokio::spawn(async move { creating_manager.create(named("a", "a")?).await });
+        within("create never reached its persist", async {
+            entered.await;
+            Ok(())
+        })
+        .await?;
+        // a's record is reserved, not durable: reads skip it, and other
+        // creates and reads don't wait for its fsync.
+        assert!(
+            within("list waited for a persist", manager.list())
+                .await?
+                .is_empty()
+        );
+        assert_eq!(
+            within(
+                "get waited for a persist",
+                manager.get(GetSandboxRequest {
+                    sandbox_id: "a".into(),
+                    name: String::new(),
+                }),
+            )
+            .await
+            .err()
+            .map(|error| error.code()),
+            Some(tonic::Code::NotFound)
+        );
+        // A create of the same name, and a deletion of the workspace, wait
+        // for the reservation to settle.
+        let duplicate_manager = Arc::clone(&manager);
+        let duplicate =
+            tokio::spawn(async move { duplicate_manager.create(named("c", "a")?).await });
+        let workspace_manager = Arc::clone(&manager);
+        let workspace =
+            tokio::spawn(async move { workspace_manager.delete_workspace("default".into()).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let waited = !duplicate.is_finished() && !workspace.is_finished();
+        // A create of another name doesn't wait for a's fsync.
+        let other = within("create waited for another persist", async {
+            Ok(manager.create(named("b", "b")?).await)
+        })
+        .await;
+        barrier.release()?;
+        assert!(waited);
+        other??;
+        joined(creating).await?;
+        assert_eq!(
+            joined(duplicate).await.err().map(|error| error.code()),
+            Some(tonic::Code::AlreadyExists)
+        );
+        assert_eq!(
+            joined(workspace).await.err().map(|error| error.code()),
+            Some(tonic::Code::FailedPrecondition)
+        );
+        assert_eq!(manager.list().await?.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_reservation_that_fails_to_persist_releases_its_name() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        let barrier = Arc::new(WriteBarrier {
+            entered: tokio::sync::Notify::new(),
+            released: std::sync::Mutex::new(false),
+            changed: std::sync::Condvar::new(),
+        });
+        *manager
+            .persistence_faults
+            .before_rename
+            .lock()
+            .map_err(|_| Status::internal("test write gate poisoned"))? =
+            Some(Arc::clone(&barrier));
+        let _release = ReleaseOnDrop(Arc::clone(&barrier));
+        manager
+            .persistence_faults
+            .fail_any
+            .store(1, Ordering::SeqCst);
+        let entered = barrier.entered.notified();
+        let creating_manager = Arc::clone(&manager);
+        let creating = tokio::spawn(async move { creating_manager.create(named("a", "a")?).await });
+        within("create never reached its persist", async {
+            entered.await;
+            Ok(())
+        })
+        .await?;
+        let duplicate_manager = Arc::clone(&manager);
+        let duplicate =
+            tokio::spawn(async move { duplicate_manager.create(named("c", "a")?).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!duplicate.is_finished());
+        barrier.release()?;
+        // The failed reservation leaves nothing behind and was never
+        // provisioned; the waiting create gets the name, as it would have
+        // after waiting for the global lock.
+        assert_eq!(
+            joined(creating).await.err().map(|error| error.code()),
+            Some(tonic::Code::Unavailable)
+        );
+        joined(duplicate).await?;
+        assert!(!directory.path().join("sandbox-a.json").exists());
+        assert!(lifecycle(&manager, "a").await.is_none());
+        assert_eq!(host.provisions.load(Ordering::Relaxed), 1);
+        assert!(lifecycle(&manager, "c").await == Some(Lifecycle::Running));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_operation_waiting_on_a_deleted_sandbox_resolves_it_again() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        manager.create(sandbox("one")?).await?;
+        let gate = host.gate_delete("one")?;
+        let deleting_manager = Arc::clone(&manager);
+        let deleting =
+            tokio::spawn(async move { deleting_manager.delete(delete_request("one")).await });
+        gate.wait_entered().await?;
+        let stopping_manager = Arc::clone(&manager);
+        let stopping = tokio::spawn(async move {
+            stopping_manager
+                .stop(StopSandboxRequest {
+                    sandbox_id: "one".into(),
+                    name: String::new(),
+                })
+                .await
+        });
+        let second_manager = Arc::clone(&manager);
+        let second_delete =
+            tokio::spawn(async move { second_manager.delete(delete_request("one")).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!stopping.is_finished() && !second_delete.is_finished());
+        gate.release();
+        assert!(joined(deleting).await?);
+        // Both waiters find the sandbox gone, as when they queued on one lock.
+        joined(stopping).await?;
+        assert!(!joined(second_delete).await?);
+        assert_eq!(host.deletes.load(Ordering::Relaxed), 1);
+        assert!(manager.state.lock().await.operations.is_empty());
         Ok(())
     }
 }

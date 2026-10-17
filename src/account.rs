@@ -13,12 +13,21 @@
 //! must not change that namespace while the helper or retained leases exist.
 //! The helper lock covers its own requests only; path-based Directory Services
 //! mutations are not atomic against a concurrent privileged directory writer.
+//!
+//! The helper runs operations for different leases at the same time, and its
+//! root workers verify their lease in separate processes. Every public
+//! function here therefore takes one host-wide directory lock (a mutex plus
+//! `flock` on a root-only file in the helper's state directory) for its
+//! Directory Services reads and writes, so a verification never observes
+//! another lease's record half-created or half-deleted. The lock is a leaf:
+//! nothing that holds it waits for another helper lock or process.
 
+use crate::backoff::Backoff;
 use crate::uid::{self, DedicatedUid, MAX_DEDICATED_ID, MIN_DEDICATED_ID};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, DirBuilder, OpenOptions},
+    fs::{self, DirBuilder, File, OpenOptions},
     io::{Read, Write},
     os::{
         fd::AsRawFd,
@@ -29,6 +38,7 @@ use std::{
     },
     path::{Component, Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
+    sync::{Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -41,6 +51,189 @@ const LOCAL_NODE: &str = "/Local/Default";
 const SEARCH_NODE: &str = "/Search";
 const MAX_TOOL_OUTPUT: usize = 4 * 1024 * 1024;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Serializes the helper's Directory Services work across all leases.
+///
+/// `verify` compares several separate `dscl` reads: `-list` inventories and a
+/// `-readall` of every group. Another lease's `create` writes its records one
+/// attribute at a time and `remove` deletes them one by one, so between two of
+/// those reads the directory can hold a record that one read sees and the
+/// other doesn't. Holding this lock across every create, verify, removal and
+/// allocation keeps each of them from seeing another one's partial state.
+/// Threads of one process queue on the mutex; the daemon and its root workers
+/// then exclude each other with `flock` on [`DIRECTORY_LOCK`].
+static DIRECTORY: Mutex<()> = Mutex::new(());
+
+/// Root-only lock file in the helper's state directory, whose path
+/// `HelperConfig::check_fixed_fields` requires.
+const DIRECTORY_LOCK: &str =
+    "/Library/Application Support/OpenShellAppSandbox/state/directory.lock";
+
+/// Proof that the caller holds its host's directory lock. Dropping it closes
+/// the lock file, which releases the `flock`.
+struct DirectoryHeld<'a> {
+    _guard: MutexGuard<'a, ()>,
+    _file: Option<File>,
+}
+
+fn lock_mutex(lock: &Mutex<()>) -> MutexGuard<'_, ()> {
+    // The lock guards no data, so a panic elsewhere cannot leave it
+    // inconsistent. Keep serializing instead of failing every later request.
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Open the root-only directory lock file and wait for its exclusive `flock`.
+fn lock_directory_file(path: &Path) -> Result<File, Status> {
+    protected_path(
+        path.parent()
+            .ok_or_else(|| Status::internal("directory lock has no parent"))?,
+        true,
+    )?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        // Close-on-exec: a dscl child must never keep the lock alive.
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|error| {
+            Status::failed_precondition(format!(
+                "{}: cannot open the directory lock: {error}",
+                path.display()
+            ))
+        })?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| Status::failed_precondition("cannot inspect the directory lock"))?;
+    if !metadata.is_file()
+        || metadata.uid() != 0
+        || metadata.mode() & 0o7777 != 0o600
+        || metadata.nlink() != 1
+    {
+        return Err(Status::permission_denied(format!(
+            "{}: directory lock is not a private root-owned file",
+            path.display()
+        )));
+    }
+    flock_exclusive(&file)?;
+    Ok(file)
+}
+
+fn flock_exclusive(file: &File) -> Result<(), Status> {
+    loop {
+        // SAFETY: flock operates on an owned, live regular-file descriptor.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(Status::unavailable(format!(
+                "cannot lock the directory lock: {error}"
+            )));
+        }
+    }
+}
+
+/// The host side of account management: Directory Services, the home and
+/// the UID's processes. The helper uses [`System`]; tests drive interleavings
+/// through an in-memory directory.
+trait AccountHost {
+    /// Wait for the lock that serializes this host's directory operations.
+    fn lock_directory(&self) -> Result<DirectoryHeld<'_>, Status>;
+    /// Require root and a protected parent for the lease's home.
+    fn check_home_root(&self, lease: &AccountLease) -> Result<(), Status>;
+    fn create_home(&self, lease: &AccountLease) -> Result<(), Status>;
+    fn verify_home(&self, lease: &AccountLease) -> Result<(), Status>;
+    fn ensure_no_processes(&self, lease: &AccountLease) -> Result<(), Status>;
+    /// `dscl /Search -list RECORDS ATTRIBUTE` output.
+    fn list(&self, records: &str, attribute: &str) -> Result<Vec<u8>, Status>;
+    /// One local record, as `dscl -plist -read` returns it.
+    fn read_record(&self, path: &str) -> Result<Record, Status>;
+    /// `dscl -plist NODE -readall RECORDS ATTRIBUTES...`; `invalid` names a
+    /// malformed result.
+    fn read_all(
+        &self,
+        node: &str,
+        records: &str,
+        attributes: &[&str],
+        invalid: &'static str,
+    ) -> Result<Vec<Record>, Status>;
+    fn set_attribute(&self, record: &str, attribute: &str, value: &str) -> Result<(), Status>;
+    fn delete_record(&self, record: &str) -> Result<(), Status>;
+}
+
+/// The real host, through `dscl`, `plutil` and the process inventory.
+struct System;
+
+impl AccountHost for System {
+    fn lock_directory(&self) -> Result<DirectoryHeld<'_>, Status> {
+        let guard = lock_mutex(&DIRECTORY);
+        let file = lock_directory_file(Path::new(DIRECTORY_LOCK))?;
+        Ok(DirectoryHeld {
+            _guard: guard,
+            _file: Some(file),
+        })
+    }
+
+    fn check_home_root(&self, lease: &AccountLease) -> Result<(), Status> {
+        require_root()?;
+        protected_path(home_parent(lease)?, true)
+    }
+
+    fn create_home(&self, lease: &AccountLease) -> Result<(), Status> {
+        create_home(lease)
+    }
+
+    fn verify_home(&self, lease: &AccountLease) -> Result<(), Status> {
+        verify_home(lease)
+    }
+
+    fn ensure_no_processes(&self, lease: &AccountLease) -> Result<(), Status> {
+        ensure_no_processes(lease)
+    }
+
+    fn list(&self, records: &str, attribute: &str) -> Result<Vec<u8>, Status> {
+        successful_tool(DSCL, &[SEARCH_NODE, "-list", records, attribute], None)
+    }
+
+    fn read_record(&self, path: &str) -> Result<Record, Status> {
+        let plist = successful_tool(DSCL, &["-plist", LOCAL_NODE, "-read", path], None)?;
+        let json = successful_tool(PLUTIL, &["-convert", "json", "-o", "-", "-"], Some(&plist))?;
+        serde_json::from_slice(&json).map_err(|_| {
+            Status::data_loss("directory record has an unexpected property representation")
+        })
+    }
+
+    fn read_all(
+        &self,
+        node: &str,
+        records: &str,
+        attributes: &[&str],
+        invalid: &'static str,
+    ) -> Result<Vec<Record>, Status> {
+        let mut args = vec!["-plist", node, "-readall", records];
+        args.extend_from_slice(attributes);
+        let plist = successful_tool(DSCL, &args, None)?;
+        let json = successful_tool(PLUTIL, &["-convert", "json", "-o", "-", "-"], Some(&plist))?;
+        serde_json::from_slice(&json).map_err(|_| Status::data_loss(invalid))
+    }
+
+    fn set_attribute(&self, record: &str, attribute: &str, value: &str) -> Result<(), Status> {
+        successful_tool(
+            DSCL,
+            &[LOCAL_NODE, "-create", record, attribute, value],
+            None,
+        )?;
+        Ok(())
+    }
+
+    fn delete_record(&self, record: &str) -> Result<(), Status> {
+        successful_tool(DSCL, &[LOCAL_NODE, "-delete", record], None)?;
+        Ok(())
+    }
+}
 
 /// Exact identities selected before the root helper mutates Directory Services.
 ///
@@ -75,7 +268,11 @@ pub fn allocate(
 ) -> Result<AccountLease, Status> {
     require_root()?;
     protected_path(home_root, true)?;
-    let inventory = directory_inventory()?;
+    // Another lease's create or removal must not change the directory while
+    // this inventory is read. The caller's UID reservation, not this lock,
+    // keeps a concurrent allocation from choosing the same candidate.
+    let _directory = System.lock_directory()?;
+    let inventory = directory_inventory(&System)?;
     for candidate in MIN_DEDICATED_ID..=MAX_DEDICATED_ID {
         if candidate == operator_uid || retired.contains(&candidate) {
             continue;
@@ -135,11 +332,17 @@ pub fn allocate(
 /// Rejects changed directory ownership, occupied identities, unsafe paths,
 /// account-tool failures, and an incomplete final verification.
 pub fn create(lease: &AccountLease) -> Result<(), Status> {
-    require_root()?;
+    create_on(&System, lease)
+}
+
+fn create_on(host: &impl AccountHost, lease: &AccountLease) -> Result<(), Status> {
     validate_lease(lease)?;
-    protected_path(home_parent(lease)?, true)?;
-    ensure_unused(lease)?;
-    ensure_no_processes(lease)?;
+    host.check_home_root(lease)?;
+    // Held from the first inventory through the final verification, so no
+    // other lease's verification sees these records half-written.
+    let held = host.lock_directory()?;
+    ensure_unused(host, lease)?;
+    host.ensure_no_processes(lease)?;
     let group = format!("/Groups/{}", lease.name);
     let user = format!("/Users/{}", lease.name);
 
@@ -147,24 +350,24 @@ pub fn create(lease: &AccountLease) -> Result<(), Status> {
     // the preceding inventory and final UUID checks do not make these writes a
     // compare-and-swap against concurrent privileged directory changes. A failed
     // operation never triggers rollback deletion of an uncertain record.
-    set_attribute(&group, "GeneratedUID", &lease.group_generated_uid)?;
-    set_attribute(&group, "Password", "*")?;
-    set_attribute(&group, "PrimaryGroupID", &lease.gid.to_string())?;
+    host.set_attribute(&group, "GeneratedUID", &lease.group_generated_uid)?;
+    host.set_attribute(&group, "Password", "*")?;
+    host.set_attribute(&group, "PrimaryGroupID", &lease.gid.to_string())?;
 
-    set_attribute(&user, "GeneratedUID", &lease.generated_uid)?;
-    set_attribute(&user, "Password", "*")?;
-    set_attribute(&user, "AuthenticationAuthority", ";DisabledUser;")?;
-    set_attribute(&user, "UserShell", "/usr/bin/false")?;
-    set_attribute(&user, "IsHidden", "1")?;
-    create_home(lease)?;
+    host.set_attribute(&user, "GeneratedUID", &lease.generated_uid)?;
+    host.set_attribute(&user, "Password", "*")?;
+    host.set_attribute(&user, "AuthenticationAuthority", ";DisabledUser;")?;
+    host.set_attribute(&user, "UserShell", "/usr/bin/false")?;
+    host.set_attribute(&user, "IsHidden", "1")?;
+    host.create_home(lease)?;
     let home = lease
         .home
         .to_str()
         .ok_or_else(|| Status::invalid_argument("account home must be UTF-8"))?;
-    set_attribute(&user, "NFSHomeDirectory", home)?;
-    set_attribute(&user, "PrimaryGroupID", &lease.gid.to_string())?;
-    set_attribute(&user, "UniqueID", &lease.uid.to_string())?;
-    verify(lease)
+    host.set_attribute(&user, "NFSHomeDirectory", home)?;
+    host.set_attribute(&user, "PrimaryGroupID", &lease.gid.to_string())?;
+    host.set_attribute(&user, "UniqueID", &lease.uid.to_string())?;
+    verify_held(host, &held, lease)
 }
 
 /// Verify the exact lease, locked login, private home, and explicit memberships.
@@ -179,16 +382,28 @@ pub fn create(lease: &AccountLease) -> Result<(), Status> {
 /// Missing or changed fields, duplicate numeric identities, unprotected paths,
 /// explicit group grants, and incomplete directory observations fail verification.
 pub fn verify(lease: &AccountLease) -> Result<(), Status> {
-    require_root()?;
+    verify_on(&System, lease)
+}
+
+fn verify_on(host: &impl AccountHost, lease: &AccountLease) -> Result<(), Status> {
     validate_lease(lease)?;
-    protected_path(home_parent(lease)?, true)?;
-    verify_home(lease)?;
-    let user = read_record(&format!("/Users/{}", lease.name))?;
-    let group = read_record(&format!("/Groups/{}", lease.name))?;
+    host.check_home_root(lease)?;
+    let held = host.lock_directory()?;
+    verify_held(host, &held, lease)
+}
+
+fn verify_held(
+    host: &impl AccountHost,
+    _held: &DirectoryHeld<'_>,
+    lease: &AccountLease,
+) -> Result<(), Status> {
+    host.verify_home(lease)?;
+    let user = host.read_record(&format!("/Users/{}", lease.name))?;
+    let group = host.read_record(&format!("/Groups/{}", lease.name))?;
     verify_records(lease, &user, &group)?;
-    let inventory = directory_inventory()?;
+    let inventory = directory_inventory(host)?;
     inventory.verify_exclusive(lease)?;
-    verify_group_records(lease, &inventory, &read_group_records()?)
+    verify_group_records(lease, &inventory, &read_group_records(host)?)
 }
 
 /// Remove only a fully verified account with no remaining processes.
@@ -210,13 +425,21 @@ pub fn verify(lease: &AccountLease) -> Result<(), Status> {
 /// Refuses an incomplete/altered lease, a nonempty process inventory, or any
 /// failed directory operation. It never recursively removes a home directory.
 pub fn remove(lease: &AccountLease) -> Result<(), Status> {
+    remove_on(&System, lease)
+}
+
+fn remove_on(host: &impl AccountHost, lease: &AccountLease) -> Result<(), Status> {
+    validate_lease(lease)?;
+    host.check_home_root(lease)?;
+    // One hold covers the completion checks before and after the deletes.
+    let held = host.lock_directory()?;
     remove_with_completion_checks(
-        || removal_complete(lease),
+        || removal_complete_held(host, &held, lease),
         || {
-            verify(lease)?;
-            ensure_no_processes(lease)?;
-            delete_record(&format!("/Users/{}", lease.name))?;
-            delete_record(&format!("/Groups/{}", lease.name))
+            verify_held(host, &held, lease)?;
+            host.ensure_no_processes(lease)?;
+            host.delete_record(&format!("/Users/{}", lease.name))?;
+            host.delete_record(&format!("/Groups/{}", lease.name))
         },
     )
 }
@@ -251,24 +474,40 @@ fn remove_with_completion_checks(
 /// Rejects unsafe lease/home metadata, incomplete directory or process queries,
 /// reused names, numeric IDs or UUIDs, explicit group grants, and any remaining process.
 pub(crate) fn removal_complete(lease: &AccountLease) -> Result<bool, Status> {
-    require_root()?;
     validate_lease(lease)?;
-    protected_path(home_parent(lease)?, true)?;
-    verify_home(lease)?;
-    let local_users = read_record_names(LOCAL_NODE, "/Users")?;
-    let local_groups = read_record_names(LOCAL_NODE, "/Groups")?;
-    let inventory = directory_inventory()?;
+    System.check_home_root(lease)?;
+    let held = System.lock_directory()?;
+    removal_complete_held(&System, &held, lease)
+}
+
+fn removal_complete_held(
+    host: &impl AccountHost,
+    held: &DirectoryHeld<'_>,
+    lease: &AccountLease,
+) -> Result<bool, Status> {
+    host.verify_home(lease)?;
+    let local_users = read_record_names(host, LOCAL_NODE, "/Users")?;
+    let local_groups = read_record_names(host, LOCAL_NODE, "/Groups")?;
+    let inventory = directory_inventory(host)?;
     if !removal_records_absent(lease, &local_users, &local_groups, &inventory)? {
-        verify(lease)?;
+        verify_held(host, held, lease)?;
         return Ok(false);
     }
     // A principal can keep its UUID after its name and numeric ID change.
     // Complete UUID censuses must agree with the numeric inventories before
     // absence can authorize retirement of the leased identity.
-    verify_removed_principals(lease, &inventory.users, &read_identity_records("/Users")?)?;
-    verify_removed_principals(lease, &inventory.groups, &read_identity_records("/Groups")?)?;
-    verify_group_records(lease, &inventory, &read_group_records()?)?;
-    ensure_no_processes(lease)?;
+    verify_removed_principals(
+        lease,
+        &inventory.users,
+        &read_identity_records(host, "/Users")?,
+    )?;
+    verify_removed_principals(
+        lease,
+        &inventory.groups,
+        &read_identity_records(host, "/Groups")?,
+    )?;
+    verify_group_records(lease, &inventory, &read_group_records(host)?)?;
+    host.ensure_no_processes(lease)?;
     Ok(true)
 }
 
@@ -542,17 +781,16 @@ impl DirectoryInventory {
     }
 }
 
-fn directory_inventory() -> Result<DirectoryInventory, Status> {
+fn directory_inventory(host: &impl AccountHost) -> Result<DirectoryInventory, Status> {
+    // `dscl -list RECORDS ATTRIBUTE` omits a record that lacks the attribute;
+    // it prints no name-only line. A record another create has only begun has
+    // no UniqueID yet, so it is absent here rather than an unparsable line.
+    // The directory lock keeps such records out of every inventory anyway.
     Ok(DirectoryInventory {
-        users: list_ids("/Users", "UniqueID")?,
-        user_groups: list_ids("/Users", "PrimaryGroupID")?,
-        groups: list_ids("/Groups", "PrimaryGroupID")?,
+        users: parse_id_list(&host.list("/Users", "UniqueID")?)?,
+        user_groups: parse_id_list(&host.list("/Users", "PrimaryGroupID")?)?,
+        groups: parse_id_list(&host.list("/Groups", "PrimaryGroupID")?)?,
     })
-}
-
-fn list_ids(records: &str, attribute: &str) -> Result<Vec<(String, u32)>, Status> {
-    let bytes = successful_tool(DSCL, &[SEARCH_NODE, "-list", records, attribute], None)?;
-    parse_id_list(&bytes)
 }
 
 fn parse_id_list(bytes: &[u8]) -> Result<Vec<(String, u32)>, Status> {
@@ -598,8 +836,8 @@ fn parse_id_list(bytes: &[u8]) -> Result<Vec<(String, u32)>, Status> {
     Ok(entries)
 }
 
-fn ensure_unused(lease: &AccountLease) -> Result<(), Status> {
-    if directory_inventory()?.occupied(lease.uid, &lease.name) {
+fn ensure_unused(host: &impl AccountHost, lease: &AccountLease) -> Result<(), Status> {
+    if directory_inventory(host)?.occupied(lease.uid, &lease.name) {
         Err(Status::already_exists(
             "dedicated account identity already exists",
         ))
@@ -610,16 +848,17 @@ fn ensure_unused(lease: &AccountLease) -> Result<(), Status> {
 
 type Record = BTreeMap<String, Vec<String>>;
 
-fn read_record_names(node: &str, records: &str) -> Result<BTreeSet<String>, Status> {
-    let plist = successful_tool(
-        DSCL,
-        &["-plist", node, "-readall", records, "RecordName"],
-        None,
-    )?;
-    let json = successful_tool(PLUTIL, &["-convert", "json", "-o", "-", "-"], Some(&plist))?;
-    let records: Vec<Record> = serde_json::from_slice(&json)
-        .map_err(|_| Status::data_loss("directory name inventory has an invalid format"))?;
-    record_names(&records)
+fn read_record_names(
+    host: &impl AccountHost,
+    node: &str,
+    records: &str,
+) -> Result<BTreeSet<String>, Status> {
+    record_names(&host.read_all(
+        node,
+        records,
+        &["RecordName"],
+        "directory name inventory has an invalid format",
+    )?)
 }
 
 fn record_names(records: &[Record]) -> Result<BTreeSet<String>, Status> {
@@ -641,22 +880,13 @@ fn record_names(records: &[Record]) -> Result<BTreeSet<String>, Status> {
     Ok(names)
 }
 
-fn read_identity_records(records: &str) -> Result<Vec<Record>, Status> {
-    let plist = successful_tool(
-        DSCL,
-        &[
-            "-plist",
-            SEARCH_NODE,
-            "-readall",
-            records,
-            "RecordName",
-            "GeneratedUID",
-        ],
-        None,
-    )?;
-    let json = successful_tool(PLUTIL, &["-convert", "json", "-o", "-", "-"], Some(&plist))?;
-    serde_json::from_slice(&json)
-        .map_err(|_| Status::data_loss("directory UUID inventory has an invalid format"))
+fn read_identity_records(host: &impl AccountHost, records: &str) -> Result<Vec<Record>, Status> {
+    host.read_all(
+        SEARCH_NODE,
+        records,
+        &["RecordName", "GeneratedUID"],
+        "directory UUID inventory has an invalid format",
+    )
 }
 
 fn verify_removed_principals(
@@ -729,14 +959,6 @@ fn verify_removed_principals(
     Ok(())
 }
 
-fn read_record(path: &str) -> Result<Record, Status> {
-    let plist = successful_tool(DSCL, &["-plist", LOCAL_NODE, "-read", path], None)?;
-    let json = successful_tool(PLUTIL, &["-convert", "json", "-o", "-", "-"], Some(&plist))?;
-    serde_json::from_slice(&json).map_err(|_| {
-        Status::data_loss("directory record has an unexpected property representation")
-    })
-}
-
 fn values<'a>(record: &'a Record, attribute: &str) -> Option<&'a [String]> {
     // These local-node properties are native Directory Services attributes;
     // dscl's display without a prefix does not make them standard attributes.
@@ -803,24 +1025,18 @@ fn verify_records(lease: &AccountLease, user: &Record, group: &Record) -> Result
     Ok(())
 }
 
-fn read_group_records() -> Result<Vec<Record>, Status> {
-    let plist = successful_tool(
-        DSCL,
+fn read_group_records(host: &impl AccountHost) -> Result<Vec<Record>, Status> {
+    host.read_all(
+        SEARCH_NODE,
+        "/Groups",
         &[
-            "-plist",
-            SEARCH_NODE,
-            "-readall",
-            "/Groups",
             "RecordName",
             "GroupMembership",
             "GroupMembers",
             "NestedGroups",
         ],
-        None,
-    )?;
-    let json = successful_tool(PLUTIL, &["-convert", "json", "-o", "-", "-"], Some(&plist))?;
-    serde_json::from_slice(&json)
-        .map_err(|_| Status::data_loss("directory membership inventory has an invalid format"))
+        "directory membership inventory has an invalid format",
+    )
 }
 
 fn verify_group_records(
@@ -897,20 +1113,6 @@ fn verify_group_records(
             "directory membership inventory is incomplete",
         ));
     }
-    Ok(())
-}
-
-fn set_attribute(record: &str, attribute: &str, value: &str) -> Result<(), Status> {
-    successful_tool(
-        DSCL,
-        &[LOCAL_NODE, "-create", record, attribute, value],
-        None,
-    )?;
-    Ok(())
-}
-
-fn delete_record(record: &str) -> Result<(), Status> {
-    successful_tool(DSCL, &[LOCAL_NODE, "-delete", record], None)?;
     Ok(())
 }
 
@@ -992,10 +1194,14 @@ fn run_tool(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<ToolOu
             Ok(())
         });
         let deadline = Instant::now() + TOOL_TIMEOUT;
+        // dscl usually exits within milliseconds and a create makes about 20
+        // calls, so poll from 1 ms instead of a fixed 10 ms. The timeout and
+        // the exit-status check are unchanged.
+        let mut backoff = Backoff::new(Duration::from_millis(1), Duration::from_millis(10));
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                Ok(None) if Instant::now() < deadline => backoff.sleep_until(deadline),
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -1719,5 +1925,402 @@ mod tests {
         let mut value = serde_json::to_value(lease()).expect("serialize fixture");
         value["operator_override"] = serde_json::json!(true);
         assert!(serde_json::from_value::<AccountLease>(value).is_err());
+    }
+
+    /// Runs after each fake directory call with the thread name and the call.
+    type Hook = Box<dyn Fn(&str, &str) + Sync>;
+
+    /// An in-memory Directory Services node that writes one attribute per
+    /// call, as `dscl -create` does, and lets a test pause one thread between
+    /// two of its directory reads.
+    struct FakeDirectory {
+        records: Mutex<BTreeMap<String, Record>>,
+        // Thread "B" uses the second lock unless the locks are shared, which
+        // models a helper without one directory-wide lock.
+        locks: [Mutex<()>; 2],
+        shared: bool,
+        armed: std::sync::atomic::AtomicBool,
+        log: Mutex<Vec<(String, String)>>,
+        hook: Hook,
+    }
+
+    impl FakeDirectory {
+        fn new(shared: bool, hook: Hook) -> Self {
+            let directory = Self {
+                records: Mutex::new(BTreeMap::new()),
+                locks: [Mutex::new(()), Mutex::new(())],
+                shared,
+                armed: std::sync::atomic::AtomicBool::new(false),
+                log: Mutex::new(Vec::new()),
+                hook,
+            };
+            // Ordinary host principals, each complete.
+            for (path, attributes) in [
+                (
+                    "/Users/root",
+                    [
+                        ("GeneratedUID", "FFFFEEEE-DDDD-CCCC-BBBB-AAAA00000000"),
+                        ("UniqueID", "0"),
+                        ("PrimaryGroupID", "0"),
+                    ]
+                    .as_slice(),
+                ),
+                (
+                    "/Users/operator",
+                    [
+                        ("GeneratedUID", "0C9C1B4E-6A55-4A5B-9F3C-0E7D4D1C2B3A"),
+                        ("UniqueID", "501"),
+                        ("PrimaryGroupID", "20"),
+                    ]
+                    .as_slice(),
+                ),
+                (
+                    "/Groups/wheel",
+                    [
+                        ("GeneratedUID", "ABCDEFAB-CDEF-ABCD-EFAB-CDEF00000000"),
+                        ("PrimaryGroupID", "0"),
+                        ("GroupMembership", "root"),
+                    ]
+                    .as_slice(),
+                ),
+                (
+                    "/Groups/staff",
+                    [
+                        ("GeneratedUID", "ABCDEFAB-CDEF-ABCD-EFAB-CDEF00000014"),
+                        ("PrimaryGroupID", "20"),
+                        ("GroupMembership", "operator"),
+                    ]
+                    .as_slice(),
+                ),
+            ] {
+                for (attribute, value) in attributes {
+                    directory
+                        .set_attribute(path, attribute, value)
+                        .expect("seed fake directory");
+                }
+            }
+            directory
+        }
+
+        fn arm(&self) {
+            self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn step(&self, operation: String) {
+            let thread = std::thread::current().name().unwrap_or_default().to_owned();
+            self.log
+                .lock()
+                .expect("fake directory log")
+                .push((thread.clone(), operation.clone()));
+            if self.armed.load(std::sync::atomic::Ordering::SeqCst) {
+                (self.hook)(&thread, &operation);
+            }
+        }
+
+        fn key(attribute: &str) -> String {
+            let namespace = if matches!(attribute, "IsHidden" | "ShadowHashData") {
+                "dsAttrTypeNative"
+            } else {
+                "dsAttrTypeStandard"
+            };
+            format!("{namespace}:{attribute}")
+        }
+
+        fn under<'a>(records: &'a BTreeMap<String, Record>, kind: &str) -> Vec<&'a Record> {
+            let prefix = format!("{kind}/");
+            records
+                .iter()
+                .filter(|(path, _)| path.starts_with(&prefix))
+                .map(|(_, record)| record)
+                .collect()
+        }
+    }
+
+    impl AccountHost for FakeDirectory {
+        fn lock_directory(&self) -> Result<DirectoryHeld<'_>, Status> {
+            self.step("lock".into());
+            let thread = std::thread::current().name().map(str::to_owned);
+            let lock = if !self.shared && thread.as_deref() == Some("B") {
+                &self.locks[1]
+            } else {
+                &self.locks[0]
+            };
+            Ok(DirectoryHeld {
+                _guard: lock_mutex(lock),
+                _file: None,
+            })
+        }
+
+        fn check_home_root(&self, _lease: &AccountLease) -> Result<(), Status> {
+            Ok(())
+        }
+
+        fn create_home(&self, _lease: &AccountLease) -> Result<(), Status> {
+            Ok(())
+        }
+
+        fn verify_home(&self, _lease: &AccountLease) -> Result<(), Status> {
+            Ok(())
+        }
+
+        fn ensure_no_processes(&self, _lease: &AccountLease) -> Result<(), Status> {
+            Ok(())
+        }
+
+        // Each call logs, and runs the hook, after it has completed.
+        fn list(&self, records: &str, attribute: &str) -> Result<Vec<u8>, Status> {
+            let mut text = String::new();
+            // Like dscl, a record without the attribute is left out.
+            for record in Self::under(&self.records.lock().expect("fake directory"), records) {
+                if let (Some([name]), Some([value])) = (
+                    values(record, "RecordName"),
+                    record.get(&Self::key(attribute)).map(Vec::as_slice),
+                ) {
+                    text.push_str(&format!("{name} {value}\n"));
+                }
+            }
+            self.step(format!("list {records} {attribute}"));
+            Ok(text.into_bytes())
+        }
+
+        fn read_record(&self, path: &str) -> Result<Record, Status> {
+            let record = self
+                .records
+                .lock()
+                .expect("fake directory")
+                .get(path)
+                .cloned();
+            self.step(format!("read {path}"));
+            record.ok_or_else(|| {
+                Status::failed_precondition("directory account tool rejected the operation")
+            })
+        }
+
+        fn read_all(
+            &self,
+            _node: &str,
+            records: &str,
+            _attributes: &[&str],
+            _invalid: &'static str,
+        ) -> Result<Vec<Record>, Status> {
+            let found: Vec<Record> =
+                Self::under(&self.records.lock().expect("fake directory"), records)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+            self.step(format!("readall {records}"));
+            Ok(found)
+        }
+
+        fn set_attribute(&self, record: &str, attribute: &str, value: &str) -> Result<(), Status> {
+            let name = record.rsplit('/').next().unwrap_or_default().to_owned();
+            {
+                let mut all = self.records.lock().expect("fake directory");
+                let entry = all.entry(record.to_owned()).or_default();
+                entry.insert(Self::key("RecordName"), vec![name]);
+                entry.insert(Self::key(attribute), vec![value.to_owned()]);
+            }
+            self.step(format!("create {record} {attribute}"));
+            Ok(())
+        }
+
+        fn delete_record(&self, record: &str) -> Result<(), Status> {
+            let removed = self.records.lock().expect("fake directory").remove(record);
+            self.step(format!("delete {record}"));
+            removed.map(|_| ()).ok_or_else(|| {
+                Status::failed_precondition("directory account tool rejected the operation")
+            })
+        }
+    }
+
+    fn lease_for(uid: u32, generated_uid: &str, group_generated_uid: &str) -> AccountLease {
+        AccountLease {
+            uid,
+            gid: uid,
+            name: account_name(uid),
+            generated_uid: generated_uid.into(),
+            group_generated_uid: group_generated_uid.into(),
+            home: PathBuf::from(format!(
+                "/private/var/lib/openshell-appsandbox/homes/{}",
+                account_name(uid)
+            )),
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Writer {
+        Create,
+        Remove,
+    }
+
+    type Interleaving = (
+        Result<(), Status>,
+        Result<(), Status>,
+        Vec<(String, String)>,
+    );
+
+    /// Lease A verifies while lease B creates or removes its account. B is let
+    /// in right after A listed the groups that have a PrimaryGroupID and before
+    /// A reads every group record, as in the PERF-1 review.
+    fn interleave(shared: bool, writer: Writer) -> Interleaving {
+        let a = lease();
+        let b = lease_for(
+            62_001,
+            "5A1F3C2E-8B4D-4E6F-9A0B-1C2D3E4F5A6B",
+            "6B2E4D3F-9C5E-4F70-8B1C-2D3E4F5A6B7C",
+        );
+        let (go, go_wait) = std::sync::mpsc::channel::<()>();
+        let (requested, requested_wait) = std::sync::mpsc::channel::<()>();
+        let (wrote, wrote_wait) = std::sync::mpsc::channel::<()>();
+        let requested_wait = Mutex::new(requested_wait);
+        let wrote_wait = Mutex::new(wrote_wait);
+        // With one shared lock, B cannot write inside A's verification; wait a
+        // little so a write would have shown up. Without one, B writes at once.
+        let window = if shared {
+            Duration::from_millis(300)
+        } else {
+            Duration::from_secs(5)
+        };
+        let directory = FakeDirectory::new(
+            shared,
+            Box::new(move |thread, operation| match (thread, operation) {
+                ("A", "list /Groups PrimaryGroupID") => {
+                    let _ = go.send(());
+                    let _ = requested_wait
+                        .lock()
+                        .expect("hook channel")
+                        .recv_timeout(Duration::from_secs(5));
+                    let _ = wrote_wait
+                        .lock()
+                        .expect("hook channel")
+                        .recv_timeout(window);
+                }
+                ("B", "lock") => {
+                    let _ = requested.send(());
+                }
+                ("B", operation)
+                    if operation.starts_with("create /Groups/")
+                        || operation.starts_with("delete /Groups/") =>
+                {
+                    let _ = wrote.send(());
+                }
+                _ => {}
+            }),
+        );
+        create_on(&directory, &a).expect("create lease A");
+        if matches!(writer, Writer::Remove) {
+            create_on(&directory, &b).expect("create lease B");
+        }
+        directory.log.lock().expect("fake directory log").clear();
+        directory.arm();
+        let (a_result, b_result) = std::thread::scope(|scope| {
+            let directory = &directory;
+            let a_thread = std::thread::Builder::new()
+                .name("A".into())
+                .spawn_scoped(scope, || verify_on(directory, &a))
+                .expect("spawn A");
+            let b_thread = std::thread::Builder::new()
+                .name("B".into())
+                .spawn_scoped(scope, move || {
+                    go_wait
+                        .recv_timeout(Duration::from_secs(5))
+                        .map_err(|_| Status::internal("A never reached its group list"))?;
+                    match writer {
+                        Writer::Create => create_on(directory, &b),
+                        Writer::Remove => remove_on(directory, &b),
+                    }
+                })
+                .expect("spawn B");
+            (
+                a_thread.join().expect("join A"),
+                b_thread.join().expect("join B"),
+            )
+        });
+        let log = directory.log.lock().expect("fake directory log").clone();
+        (a_result, b_result, log)
+    }
+
+    /// Every write of B happens after A's last directory read.
+    fn writes_follow_the_verification(log: &[(String, String)]) -> bool {
+        let last_a = log.iter().rposition(|(thread, _)| thread == "A");
+        let first_b_write = log.iter().position(|(thread, operation)| {
+            thread == "B" && (operation.starts_with("create ") || operation.starts_with("delete "))
+        });
+        matches!((last_a, first_b_write), (Some(a), Some(b)) if a < b)
+    }
+
+    #[test]
+    fn concurrent_create_cannot_break_another_lease_verification() {
+        // Without one directory lock the review's interleaving reproduces:
+        // A sees B's group in -readall but not in its PrimaryGroupID list.
+        let (a, b, _) = interleave(false, Writer::Create);
+        assert_eq!(
+            a.err().map(|error| error.code()),
+            Some(tonic::Code::DataLoss)
+        );
+        assert!(b.is_ok());
+        // With it, B waits for A's verification and both succeed.
+        let (a, b, log) = interleave(true, Writer::Create);
+        assert!(a.is_ok(), "{a:?}");
+        assert!(b.is_ok(), "{b:?}");
+        assert!(writes_follow_the_verification(&log), "{log:?}");
+    }
+
+    #[test]
+    fn concurrent_removal_cannot_break_another_lease_verification() {
+        // Without one directory lock A's group list still names B's group,
+        // which is gone by the time A reads every group record.
+        let (a, b, _) = interleave(false, Writer::Remove);
+        assert_eq!(
+            a.err().map(|error| error.code()),
+            Some(tonic::Code::DataLoss)
+        );
+        assert!(b.is_ok());
+        let (a, b, log) = interleave(true, Writer::Remove);
+        assert!(a.is_ok(), "{a:?}");
+        assert!(b.is_ok(), "{b:?}");
+        assert!(writes_follow_the_verification(&log), "{log:?}");
+    }
+
+    #[test]
+    fn directory_flock_excludes_another_open_of_the_lock_file() {
+        // The daemon and a root worker each open the lock file themselves.
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("directory.lock");
+        let open = || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)
+                .expect("open lock file")
+        };
+        let (first, second) = (open(), open());
+        flock_exclusive(&first).expect("first lock");
+        // SAFETY: flock on a live descriptor; LOCK_NB reports contention.
+        let contended =
+            unsafe { libc::flock(second.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0;
+        assert!(contended);
+        drop(first);
+        flock_exclusive(&second).expect("lock after release");
+    }
+
+    #[test]
+    fn removal_holds_one_directory_lock_across_its_checks() {
+        // remove runs its completion checks and its own verification under
+        // the single hold it took; a nested lock would deadlock here.
+        let directory = FakeDirectory::new(true, Box::new(|_, _| {}));
+        let lease = lease();
+        create_on(&directory, &lease).expect("create lease");
+        assert!(remove_on(&directory, &lease).is_ok());
+        let held = directory.lock_directory().expect("lock fake directory");
+        assert_eq!(
+            removal_complete_held(&directory, &held, &lease).ok(),
+            Some(true)
+        );
+        drop(held);
+        // A replay finds the completed removal and changes nothing.
+        assert!(remove_on(&directory, &lease).is_ok());
     }
 }

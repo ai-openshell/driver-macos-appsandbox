@@ -17,7 +17,7 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use openshell_isolation_interface::contract::BackendError;
@@ -1882,6 +1882,8 @@ impl NativePreflightCollector for LocalPreflightCollector {
         &self,
         descriptor: &NativeDescriptor,
     ) -> Result<NativeLaunchEvidence, BackendError> {
+        let collection = Instant::now();
+        let step = Instant::now();
         let qualification = launch_qualification(descriptor)?;
         let os_build = NativePlatform::current()?.build_version;
         let boot_session_uuid = crate::descriptor::current_boot_session()?;
@@ -1895,17 +1897,71 @@ impl NativePreflightCollector for LocalPreflightCollector {
         }
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let control = self.probe_control(descriptor, &nonce)?;
-        let artifacts = launch_artifacts(descriptor)?;
-        let (control, sandboxed) = self.run_probe_pair(descriptor, &nonce, &control).await?;
-        let capabilities = self
-            .assurance
-            .capability_evidence(descriptor, &nonce)
-            .await?;
-        let watcher = self
-            .assurance
-            .cleanup_evidence(descriptor, &nonce)
-            .await?
-            .watcher;
+        log_confirm_step("check host and launch inputs", step);
+        // Hash the programs this launch executes (runner, inherit helper,
+        // preflight control) before any of them runs, so a changed runner is
+        // rejected before this launch executes it. Together they are about
+        // 0.2 MB.
+        let step = Instant::now();
+        let executed = {
+            let descriptor = descriptor.clone();
+            tokio::task::spawn_blocking(move || executed_artifacts(&descriptor))
+                .await
+                .map_err(|_| denied("launch artifact hashing task failed"))??
+        };
+        log_confirm_step("hash executed artifacts", step);
+        // Then three independent parts run at once. Each produces exactly the
+        // evidence it produced when they ran one after another, under the
+        // same nonce, and validation is unchanged:
+        // - hashing the running supervisor's own executable (about 35 MB, on
+        //   a blocking thread), which this launch never executes again;
+        // - the probe pair, then the capability inventory. These stay in
+        //   order: the control and the signed probe share one canary set,
+        //   and the first App Sandbox launch of a fresh account (container
+        //   creation) stays in the probe pair as before;
+        // - the helper's watcher challenge, which only talks to the helper.
+        // An error from any part fails the whole collection, as before.
+        let supervisor = {
+            let descriptor = descriptor.clone();
+            async move {
+                let step = Instant::now();
+                let digest = tokio::task::spawn_blocking(move || supervisor_artifact(&descriptor))
+                    .await
+                    .map_err(|_| denied("supervisor hashing task failed"))??;
+                log_confirm_step("hash supervisor", step);
+                Ok::<_, BackendError>(digest)
+            }
+        };
+        let probes = async {
+            let step = Instant::now();
+            let pair = self.run_probe_pair(descriptor, &nonce, &control).await?;
+            log_confirm_step("probe pair", step);
+            let step = Instant::now();
+            let capabilities = self
+                .assurance
+                .capability_evidence(descriptor, &nonce)
+                .await?;
+            log_confirm_step("capability inventory", step);
+            Ok::<_, BackendError>((pair, capabilities))
+        };
+        let watcher = async {
+            let step = Instant::now();
+            let watcher = self
+                .assurance
+                .cleanup_evidence(descriptor, &nonce)
+                .await?
+                .watcher;
+            log_confirm_step("watcher challenge", step);
+            Ok::<_, BackendError>(watcher)
+        };
+        // Wait for all three, then report errors in the order the parts used
+        // to run: a changed supervisor first, then the probes, then the
+        // watcher.
+        let (supervisor, probes, watcher) = tokio::join!(supervisor, probes, watcher);
+        let artifacts = executed.with_supervisor(supervisor?);
+        let ((control, sandboxed), capabilities) = probes?;
+        let watcher = watcher?;
+        log_confirm_step("collect launch evidence", collection);
         Ok(NativeLaunchEvidence {
             version: 1,
             descriptor_sha256: sha256_hex(&descriptor.encode()?.payload),
@@ -1933,6 +1989,15 @@ pub struct LocalProbeEvidence {
     pub control: NativeProbeObservation,
     pub sandboxed: NativeProbeObservation,
     pub signature: NativeSignatureEvidence,
+}
+
+/// Log one timed part of the per-launch evidence collection.
+fn log_confirm_step(step: &'static str, started: Instant) {
+    tracing::info!(
+        step,
+        elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "confirm step"
+    );
 }
 
 fn denied(message: impl Into<String>) -> BackendError {
@@ -2782,26 +2847,57 @@ async fn collect_signature(
 
 /// Hash the executables this launch runs and compare them with the descriptor.
 fn launch_artifacts(descriptor: &NativeDescriptor) -> Result<NativeLaunchArtifacts, BackendError> {
+    let executed = executed_artifacts(descriptor)?;
+    Ok(executed.with_supervisor(supervisor_artifact(descriptor)?))
+}
+
+/// Digests of the programs a launch executes: the runner, its inherit helper
+/// and the preflight control.
+struct ExecutedArtifacts {
+    runner_sha256: String,
+    inherit_helper_sha256: String,
+    preflight_control_sha256: String,
+}
+
+impl ExecutedArtifacts {
+    fn with_supervisor(self, supervisor_sha256: String) -> NativeLaunchArtifacts {
+        NativeLaunchArtifacts {
+            runner_sha256: self.runner_sha256,
+            inherit_helper_sha256: self.inherit_helper_sha256,
+            supervisor_sha256,
+            preflight_control_sha256: self.preflight_control_sha256,
+        }
+    }
+}
+
+/// Hash the programs this launch will execute (about 0.2 MB). Each must match
+/// its authenticated digest before the probe pair runs any of them.
+fn executed_artifacts(descriptor: &NativeDescriptor) -> Result<ExecutedArtifacts, BackendError> {
     let installation = descriptor.installation_root()?;
     let inherit_helper = descriptor
         .runner
         .parent()
         .ok_or_else(|| denied("signed runner has no helper directory"))?
         .join("helper");
-    let supervisor = std::env::current_exe()
-        .map_err(|_| denied("cannot resolve current supervisor executable"))?;
-    Ok(NativeLaunchArtifacts {
+    Ok(ExecutedArtifacts {
         runner_sha256: verified_artifact_hash(&descriptor.runner, &descriptor.runner_sha256)?,
         inherit_helper_sha256: verified_artifact_hash(
             &inherit_helper,
             &descriptor.inherit_helper_sha256,
         )?,
-        supervisor_sha256: verified_artifact_hash(&supervisor, &descriptor.supervisor_sha256)?,
         preflight_control_sha256: verified_artifact_hash(
             &installation.join("appsandbox-preflight-control"),
             &descriptor.preflight_control_sha256,
         )?,
     })
+}
+
+/// Hash the running supervisor's own executable (about 35 MB). A launch never
+/// executes it again, so this can run while the probes do.
+fn supervisor_artifact(descriptor: &NativeDescriptor) -> Result<String, BackendError> {
+    let supervisor = std::env::current_exe()
+        .map_err(|_| denied("cannot resolve current supervisor executable"))?;
+    verified_artifact_hash(&supervisor, &descriptor.supervisor_sha256)
 }
 
 fn verified_artifact_hash(path: &Path, expected: &str) -> Result<String, BackendError> {

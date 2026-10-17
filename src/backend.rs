@@ -1040,9 +1040,15 @@ impl BoundBoundary for NativeBound {
 
     async fn confirm(self: Box<Self>) -> Result<ConfirmedBoundary, BackendError> {
         let evidence = self.collector.collect_launch(&self.descriptor).await?;
+        let step = std::time::Instant::now();
         evidence.validate(&self.descriptor, &self.launch_proof)?;
         self.descriptor.validate(self.operator_uid)?;
         evidence.validate_live_supervisor()?;
+        tracing::info!(
+            step = "validate launch evidence",
+            elapsed_ms = u64::try_from(step.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "confirm step"
+        );
         let audit = serde_json::to_value(&evidence)
             .map_err(|error| confirmation_error(format!("serialize native evidence: {error}")))?;
         let audit_bytes = serde_json::to_vec(&audit)

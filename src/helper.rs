@@ -9,6 +9,7 @@
 //! interrupted generation is quarantined and never silently launched again.
 
 use crate::{
+    backoff::Backoff,
     descriptor::{NativeAssuranceHashes, NativeDescriptor, RUNNER_RELATIVE_PATH},
     uid::{self, DedicatedUid},
 };
@@ -63,6 +64,8 @@ const QUALIFICATION_RETRY_DELAYS: [Duration; 2] =
 const OPERATOR_DOMAIN_WAIT: Duration = Duration::from_secs(600);
 // launchctl bootout returns before launchd drops the domain from its snapshot.
 const DOMAIN_REMOVAL_WAIT: Duration = Duration::from_secs(10);
+// How long cleanup waits for the dedicated UID's process inventory to empty.
+const CLEANUP_PROOF_WAIT: Duration = Duration::from_secs(5);
 const CONTROL_SOCKET: &str = "/private/var/lib/os-asb/run/control.sock";
 const CONNECT_FAILURE: &str = "connect root helper";
 const INSTALL_ROOT: &str = "/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox";
@@ -2048,9 +2051,9 @@ fn taskgated_ports_match(
         && inherited_type == SEND
 }
 
-fn bounded_file(path: &Path, maximum: usize) -> Result<Vec<u8>, Status> {
+fn open_bounded(path: &Path, maximum: usize) -> Result<(File, std::fs::Metadata), Status> {
     crate::account::protected_path(path, false)?;
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
@@ -2069,8 +2072,12 @@ fn bounded_file(path: &Path, maximum: usize) -> Result<Vec<u8>, Status> {
             path.display()
         )));
     }
+    Ok((file, metadata))
+}
+
+fn read_opened(file: &mut File, path: &Path, maximum: usize) -> Result<Vec<u8>, Status> {
     let mut bytes = Vec::new();
-    Read::by_ref(&mut file)
+    Read::by_ref(file)
         .take(maximum as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(io_status("read protected file"))?;
@@ -2082,6 +2089,125 @@ fn bounded_file(path: &Path, maximum: usize) -> Result<Vec<u8>, Status> {
     }
     Ok(bytes)
 }
+
+fn bounded_file(path: &Path, maximum: usize) -> Result<Vec<u8>, Status> {
+    let (mut file, _) = open_bounded(path, maximum)?;
+    read_opened(&mut file, path, maximum)
+}
+
+/// Metadata that changes whenever a file's bytes can have changed.
+///
+/// Writing a file updates its `mtime` and `ctime`; replacing it changes `ino`
+/// (or `dev`). `ctime` cannot be set from user space: changing it back takes
+/// the system clock or raw disk writes, which need root. Installed artifacts
+/// are root-owned below root-owned directories, and root on this host is
+/// outside the threat model (see docs/security-model.md).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    nlink: u64,
+}
+
+impl FileStamp {
+    fn of(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+            size: metadata.size(),
+            mtime: (metadata.mtime(), metadata.mtime_nsec()),
+            ctime: (metadata.ctime(), metadata.ctime_nsec()),
+            uid: metadata.uid(),
+            gid: metadata.gid(),
+            mode: metadata.mode(),
+            nlink: metadata.nlink(),
+        }
+    }
+}
+
+/// Artifact verifications this helper process has already completed.
+///
+/// An entry lets a later launch skip re-reading a file only while the file's
+/// stamp, taken by `fstat` on the descriptor that would be hashed, and the
+/// pinned digest are both unchanged. Any difference re-hashes in full and
+/// replaces or drops the entry. The cache lives in memory only, so every
+/// helper start (boot, upgrade, restart) hashes everything again.
+#[derive(Default)]
+struct VerificationCache {
+    files: BTreeMap<PathBuf, (FileStamp, String)>,
+    bundles: BTreeMap<PathBuf, Vec<(PathBuf, FileStamp)>>,
+    #[cfg(test)]
+    hashes: usize,
+}
+
+static VERIFIED_ARTIFACTS: std::sync::Mutex<VerificationCache> =
+    std::sync::Mutex::new(VerificationCache {
+        files: BTreeMap::new(),
+        bundles: BTreeMap::new(),
+        #[cfg(test)]
+        hashes: 0,
+    });
+
+fn verification_cache() -> Result<std::sync::MutexGuard<'static, VerificationCache>, Status> {
+    VERIFIED_ARTIFACTS
+        .lock()
+        .map_err(|_| Status::internal("artifact verification cache poisoned"))
+}
+
+/// Check that `file`, opened at `path` with stamp `before`, holds bytes with
+/// digest `expected`. Skips the read only on an exact cache hit.
+fn verify_opened_artifact(
+    cache: &std::sync::Mutex<VerificationCache>,
+    path: &Path,
+    file: &mut File,
+    before: &FileStamp,
+    maximum: usize,
+    expected: &str,
+) -> Result<(), Status> {
+    let lock = || {
+        cache
+            .lock()
+            .map_err(|_| Status::internal("artifact verification cache poisoned"))
+    };
+    if lock()?
+        .files
+        .get(path)
+        .is_some_and(|(stamp, digest)| stamp == before && digest == expected)
+    {
+        return Ok(());
+    }
+    let bytes = read_opened(file, path, maximum)?;
+    let measured = sha256(&bytes);
+    let mut cache = lock()?;
+    #[cfg(test)]
+    {
+        cache.hashes += 1;
+    }
+    if measured != expected {
+        cache.files.remove(path);
+        return Err(Status::failed_precondition(format!(
+            "{} sha256 is {measured}, expected {expected}",
+            path.display()
+        )));
+    }
+    // Cache only bytes that did not change while they were read.
+    let after = FileStamp::of(&file.metadata().map_err(io_status("inspect hashed file"))?);
+    if after == *before {
+        cache
+            .files
+            .insert(path.to_path_buf(), (after, expected.to_owned()));
+    } else {
+        cache.files.remove(path);
+    }
+    Ok(())
+}
+
 fn verify_artifact(artifact: &TrustedArtifact, executable: bool) -> Result<(), Status> {
     if artifact.sha256.len() != 64
         || !artifact
@@ -2094,22 +2220,20 @@ fn verify_artifact(artifact: &TrustedArtifact, executable: bool) -> Result<(), S
             artifact.path.display()
         )));
     }
-    let bytes = bounded_file(
+    let maximum = if executable {
+        512 * 1024 * 1024
+    } else {
+        MAX_FRAME
+    };
+    let (mut file, metadata) = open_bounded(&artifact.path, maximum)?;
+    verify_opened_artifact(
+        &VERIFIED_ARTIFACTS,
         &artifact.path,
-        if executable {
-            512 * 1024 * 1024
-        } else {
-            MAX_FRAME
-        },
+        &mut file,
+        &FileStamp::of(&metadata),
+        maximum,
+        &artifact.sha256,
     )?;
-    let measured = sha256(&bytes);
-    if measured != artifact.sha256 {
-        return Err(Status::failed_precondition(format!(
-            "{} sha256 is {measured}, expected {}",
-            artifact.path.display(),
-            artifact.sha256
-        )));
-    }
     if executable
         && std::fs::metadata(&artifact.path)
             .map_err(io_status("inspect executable"))?
@@ -2124,12 +2248,13 @@ fn verify_artifact(artifact: &TrustedArtifact, executable: bool) -> Result<(), S
     }
     Ok(())
 }
-fn verify_bundle(path: &Path) -> Result<(), Status> {
+
+/// Check every member of a bundle and return their sorted stamps.
+fn bundle_members(path: &Path) -> Result<Vec<(PathBuf, FileStamp)>, Status> {
     let mut pending = vec![path.to_path_buf()];
-    let mut count = 0usize;
+    let mut members = Vec::new();
     while let Some(item) = pending.pop() {
-        count += 1;
-        if count > 1024 {
+        if members.len() >= 1024 {
             return Err(Status::resource_exhausted(
                 "runner bundle exceeds file limit",
             ));
@@ -2154,8 +2279,32 @@ fn verify_bundle(path: &Path) -> Result<(), Status> {
                 "hard-linked runner bundle member",
             ));
         }
+        members.push((item, FileStamp::of(&meta)));
     }
+    members.sort();
+    Ok(members)
+}
+
+/// Whether `members` equal the stamps of a bundle whose signature this
+/// helper already verified. Directory stamps cover added, removed and renamed
+/// members; file stamps cover changed bytes.
+fn bundle_already_verified(
+    cache: &VerificationCache,
+    path: &Path,
+    members: &[(PathBuf, FileStamp)],
+) -> bool {
+    cache
+        .bundles
+        .get(path)
+        .is_some_and(|verified| verified.as_slice() == members)
+}
+
+fn verify_bundle(path: &Path) -> Result<(), Status> {
+    let members = bundle_members(path)?;
     crate::account::protected_path(path, true)?;
+    if bundle_already_verified(&*verification_cache()?, path, &members) {
+        return Ok(());
+    }
     fixed_command(
         "/usr/bin/codesign",
         &[
@@ -2165,6 +2314,14 @@ fn verify_bundle(path: &Path) -> Result<(), Status> {
             path.as_os_str().to_owned(),
         ],
     )?;
+    // Cache the result only for a bundle that did not change during codesign.
+    let after = bundle_members(path)?;
+    let mut cache = verification_cache()?;
+    if after == members {
+        cache.bundles.insert(path.to_path_buf(), members);
+    } else {
+        cache.bundles.remove(path);
+    }
     Ok(())
 }
 
@@ -2471,6 +2628,9 @@ pub(crate) fn fixed_command_with_fence(
     }
     let mut child = spawn_launch_command(command)?;
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    // Most fixed programs exit within a few milliseconds; polling from 1 ms
+    // observes that sooner than a fixed 20 ms tick. The deadline is unchanged.
+    let mut backoff = Backoff::new(Duration::from_millis(1), Duration::from_millis(20));
     loop {
         if child
             .try_wait()
@@ -2486,7 +2646,7 @@ pub(crate) fn fixed_command_with_fence(
                 "trusted system program timed out",
             ));
         }
-        std::thread::sleep(Duration::from_millis(20));
+        backoff.sleep_until(deadline);
     }
     let output = child
         .wait_with_output()
@@ -2554,6 +2714,7 @@ struct LaunchctlObservation {
 
 #[derive(Clone, Copy)]
 enum DomainObservationFailure {
+    Poll,
     BeforeControl,
     AfterControl,
     ChangedSnapshots,
@@ -2567,6 +2728,7 @@ impl DomainObservationFailure {
 
     fn with_detail(self, value: &LaunchctlObservation, detail: &'static str) -> Status {
         let reason = match self {
+            Self::Poll => "polling system snapshot failed",
             Self::BeforeControl => "initial system snapshot failed",
             Self::AfterControl => "final system snapshot failed",
             Self::ChangedSnapshots => "user presence changed between system snapshots",
@@ -2769,42 +2931,65 @@ fn wait_for_operator_domain(operator_uid: u32, fence: &LeaseFence) -> Result<(),
 }
 
 /// Observe the domain until it is absent, up to `DOMAIN_REMOVAL_WAIT`, and
-/// return the last observation.
+/// return the last proven observation.
+///
+/// Each poll takes one strictly parsed system snapshot. That glance only
+/// decides when to look closely: absence counts only when the complete proof
+/// (observer signature check, two snapshots, observer check again) agrees,
+/// and the proof also decides at the deadline. A glance can therefore make
+/// this return sooner, never accept a state the proof rejects.
 fn await_user_domain_absent(
     uid: DedicatedUid,
     operator_uid: u32,
     fence: &LeaseFence,
 ) -> Result<UserDomainState, Status> {
-    poll_until_absent(DOMAIN_REMOVAL_WAIT, || {
-        let (before, after) = system_snapshots(fence)?;
-        let first = snapshot_user_state(
-            uid,
-            operator_uid,
-            &before,
-            DomainObservationFailure::BeforeControl,
-        )?;
-        let last = snapshot_user_state(
-            uid,
-            operator_uid,
-            &after,
-            DomainObservationFailure::AfterControl,
-        )?;
-        removal_pair_state(first, last)
-            .ok_or_else(|| DomainObservationFailure::ChangedSnapshots.status(&after))
-    })
+    qualify_domain_observer()?;
+    poll_until_absent(
+        DOMAIN_REMOVAL_WAIT,
+        Backoff::new(Duration::from_millis(25), Duration::from_millis(200)),
+        || {
+            let snapshot = launchctl_operation(LaunchctlOperation::PrintSystem, fence)?;
+            snapshot_user_state(uid, operator_uid, &snapshot, DomainObservationFailure::Poll)
+        },
+        || {
+            let (before, after) = system_snapshots(fence)?;
+            let first = snapshot_user_state(
+                uid,
+                operator_uid,
+                &before,
+                DomainObservationFailure::BeforeControl,
+            )?;
+            let last = snapshot_user_state(
+                uid,
+                operator_uid,
+                &after,
+                DomainObservationFailure::AfterControl,
+            )?;
+            removal_pair_state(first, last)
+                .ok_or_else(|| DomainObservationFailure::ChangedSnapshots.status(&after))
+        },
+    )
 }
 
+/// Poll `glance` with `backoff` until it reports absence or `wait` expires,
+/// then let `prove` decide. A proof of presence before the deadline keeps
+/// polling. Errors from either observation end the wait.
 fn poll_until_absent(
     wait: Duration,
-    mut observe: impl FnMut() -> Result<UserDomainState, Status>,
+    mut backoff: Backoff,
+    mut glance: impl FnMut() -> Result<UserDomainState, Status>,
+    mut prove: impl FnMut() -> Result<UserDomainState, Status>,
 ) -> Result<UserDomainState, Status> {
     let deadline = std::time::Instant::now() + wait;
     loop {
-        let state = observe()?;
-        if state == UserDomainState::Absent || std::time::Instant::now() >= deadline {
-            return Ok(state);
+        let expired = std::time::Instant::now() >= deadline;
+        if expired || glance()? == UserDomainState::Absent {
+            let proven = prove()?;
+            if proven == UserDomainState::Absent || std::time::Instant::now() >= deadline {
+                return Ok(proven);
+            }
         }
-        std::thread::sleep(Duration::from_millis(200));
+        backoff.sleep_until(deadline);
     }
 }
 
@@ -2928,6 +3113,7 @@ fn capture_launchctl(mut child: Child, timeout: Duration) -> Result<LaunchctlObs
         let deadline = std::time::Instant::now() + timeout;
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let (mut out_done, mut err_done) = (false, false);
+        let mut backoff = Backoff::new(Duration::from_millis(1), Duration::from_millis(10));
         loop {
             if !out_done {
                 out_done = drain_launchctl_pipe(&mut stdout, &mut out, deadline)?;
@@ -2953,7 +3139,7 @@ fn capture_launchctl(mut child: Child, timeout: Duration) -> Result<LaunchctlObs
             if std::time::Instant::now() >= deadline {
                 return Err(Status::deadline_exceeded("domain observation timed out"));
             }
-            std::thread::sleep(Duration::from_millis(10));
+            backoff.sleep_until(deadline);
         }
     })();
     if result.is_err() {
@@ -3458,6 +3644,44 @@ fn quarantine_after_restart(lease: &mut Lease) -> Phase {
     previous
 }
 
+/// Whether `start_generation` verifies the account again before launching.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AccountCheck {
+    /// Start, restart and qualification: verify the account in full.
+    Verify,
+    /// `provision_lease` just ran `account::create` in this same lease
+    /// operation. `create` ends with the same complete `account::verify`, and
+    /// only `prepare_container` (mkdirat and fchown below the private home,
+    /// which `verify` does not inspect) and in-memory checks run before the
+    /// launch. The lease mutex and the generation fence are held throughout,
+    /// so no other helper actor can change the account in between.
+    JustProvisioned,
+}
+
+/// The lease a launch uses and how `start_generation` checks its account.
+/// Only a Provision that creates the account here skips the second verify.
+fn lease_for_launch(
+    found: Option<Lease>,
+    provision: bool,
+    provision_lease: impl FnOnce() -> Result<Lease, Status>,
+) -> Result<(Lease, AccountCheck), Status> {
+    match found {
+        Some(lease) => Ok((lease, AccountCheck::Verify)),
+        None if provision => Ok((provision_lease()?, AccountCheck::JustProvisioned)),
+        None => Err(Status::not_found("native account lease not found")),
+    }
+}
+
+/// Log one timed step of a stop, delete or recovery, like `launch step`.
+fn log_cleanup_step(sandbox_id: &str, step: &'static str, started: std::time::Instant) {
+    tracing::info!(
+        sandbox_id,
+        step,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "cleanup step"
+    );
+}
+
 fn log_step(sandbox_id: &str, step: &'static str, started: std::time::Instant) {
     tracing::info!(
         sandbox_id,
@@ -3686,21 +3910,32 @@ impl Engine {
                 Ok(Response::Done)
             }
             Request::Delete(target) => {
+                let id = target.sandbox_id.clone();
+                let step = std::time::Instant::now();
                 let recovered = self.recover_completed_removal(&target);
+                log_cleanup_step(&id, "delete: recover completed removal", step);
                 let response = complete_delete_request(recovered, || {
+                    let step = std::time::Instant::now();
                     self.stop(&target)?;
+                    log_cleanup_step(&id, "delete: stop", step);
                     if let Some(mut lease) = self.target(&target)?
                         && lease.phase != Phase::Retired
                     {
+                        let step = std::time::Instant::now();
                         lease.phase = Phase::Quarantined;
                         persist(&self.config, &lease)?;
                         self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+                        log_cleanup_step(&id, "delete: persist quarantine", step);
+                        let step = std::time::Instant::now();
                         crate::account::remove(&lease.account)?;
+                        log_cleanup_step(&id, "delete: remove directory account", step);
                         // The home and UID tombstone survive deletion. Neither
                         // stale processes nor stale files may inherit a reused UID.
+                        let step = std::time::Instant::now();
                         lease.phase = Phase::Retired;
                         persist(&self.config, &lease)?;
                         self.leases.insert(lease.sandbox_id.clone(), lease);
+                        log_cleanup_step(&id, "delete: persist retired", step);
                     }
                     Ok(())
                 })?;
@@ -3708,7 +3943,9 @@ impl Engine {
                 if let Some(lease) = self.target(&target)?
                     && lease.phase == Phase::Retired
                 {
+                    let step = std::time::Instant::now();
                     self.remove_runtime(&lease)?;
+                    log_cleanup_step(&id, "delete: remove runtime", step);
                 }
                 Ok(response)
             }
@@ -3734,8 +3971,17 @@ impl Engine {
             || observe_user_domain(uid, self.config.operator_uid, fence),
             || {
                 fence.validate(&self.config, &lease.sandbox_id)?;
+                let step = std::time::Instant::now();
                 revoke_user_domain(uid, fence)?;
-                await_user_domain_absent(uid, self.config.operator_uid, fence).map(|_| ())
+                log_cleanup_step(&lease.sandbox_id, "recovery: revoke user domain", step);
+                let step = std::time::Instant::now();
+                let state = await_user_domain_absent(uid, self.config.operator_uid, fence);
+                log_cleanup_step(
+                    &lease.sandbox_id,
+                    "recovery: await user domain absent",
+                    step,
+                );
+                state.map(|_| ())
             },
         )?;
         persist_completed_removal(proven, || {
@@ -3856,17 +4102,13 @@ impl Engine {
             sandbox_id: request.sandbox_id.clone(),
             runtime_identity: request.runtime_identity.clone(),
         };
-        let lease = match self.target(&target)? {
-            Some(lease) => lease,
-            None if provision => {
-                let step = std::time::Instant::now();
-                let lease =
-                    self.provision_lease(&target, &request.generation_id, &request_digest)?;
-                log_step(&target.sandbox_id, "provision account", step);
-                lease
-            }
-            None => return Err(Status::not_found("native account lease not found")),
-        };
+        let found = self.target(&target)?;
+        let (lease, account_check) = lease_for_launch(found, provision, || {
+            let step = std::time::Instant::now();
+            let lease = self.provision_lease(&target, &request.generation_id, &request_digest)?;
+            log_step(&target.sandbox_id, "provision account", step);
+            Ok(lease)
+        })?;
         let epoch = authentication.supervisor.auth_epoch.get();
         let retry = generation_is_retry(&lease, &request.generation_id, epoch, &request_digest)?;
         tracing::info!(
@@ -3888,10 +4130,12 @@ impl Engine {
             request_digest,
             policy_yaml.as_bytes(),
             LaunchQualification::Passed(qualified, receipt),
+            account_check,
         )
     }
 
     /// Check the stopped account, consume a generation, and launch it.
+    #[allow(clippy::too_many_arguments)] // Each launch input stays explicit.
     fn start_generation(
         &mut self,
         mut lease: Lease,
@@ -3900,6 +4144,7 @@ impl Engine {
         request_digest: String,
         policy: &[u8],
         qualification: LaunchQualification<'_>,
+        account_check: AccountCheck,
     ) -> Result<HostInstance, Status> {
         let target = HostTarget {
             sandbox_id: lease.sandbox_id.clone(),
@@ -3915,7 +4160,21 @@ impl Engine {
                 "native generation history is full",
             ));
         }
-        crate::account::verify(&lease.account)?;
+        let step = std::time::Instant::now();
+        match account_check {
+            AccountCheck::Verify => {
+                crate::account::verify(&lease.account)?;
+                log_step(&target.sandbox_id, "verify account", step);
+            }
+            AccountCheck::JustProvisioned => {
+                log_step(
+                    &target.sandbox_id,
+                    "verify account (skipped: verified by provision)",
+                    step,
+                );
+            }
+        }
+        let step = std::time::Instant::now();
         let uid = DedicatedUid::new(lease.account.uid, self.config.operator_uid)
             .map_err(|_| Status::failed_precondition("invalid leased UID"))?;
         if !uid::inspect_uid_processes(uid)
@@ -3926,6 +4185,8 @@ impl Engine {
                 "leased UID still owns processes",
             ));
         }
+        log_step(&target.sandbox_id, "inspect UID processes", step);
+        let step = std::time::Instant::now();
         begin_generation(
             &mut lease,
             &request.generation_id,
@@ -3934,6 +4195,7 @@ impl Engine {
         );
         persist(&self.config, &lease)?;
         self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+        log_step(&target.sandbox_id, "persist generation", step);
         match self.start_process(&mut lease, request, bundle, policy, qualification) {
             Ok(process) => {
                 self.live.insert(lease.sandbox_id.clone(), process);
@@ -4023,6 +4285,7 @@ impl Engine {
                 request_digest,
                 policy.as_bytes(),
                 LaunchQualification::Measure(inputs),
+                AccountCheck::Verify,
             ),
         )?;
         self.live
@@ -4330,19 +4593,24 @@ impl Engine {
             return Ok(());
         }
         if lease.phase == Phase::Stopped && !self.live.contains_key(&lease.sandbox_id) {
+            let step = std::time::Instant::now();
             crate::account::verify(&lease.account)?;
             let uid = DedicatedUid::new(lease.account.uid, self.config.operator_uid)
                 .map_err(|_| Status::data_loss("invalid lease UID"))?;
-            if uid::inspect_uid_processes(uid)
+            let empty = uid::inspect_uid_processes(uid)
                 .map_err(|_| Status::failed_precondition("cannot verify stopped account"))?
-                .is_empty()
-            {
+                .is_empty();
+            log_cleanup_step(&lease.sandbox_id, "verify stopped account", step);
+            if empty {
                 return Ok(());
             }
         }
+        let step = std::time::Instant::now();
         lease.phase = Phase::Quarantined;
         persist(&self.config, &lease)?;
         self.leases.insert(lease.sandbox_id.clone(), lease.clone());
+        log_cleanup_step(&lease.sandbox_id, "persist quarantine", step);
+        let step = std::time::Instant::now();
         if let Some(mut process) = self.live.remove(&lease.sandbox_id) {
             drop(process._liveness);
             if process
@@ -4356,9 +4624,14 @@ impl Engine {
             }
             let _ = process.child.wait();
         }
+        log_cleanup_step(&lease.sandbox_id, "end launcher", step);
+        let step = std::time::Instant::now();
         self.clean_account(&lease)?;
+        log_cleanup_step(&lease.sandbox_id, "clean account", step);
+        let step = std::time::Instant::now();
         lease.phase = Phase::Stopped;
         persist(&self.config, &lease)?;
+        log_cleanup_step(&lease.sandbox_id, "persist stopped", step);
         self.leases.insert(lease.sandbox_id.clone(), lease);
         Ok(())
     }
@@ -5621,11 +5894,14 @@ pub(crate) fn cleanup_lease_processes(
             "cleanup requires an inactive verified lease",
         ));
     }
+    let step = std::time::Instant::now();
     let domain_revocation = fixed_command_with_fence(
         "/bin/launchctl",
         &["bootout".into(), format!("user/{}", account.uid).into()],
         Some(fence),
     );
+    log_cleanup_step(&authority.sandbox_id, "launchctl bootout", step);
+    let step = std::time::Instant::now();
     verify_artifact(&config.helper, true)?;
     let executable = config
         .helper
@@ -5643,22 +5919,44 @@ pub(crate) fn cleanup_lease_processes(
         arguments.extend(["--test-nonce".into(), nonce.clone().into()]);
     }
     fixed_command_with_fence(executable, &arguments, Some(fence))?;
+    log_cleanup_step(&authority.sandbox_id, "kill worker", step);
     let uid = DedicatedUid::new(account.uid, config.operator_uid)
         .map_err(|_| Status::data_loss("invalid cleanup UID"))?;
-    for _ in 0..100 {
-        if uid::inspect_uid_processes(uid)
-            .map_err(|_| Status::failed_precondition("cannot prove cleanup completion"))?
-            .is_empty()
-        {
-            // An empty process set cannot compensate for failure to revoke a
-            // launch source. Keep that uncertainty visible to the lease owner.
-            return domain_revocation.map(|_| ());
+    let step = std::time::Instant::now();
+    await_no_uid_processes(CLEANUP_PROOF_WAIT, || {
+        uid::inspect_uid_processes(uid)
+            .map(|processes| processes.is_empty())
+            .map_err(|_| Status::failed_precondition("cannot prove cleanup completion"))
+    })?;
+    log_cleanup_step(&authority.sandbox_id, "UID process proof", step);
+    // An empty process set cannot compensate for failure to revoke a launch
+    // source. Keep that uncertainty visible to the lease owner.
+    domain_revocation.map(|_| ())
+}
+
+/// Wait until `empty` reports a complete, empty UID process inventory.
+///
+/// The same complete inventory decides as before; only the first rechecks
+/// come sooner. `budget` counts only the sleeps between inspections, as the
+/// former 100 polls of 50 ms did (5 s of sleep plus 100 inspections), so a
+/// slow inspection on a loaded host doesn't shorten the tolerance. The
+/// backoff schedule makes at least as many inspections as before.
+fn await_no_uid_processes(
+    mut budget: Duration,
+    mut empty: impl FnMut() -> Result<bool, Status>,
+) -> Result<(), Status> {
+    let mut backoff = Backoff::new(Duration::from_millis(5), Duration::from_millis(50));
+    loop {
+        if empty()? {
+            return Ok(());
         }
-        std::thread::sleep(Duration::from_millis(50));
+        if budget.is_zero() {
+            return Err(Status::failed_precondition(
+                "dedicated UID still has processes after cleanup",
+            ));
+        }
+        backoff.sleep_within(&mut budget);
     }
-    Err(Status::failed_precondition(
-        "dedicated UID still has processes after cleanup",
-    ))
 }
 
 /// Permanently adopt a verified lease in a fresh cleanup process, then signal.
@@ -6120,6 +6418,118 @@ mod tests {
             error.message(),
             format!("/bin/ls sha256 is {measured}, expected {expected}")
         );
+        Ok(())
+    }
+
+    /// Verify `path` against `expected` through `cache`, as `verify_artifact`
+    /// does after its ownership checks, and return how many hashes ran.
+    fn verify_through(
+        cache: &std::sync::Mutex<VerificationCache>,
+        path: &Path,
+        expected: &str,
+    ) -> Result<usize, Box<dyn std::error::Error>> {
+        let mut file = File::open(path)?;
+        let stamp = FileStamp::of(&file.metadata()?);
+        verify_opened_artifact(cache, path, &mut file, &stamp, MAX_FRAME, expected)?;
+        Ok(cache.lock().map_err(|_| "cache poisoned")?.hashes)
+    }
+
+    #[test]
+    fn artifact_cache_skips_only_unchanged_verified_files() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let cache = std::sync::Mutex::new(VerificationCache::default());
+        let runner = directory.path().join("runner");
+        let control = directory.path().join("control");
+        std::fs::write(&runner, b"runner bytes v1")?;
+        std::fs::write(&control, b"control bytes")?;
+        let runner_digest = sha256(b"runner bytes v1");
+        let control_digest = sha256(b"control bytes");
+        // First launch after helper start hashes every file.
+        assert_eq!(verify_through(&cache, &runner, &runner_digest)?, 1);
+        assert_eq!(verify_through(&cache, &control, &control_digest)?, 2);
+        // An unchanged file with the same pinned digest is not read again.
+        assert_eq!(verify_through(&cache, &runner, &runner_digest)?, 2);
+        // A different pinned digest (a new installation) hashes again.
+        assert!(verify_through(&cache, &runner, &"0".repeat(64)).is_err());
+        assert_eq!(cache.lock().map_err(|_| "cache poisoned")?.hashes, 3);
+        assert_eq!(verify_through(&cache, &runner, &runner_digest)?, 4);
+        assert_eq!(verify_through(&cache, &runner, &runner_digest)?, 4);
+
+        // Same-size tampering with the old mtime restored still changes ctime,
+        // so the next launch re-hashes and rejects the file.
+        let original = std::fs::metadata(&runner)?;
+        std::fs::write(&runner, b"runner bytes v2")?;
+        let times = [
+            libc::timespec {
+                tv_sec: original.atime(),
+                tv_nsec: original.atime_nsec(),
+            },
+            libc::timespec {
+                tv_sec: original.mtime(),
+                tv_nsec: original.mtime_nsec(),
+            },
+        ];
+        let name = std::ffi::CString::new(runner.as_os_str().as_encoded_bytes())?;
+        // SAFETY: a valid NUL-terminated path and two initialized timespecs.
+        assert_eq!(
+            unsafe { libc::utimensat(libc::AT_FDCWD, name.as_ptr(), times.as_ptr(), 0) },
+            0
+        );
+        let tampered = std::fs::metadata(&runner)?;
+        assert_eq!(tampered.len(), original.len());
+        assert_eq!(tampered.mtime(), original.mtime());
+        assert_eq!(tampered.mtime_nsec(), original.mtime_nsec());
+        let error = verify_through(&cache, &runner, &runner_digest)
+            .err()
+            .ok_or("changed artifact was accepted from the cache")?;
+        assert!(error.to_string().contains("sha256 is"), "{error}");
+        assert_eq!(cache.lock().map_err(|_| "cache poisoned")?.hashes, 5);
+        // The rejected file left no entry: restoring the bytes re-hashes too.
+        std::fs::write(&runner, b"runner bytes v1")?;
+        assert_eq!(verify_through(&cache, &runner, &runner_digest)?, 6);
+
+        // A replacement by rename has a new inode and is hashed again.
+        let replacement = directory.path().join("replacement");
+        std::fs::write(&replacement, b"control bytes")?;
+        std::fs::rename(&replacement, &control)?;
+        assert_eq!(verify_through(&cache, &control, &control_digest)?, 7);
+        Ok(())
+    }
+
+    #[test]
+    fn bundle_cache_requires_identical_member_stamps() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let bundle = directory.path().join("Runner.app");
+        std::fs::create_dir(&bundle)?;
+        std::fs::write(bundle.join("Info.plist"), b"plist")?;
+        let stamps = |path: &Path| -> Result<Vec<(PathBuf, FileStamp)>, std::io::Error> {
+            let mut members = vec![(
+                path.to_path_buf(),
+                FileStamp::of(&std::fs::symlink_metadata(path)?),
+            )];
+            for entry in std::fs::read_dir(path)? {
+                let entry = entry?.path();
+                members.push((
+                    entry.clone(),
+                    FileStamp::of(&std::fs::symlink_metadata(&entry)?),
+                ));
+            }
+            members.sort();
+            Ok(members)
+        };
+        let mut cache = VerificationCache::default();
+        let verified = stamps(&bundle)?;
+        assert!(!bundle_already_verified(&cache, &bundle, &verified));
+        cache.bundles.insert(bundle.clone(), verified.clone());
+        assert!(bundle_already_verified(&cache, &bundle, &stamps(&bundle)?));
+        // An added member changes the directory and the member list.
+        std::fs::write(bundle.join("extra"), b"new code")?;
+        assert!(!bundle_already_verified(&cache, &bundle, &stamps(&bundle)?));
+        std::fs::remove_file(bundle.join("extra"))?;
+        // Rewritten bytes change the member's stamp.
+        std::fs::write(bundle.join("Info.plist"), b"PLIST")?;
+        assert!(!bundle_already_verified(&cache, &bundle, &stamps(&bundle)?));
         Ok(())
     }
 
@@ -7400,6 +7810,35 @@ mod tests {
     }
 
     #[test]
+    fn only_a_fresh_provision_skips_the_second_account_verify() -> Result<(), Status> {
+        // An existing lease is verified again, also on a Provision retry.
+        let (_, check) = lease_for_launch(Some(lease(Phase::Stopped)), true, || {
+            Err(Status::internal("provisioned an existing lease"))
+        })?;
+        assert_eq!(check, AccountCheck::Verify);
+        let (_, check) = lease_for_launch(Some(lease(Phase::Stopped)), false, || {
+            Err(Status::internal("start provisioned an account"))
+        })?;
+        assert_eq!(check, AccountCheck::Verify);
+        let (_, check) = lease_for_launch(None, true, || Ok(lease(Phase::Stopped)))?;
+        assert_eq!(check, AccountCheck::JustProvisioned);
+        // A failed provision is returned as is, never launched unverified.
+        assert_eq!(
+            lease_for_launch(None, true, || Err(Status::unavailable("dscl failed")))
+                .err()
+                .map(|error| error.code()),
+            Some(tonic::Code::Unavailable)
+        );
+        assert_eq!(
+            lease_for_launch(None, false, || Ok(lease(Phase::Stopped)))
+                .err()
+                .map(|error| error.code()),
+            Some(tonic::Code::NotFound)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn completed_generation_retry_never_authorizes_another_launch() {
         for phase in [Phase::Running, Phase::Stopped] {
             assert!(matches!(
@@ -7808,18 +8247,125 @@ mod tests {
         assert_eq!(removal_pair_state(Present, Present), Some(Present));
         assert_eq!(removal_pair_state(Absent, Present), None);
 
+        let fast = || Backoff::new(Duration::from_millis(1), Duration::from_millis(2));
         let mut observed = [Present, Present, Absent].into_iter();
-        let state = poll_until_absent(Duration::from_secs(10), || {
-            observed
-                .next()
-                .ok_or_else(|| Status::internal("observed after absence"))
-        });
+        let state = poll_until_absent(
+            Duration::from_secs(10),
+            fast(),
+            || {
+                observed
+                    .next()
+                    .ok_or_else(|| Status::internal("observed after absence"))
+            },
+            || Ok(Absent),
+        );
         assert_eq!(state.ok(), Some(Absent));
         assert_eq!(
-            poll_until_absent(Duration::ZERO, || Ok(Present)).ok(),
+            poll_until_absent(Duration::ZERO, fast(), || Ok(Present), || Ok(Present)).ok(),
             Some(Present)
         );
-        assert!(poll_until_absent(Duration::from_secs(10), || Err(Status::internal("x"))).is_err());
+        assert!(
+            poll_until_absent(
+                Duration::from_secs(10),
+                fast(),
+                || Err(Status::internal("x")),
+                || Ok(Absent)
+            )
+            .is_err()
+        );
+        assert!(
+            poll_until_absent(
+                Duration::from_secs(10),
+                fast(),
+                || Ok(Absent),
+                || { Err(Status::internal("proof failed")) }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn cleanup_proof_tolerance_excludes_inspection_time() {
+        // A slow inspection (a loaded host) doesn't use up the budget: it
+        // still sleeps the whole budget between inspections, as the former
+        // 100 polls of 50 ms did.
+        let budget = Duration::from_millis(100);
+        let inspections = std::cell::Cell::new(0_u32);
+        let started = std::time::Instant::now();
+        let result = await_no_uid_processes(budget, || {
+            inspections.set(inspections.get() + 1);
+            std::thread::sleep(Duration::from_millis(20));
+            Ok(false)
+        });
+        assert_eq!(
+            result.err().map(|error| error.message().to_owned()),
+            Some("dedicated UID still has processes after cleanup".to_owned())
+        );
+        // Sleeps of 5, 10, 20, 40 and the last 25 ms, with a check before
+        // each and one after the last.
+        assert_eq!(inspections.get(), 6);
+        assert!(started.elapsed() >= budget + Duration::from_millis(6 * 20));
+        // An empty inventory ends the wait at once.
+        assert!(await_no_uid_processes(budget, || Ok(true)).is_ok());
+        // An incomplete inventory fails at once, as before.
+        assert!(
+            await_no_uid_processes(budget, || Err(Status::failed_precondition("incomplete")))
+                .is_err()
+        );
+        // The production budget makes at least the former 100 inspections.
+        let mut backoff = Backoff::new(Duration::from_millis(5), Duration::from_millis(50));
+        let mut remaining = CLEANUP_PROOF_WAIT;
+        let mut sleeps = 0;
+        while !remaining.is_zero() {
+            remaining = remaining.saturating_sub(backoff.delay().min(remaining));
+            sleeps += 1;
+        }
+        assert!(sleeps >= 100, "{sleeps}");
+    }
+
+    #[test]
+    fn domain_removal_counts_absence_only_when_the_proof_agrees() {
+        use UserDomainState::{Absent, Present};
+        let fast = || Backoff::new(Duration::from_millis(1), Duration::from_millis(2));
+        // The glance sees absence twice before the proof does; only the
+        // proof's absence ends the wait, and each glance absence is proven.
+        let mut proofs = [Present, Absent].into_iter();
+        let mut glances = 0;
+        let mut proved = 0;
+        let state = poll_until_absent(
+            Duration::from_secs(10),
+            fast(),
+            || {
+                glances += 1;
+                Ok(Absent)
+            },
+            || {
+                proved += 1;
+                proofs
+                    .next()
+                    .ok_or_else(|| Status::internal("proved after absence"))
+            },
+        );
+        assert_eq!(state.ok(), Some(Absent));
+        assert_eq!((glances, proved), (2, 2));
+        // A glance that keeps reporting presence never proves early, and the
+        // proof alone decides at the deadline.
+        let mut proved = 0;
+        let state = poll_until_absent(
+            Duration::from_millis(30),
+            fast(),
+            || Ok(Present),
+            || {
+                proved += 1;
+                Ok(Present)
+            },
+        );
+        assert_eq!(state.ok(), Some(Present));
+        assert_eq!(proved, 1);
+        // A glance of absence that the proof contradicts at the deadline
+        // returns the proof's result, never the glance.
+        let state = poll_until_absent(Duration::ZERO, fast(), || Ok(Absent), || Ok(Present));
+        assert_eq!(state.ok(), Some(Present));
     }
 
     #[test]

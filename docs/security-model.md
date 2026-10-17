@@ -12,6 +12,12 @@ The root helper listens on `/private/var/lib/os-asb/run/control.sock` and authen
 
 Each sandbox gets a hidden account with login disabled. Its supervisor runs as that UID outside App Sandbox. Every workload command runs inside the signed App Sandbox runner with no bootstrap port, so the workload can't look up any XPC service. Stop and delete clean up by UID and verify that no process remains.
 
+Delete returns once the helper's Stop has killed, or proven absent, every process of the UID. For a running sandbox that means `launchctl bootout` of its user domain, a fresh fenced cleanup worker and an empty, complete UID process inventory. For a sandbox that is already stopped and has no live launcher, Stop verifies the account and takes the empty inventory, with no bootout or worker, as Delete always did. If that Stop fails, for example because an earlier delete already removed the account, Delete runs the helper's whole Delete before it returns, as it did before this change; that path first recovers a completed removal.
+
+Removing the directory account and retiring the lease finish after that, in the background. Until they finish, the sandbox stays listed with `deleting` set, its name stays taken and its UID stays leased. A failed background cleanup stays in Deleting and is retried with backoff (2 s, doubling to at most 5 min). The sandbox reports it as a `CleanupFailed` condition, and the driver sends one `CleanupFailed` warning event per failure. A restarted driver forgets the backoff and makes its usual single attempt.
+
+The helper runs different sandboxes' operations at the same time. Directory Services work is the exception: account creation, verification, removal and UID allocation take one host-wide lock, a mutex plus `flock` on the root-only `state/directory.lock` that the daemon and its root workers share. `dscl` reads and writes one attribute at a time, so without the lock one sandbox's verification could see another's records half-written and fail with DataLoss.
+
 ## Native assurance
 
 The full suite runs once per host at [qualification](operations.md#host-qualification). A sandbox becomes Ready only after its own launch evidence passes and binds to that record. Each launch checks:
@@ -31,6 +37,16 @@ An exec that requests a terminal gets a fresh pseudo-terminal. The supervisor al
 Inside App Sandbox the workload can read and write the terminal, read its attributes and window size, and receive the signals the line discipline sends (^C, ^\\, SIGWINCH). App Sandbox denies changing terminal attributes, the foreground process group and TIOCSTI on the slave, so raw mode, job control and input injection don't work; the supervisor disables the suspend characters for that reason. Resizing goes through the master in the supervisor.
 
 Stopping an exec kills its process group and then every other live process in its session, including ones that left the group. Processes that create a new session are left to whole-UID cleanup at sandbox stop, as before. Source tests cover these terminal properties; they haven't yet been checked live in App Sandbox or added to qualification.
+
+## Shortcuts that keep the checks
+
+These skip repeated work without weakening a check. Each one is reviewed against the guarantee it touches.
+
+- **Artifact hashing in the helper.** Before each launch, the helper checks the installed programs against the SHA-256 digests pinned in its root-owned configuration, and `codesign` checks the two app bundles. It remembers each result for the life of the helper process. The key is the file's device, inode, size, `mtime`, `ctime`, owner, group, mode and link count, read with `fstat` on the descriptor it would hash. For a bundle, the key is the `lstat` of every member. Any difference, or a new pinned digest, means a full re-hash, and every helper start hashes everything again. Changing a file's bytes changes its `ctime`, which only root can set back, through the clock or raw disk writes. The files and every directory above them are root-owned, and root is outside this model. The supervisor still hashes the runner, inherit helper, supervisor and preflight control itself at every launch.
+- **Account verification on create.** `account::create` ends with the full `account::verify`. The launch that follows in the same fenced lease operation doesn't run it a second time. Start and restart always verify.
+- **Domain removal.** While waiting for a booted-out user domain to disappear, the helper polls one `launchctl print system` snapshot with backoff. It counts the domain as absent only when the full proof agrees: an observer signature check, two snapshots and the observer check again. That's the same proof as before.
+- **Per-launch evidence.** The supervisor hashes the programs a launch executes (runner, inherit helper and preflight control, about 0.2 MB) before the probe pair runs any of them, as before. It then hashes its own running executable and runs the helper's watcher challenge at the same time as the probe pair and capability inventory. The probe pair and the inventory still run in their old order. Each part produces the same evidence under the same nonce, and validation is unchanged.
+- **Cleanup proof.** After the cleanup worker, the helper rechecks the UID's process inventory with backoff from 5 ms to 50 ms instead of every 50 ms. Its 5 s budget counts only the sleeps between inspections, as the former 100 polls of 50 ms did, so a slow inspection on a loaded host doesn't shorten the tolerance. The same complete, empty inventory decides.
 
 ## LaunchServices
 

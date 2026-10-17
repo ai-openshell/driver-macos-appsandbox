@@ -13,7 +13,7 @@ The commands here use `$stage` as set in [quick start step 3](../README.md#3-ins
 | Driver and gateway logs | `~/Library/Logs/OpenShellAppSandbox/driver.log` and `gateway.log` |
 | Operator state, gateway TLS and driver records | `~/Library/Application Support/OpenShellAppSandbox` |
 
-When a service starts, its log moves to `.1` if it's over 10 MiB. The helper logs one `launch step` line with `elapsed_ms` for each step of a launch.
+When a service starts, its log moves to `.1` if it's over 10 MiB. Each component logs timed steps with `elapsed_ms`; see [Performance](#performance).
 
 ## Host qualification
 
@@ -33,7 +33,15 @@ Supervisors exit with the helper. A helper restart, an upgrade or a reboot stops
 
 When a sandbox's command exits, the sandbox is Completed, but its supervisor keeps running so the sandbox stays reachable. `sandbox start` on a Completed sandbox stops that supervisor and launches a new one with the credentials the gateway issued for the start. Earlier driver builds kept the old supervisor, which the gateway then rejected, and the sandbox stayed in Starting.
 
-A failed delete stays in Deleting, and gateway v0.1.3 doesn't ask the driver again. When the failure needs an operator change, the driver stops retrying and logs the error every poll, because the failed attempt may have changed the host. Fix the cause, then restart the driver with `launchctl kickstart -k gui/$(id -u)/com.nvidia.openshell.appsandbox.driver`. It retries the delete once.
+Delete returns once the sandbox's processes are gone, and the driver removes the account in the background. The CLI then prints that deletion was accepted and cleanup is pending, and the sandbox stays in Deleting until cleanup finishes. If the helper can't stop the sandbox first, for example because an earlier delete already removed its account, Delete runs the helper's whole delete before it returns, which recovers that case.
+
+A background cleanup that fails stays in Deleting with its name and UID reserved. The driver logs the error, retries it on its poll after 2 s, then 4 s, 8 s and so on up to every 5 minutes, and stops once a retry succeeds. Meanwhile the driver reports a `CleanupFailed` condition, with the error and the next retry, on the sandbox, and sends a `CleanupFailed` warning event each time an attempt fails. Gateway v0.1.3 keeps a Deleting sandbox's stored status, so `openshell sandbox get` still shows only Deleting; read the error in the driver log:
+
+```bash
+grep 'background sandbox cleanup failed' ~/Library/Logs/OpenShellAppSandbox/driver.log | tail -5
+```
+
+A delete that fails while the request waits for it (a failed stop, or a delete retried after a driver restart) stays in Deleting too, and gateway v0.1.3 doesn't ask the driver again. When that failure needs an operator change, the driver stops retrying and logs the error every poll, because the failed attempt may have changed the host. Fix the cause, then restart the driver with `launchctl kickstart -k gui/$(id -u)/com.nvidia.openshell.appsandbox.driver`. It retries the delete once.
 
 A supervisor that exits before it attaches to the gateway is reported as Error with reason `SupervisorExited`, so the CLI fails at once instead of waiting for its timeout. Gateway v0.1.3 won't start a sandbox in Error, so delete and recreate it.
 
@@ -88,9 +96,9 @@ The reset removes the accounts' homes, but macOS keeps each account's folder und
 
 ## Performance
 
-These numbers are from macOS 26.7.1 on Apple silicon. A release build hashes the installed artifact set (42.1 MB) in 0.15 s, against 1.6 s for a debug build. The helper hashes it once per create, and the cleanup rehearsal runs only at qualification.
+These numbers are from macOS 26.7.1 on Apple silicon, before the per-sandbox locking, background delete, cached artifact hashing and backoff changes. **They need to be re-measured.** A release build hashes the installed artifact set (42.1 MB) in 0.15 s, against 1.6 s for a debug build. The helper hashes it on the first launch after each helper start and again whenever a file's stamp changes, as described in the [security model](security-model.md#shortcuts-that-keep-the-checks). The cleanup rehearsal runs only at qualification.
 
-Lifecycle timings on a release build over 5 runs:
+Lifecycle timings on a release build over 5 runs (to be re-measured):
 
 | Step | Time |
 |---|---|
@@ -98,7 +106,27 @@ Lifecycle timings on a release build over 5 runs:
 | exec | 0.15 to 0.19 s |
 | stop | 1.2 to 1.4 s |
 | start | 2.6 to 3.0 s |
-| delete | 3.0 to 3.2 s |
+| delete | 3.0 to 3.2 s, before Delete returned ahead of account removal |
 | host qualification | 24 to 29 s, about 80 s the first time after an install |
 
-To measure your Mac, run `./scripts/e2e-lifecycle.sh --output-dir NEW_DIR --budget-create-seconds 15` and read the `launch step` lines in the helper log.
+Concurrent creates of different sandboxes now overlap: the driver holds a lock per sandbox, not one lock for all of them. `get`, `list` and `watch` no longer wait for another sandbox's create, start, stop or delete, or for another create's state-file sync. The helper still runs one sandbox's Directory Services work at a time (account creation, verification and removal, about 1.4 to 1.9 s per create), so concurrent creates overlap everywhere except in their `provision account` step.
+
+### Step timings
+
+Each component logs one line per timed step, with `step` and `elapsed_ms` fields:
+
+| Line | Log | Steps |
+|---|---|---|
+| `launch step` | helper (root) | `wait for host qualification`, `provision account`, `verify account` (or `verify account (skipped: verified by provision)` on create), `inspect UID processes`, `persist generation`, `verify installed programs`, `authenticate taskgated`, `prepare generation`, `launchctl bootstrap`, `launch-child and supervisor exec` |
+| `cleanup step` | helper (root) | `verify stopped account`, `persist quarantine`, `end launcher`, `launchctl bootout`, `kill worker`, `UID process proof`, `clean account`, `persist stopped`, then for delete `delete: recover completed removal`, `delete: stop`, `delete: remove directory account`, `delete: persist retired`, `delete: remove runtime`; recovery adds `recovery: revoke user domain` and `recovery: await user domain absent` |
+| `manager step` | driver | per operation (`create`, `start`, `stop`, `delete`, `reconcile`): `state lock wait`, `sandbox lock wait`, `helper provision`/`start`/`stop`/`delete` (with `ok`), and `total` |
+| `confirm step` | supervisor (`openshell logs NAME`) | `check host and launch inputs`, `hash executed artifacts`, `hash supervisor`, `probe pair`, `capability inventory`, `watcher challenge`, `collect launch evidence`, `validate launch evidence` |
+
+`hash executed artifacts` finishes before `probe pair` starts. The confirm steps `hash supervisor` and `watcher challenge` run at the same time as `probe pair` and `capability inventory`, so `collect launch evidence` is less than the sum of the steps.
+
+```bash
+sudo grep -E 'launch step|cleanup step' "/Library/Application Support/OpenShellAppSandbox/state/helper.log" | tail -80
+grep 'manager step' ~/Library/Logs/OpenShellAppSandbox/driver.log | tail -40
+```
+
+To measure your Mac, run `./scripts/e2e-lifecycle.sh --output-dir NEW_DIR --budget-create-seconds 15` and read these lines.

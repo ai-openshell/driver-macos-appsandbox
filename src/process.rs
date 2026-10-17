@@ -31,7 +31,6 @@ use tokio::sync::Mutex;
 
 use crate::launch_proof::AuthenticatedNativeLaunchProof;
 
-const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 const MAX_PROCESSES: usize = 128;
 const WAIT_INTERVAL: Duration = Duration::from_millis(10);
 const TERMINATION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -83,9 +82,10 @@ impl NativeLaunchConfig {
                 "baseline HOME must name the app container Data directory".into(),
             ));
         }
-        if self.environment.get("PATH").map(String::as_str) != Some(SYSTEM_PATH) {
+        if !crate::toolchain::baseline_consistent(&self.environment) {
             return Err(BackendError::Denied(
-                "baseline PATH must contain only the system executable directories".into(),
+                "baseline PATH must contain only the system and protected toolchain directories"
+                    .into(),
             ));
         }
         Ok(())
@@ -763,6 +763,7 @@ fn baseline_name_allowed(name: &str) -> bool {
         name,
         "HOME" | "PATH" | "TMPDIR" | "USER" | "LOGNAME" | "SHELL" | "LANG" | "TERM" | "TZ"
     ) || name.starts_with("LC_")
+        || crate::toolchain::toolchain_key(name)
 }
 
 fn reserved_environment_name(name: &str) -> bool {
@@ -782,6 +783,7 @@ fn reserved_environment_name(name: &str) -> bool {
     ]
     .iter()
     .any(|prefix| name.starts_with(prefix))
+        || crate::toolchain::toolchain_key(name)
 }
 
 #[cfg(test)]
@@ -792,6 +794,7 @@ mod tests {
     use tokio::io::AsyncReadExt;
 
     use super::*;
+    use crate::toolchain::SYSTEM_PATH;
 
     fn launch_config() -> NativeLaunchConfig {
         NativeLaunchConfig {
@@ -871,6 +874,11 @@ mod tests {
         assert!(config.validate().is_err());
         config = launch_config();
         config.environment.insert("PATH".into(), "/tmp:/bin".into());
+        assert!(config.validate().is_err());
+        config = launch_config();
+        crate::toolchain::add_to(&mut config.environment);
+        assert!(config.validate().is_ok());
+        config.environment.remove("SDKROOT");
         assert!(config.validate().is_err());
         config = launch_config();
         config

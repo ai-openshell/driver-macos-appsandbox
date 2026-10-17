@@ -3373,16 +3373,25 @@ fn launch_descriptor(
         LaunchQualification::Passed(qualified, _) => &qualified.record.inputs,
     };
     let container = container_path(&lease.account);
-    let environment = BTreeMap::from([
+    let mut environment = BTreeMap::from([
         ("HOME".to_owned(), container.to_string_lossy().into_owned()),
-        (
-            "PATH".to_owned(),
-            "/usr/bin:/bin:/usr/sbin:/sbin".to_owned(),
-        ),
+        ("PATH".to_owned(), crate::toolchain::SYSTEM_PATH.to_owned()),
         ("USER".to_owned(), lease.account.name.clone()),
         ("LOGNAME".to_owned(), lease.account.name.clone()),
         ("LANG".to_owned(), "en_US.UTF-8".to_owned()),
     ]);
+    // The /usr/bin developer shims refuse App Sandbox, so put the Command Line
+    // Tools first when only root can change them. Otherwise keep the system
+    // PATH: a missing or unprotected toolchain must not block a launch.
+    match crate::toolchain::command_line_tools_protected() {
+        Ok(true) => crate::toolchain::add_to(&mut environment),
+        Ok(false) => {}
+        Err(error) => tracing::warn!(
+            sandbox_id = %lease.sandbox_id,
+            %error,
+            "Command Line Tools are not protected; workloads get the system PATH only"
+        ),
+    }
     let reference = match qualification {
         LaunchQualification::Measure(inputs) => crate::descriptor::HostQualificationRef {
             sha256: inputs.sha256()?,

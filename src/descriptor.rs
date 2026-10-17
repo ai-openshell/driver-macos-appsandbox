@@ -67,7 +67,6 @@ pub(crate) const NATIVE_READ_WRITE_ROOTS: [&str; 2] = ["/private", "/dev"];
 const MAX_DESCRIPTOR_BYTES: usize = 64 * 1024;
 const MAX_POLICY_BYTES: u64 = 1024 * 1024;
 const MAX_RUNNER_BYTES: u64 = 64 * 1024 * 1024;
-const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// The fixed private-SBPL policy implemented by this native driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -680,33 +679,17 @@ impl NativeDescriptor {
                 "native container must be private to its dedicated account",
             ));
         }
-        if self.environment.len() > 32 {
-            return Err(invalid("too many native platform environment entries"));
-        }
-        for (name, value) in &self.environment {
-            if !matches!(
-                name.as_str(),
-                "HOME"
-                    | "PATH"
-                    | "TMPDIR"
-                    | "USER"
-                    | "LOGNAME"
-                    | "LANG"
-                    | "LC_ALL"
-                    | "LC_CTYPE"
-                    | "TERM"
-            ) || value.len() > 4096
-                || value.contains('\0')
-            {
-                return Err(invalid("unsupported native platform environment entry"));
-            }
-        }
-        if self.environment.get("HOME").map(Path::new) != Some(self.container_dir.as_path())
-            || self.environment.get("PATH").map(String::as_str) != Some(SYSTEM_PATH)
+        validate_platform_environment(&self.environment, &self.container_dir)?;
+        if self.environment.get("PATH").map(String::as_str)
+            == Some(crate::toolchain::TOOLCHAIN_PATH)
         {
-            return Err(invalid(
-                "native environment requires the assigned container HOME and system PATH",
-            ));
+            // The helper checked the tools before it wrote this descriptor.
+            // Check again here, as this account, before any workload runs them.
+            if !crate::toolchain::command_line_tools_protected().map_err(invalid)? {
+                return Err(invalid(
+                    "native environment names Command Line Tools that are not installed",
+                ));
+            }
         }
         Ok(())
     }
@@ -735,6 +718,45 @@ impl NativeDescriptor {
             format!("sha256:{}", sha256_hex(&bytes)),
         )
     }
+}
+
+/// Admit only the platform keys the helper sets, the assigned container as
+/// HOME, and either the system PATH alone or the protected toolchain PATH with
+/// its fixed developer directory and SDK.
+fn validate_platform_environment(
+    environment: &BTreeMap<String, String>,
+    container_dir: &Path,
+) -> Result<(), BackendError> {
+    if environment.len() > 32 {
+        return Err(invalid("too many native platform environment entries"));
+    }
+    for (name, value) in environment {
+        if !(matches!(
+            name.as_str(),
+            "HOME"
+                | "PATH"
+                | "TMPDIR"
+                | "USER"
+                | "LOGNAME"
+                | "LANG"
+                | "LC_ALL"
+                | "LC_CTYPE"
+                | "TERM"
+        ) || crate::toolchain::toolchain_key(name))
+            || value.len() > 4096
+            || value.contains('\0')
+        {
+            return Err(invalid("unsupported native platform environment entry"));
+        }
+    }
+    if environment.get("HOME").map(Path::new) != Some(container_dir)
+        || !crate::toolchain::baseline_consistent(environment)
+    {
+        return Err(invalid(
+            "native environment requires the assigned container HOME and the system or toolchain PATH",
+        ));
+    }
+    Ok(())
 }
 
 /// Admit only the fixed native profile with all workload networking disabled.
@@ -878,6 +900,33 @@ mod tests {
             }),
             ..SandboxPolicy::default()
         }
+    }
+
+    #[test]
+    fn platform_environment_admits_the_system_or_toolchain_path() {
+        let container = Path::new("/private/var/lib/test/homes/_osasb62000/Data");
+        let mut environment = BTreeMap::from([
+            ("HOME".to_owned(), container.to_string_lossy().into_owned()),
+            ("PATH".to_owned(), crate::toolchain::SYSTEM_PATH.to_owned()),
+            ("LANG".to_owned(), "en_US.UTF-8".to_owned()),
+        ]);
+        assert!(validate_platform_environment(&environment, container).is_ok());
+        crate::toolchain::add_to(&mut environment);
+        assert!(validate_platform_environment(&environment, container).is_ok());
+
+        let mut moved = environment.clone();
+        moved.insert("SDKROOT".into(), "/private/var/folders/sdk".into());
+        assert!(validate_platform_environment(&moved, container).is_err());
+        let mut partial = environment.clone();
+        partial.remove("DEVELOPER_DIR");
+        assert!(validate_platform_environment(&partial, container).is_err());
+        let mut prefixed = environment.clone();
+        prefixed.insert("PATH".into(), "/private/tmp:/usr/bin:/bin".into());
+        assert!(validate_platform_environment(&prefixed, container).is_err());
+        let mut foreign = environment.clone();
+        foreign.insert("DYLD_LIBRARY_PATH".into(), "/private/tmp".into());
+        assert!(validate_platform_environment(&foreign, container).is_err());
+        assert!(validate_platform_environment(&environment, Path::new("/Users/operator")).is_err());
     }
 
     #[test]

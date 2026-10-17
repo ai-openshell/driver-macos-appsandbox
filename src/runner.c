@@ -41,6 +41,9 @@ extern char **environ;
 #define MAX_FD_RECORDS (1024U * 1024U)
 #define MAX_NONCE 128U
 #define SYSTEM_PATH "/usr/bin:/bin:/usr/sbin:/sbin"
+/* The helper puts the Command Line Tools first only after checking that root
+ * alone can change them. Any other inherited PATH is replaced. */
+#define TOOLCHAIN_PATH "/Library/Developer/CommandLineTools/usr/bin:" SYSTEM_PATH
 
 struct preflight_options {
     const char *nonce;
@@ -578,6 +581,8 @@ static int sanitize_environment(void) {
         free(name);
         if (result != 0) return -1;
     }
+    const char *path = getenv("PATH");
+    if (path != NULL && strcmp(path, TOOLCHAIN_PATH) == 0) return 0;
     return setenv("PATH", SYSTEM_PATH, 1);
 }
 

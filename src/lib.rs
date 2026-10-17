@@ -9,6 +9,7 @@
 pub mod compute;
 pub mod launch_proof;
 pub mod process;
+pub mod toolchain;
 pub mod uid;
 
 #[cfg(feature = "runtime")]

@@ -4,10 +4,28 @@
 # Reviewed SHA-256 values of Apple's base App Sandbox profile,
 # /System/Library/Sandbox/Profiles/application.sb. The strict deny forms in
 # src/descriptor.rs layer onto it, so a profile that grants something they do
-# not deny and the probes do not touch would still qualify. The macOS e2e
-# workflow fails on a host whose major version and profile hash are not listed.
+# not deny and the probes do not touch would still qualify. Hosts are admitted
+# at runtime on probe results alone (docs/security-model.md, accepted
+# limitation 2), so this list is the CI tripwire that makes a person read each
+# new Apple profile. The macOS e2e workflow still runs the lifecycle on a host
+# whose major version and profile hash are not listed, then fails its last step.
 #
 # One line per entry, sorted: major, the build it was reviewed on, SHA-256.
 # To add one, take application.sb from the failing job's evidence artifact,
 # diff it against the reviewed profile for new grants, and add its line here.
+#
+# 2026-10-15, against 26 25G241, from run 38676804298:
+# - 26 25G83: only the quarantine block differs (qtn-user instead of the
+#   qtn-exec rules). Both forms apply to read-write extensions or entitlements
+#   the runner lacks.
+# - 15 24G830 and 14 23J631 add (airplay), which the null bootstrap port makes
+#   unreachable, the same qtn-user form, and read and exec of
+#   application_dyld_paths, which the runner does not declare. 14 also allows
+#   the account's own ~/Library/Keychains, its GeoServices cache and the
+#   com.apple.GEO preferences, and grants the ~/Library/Colors, FontCollections
+#   and Spelling writes without the 26 telemetry tag. Both majors stay behind
+#   the unqualified-macos-majors feature.
+14 23J631 08600446cce658eebb900f5cbf324fa1eb95035ff64067bfa2248df9dca2d8f3
+15 24G830 7eae899904c89bd181f096d542a6207729152fd78a77e799e7dbd8b236160c67
 26 25G241 2cccfaf281f9826be351cbee46ff991b0e10d895b4dd6880d736b6e864193df6
+26 25G83 2e711078a64627c860ff35daa74c4c97a6e8471f99a6c8669650afbe84089218

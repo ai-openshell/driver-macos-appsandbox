@@ -44,8 +44,10 @@ jobs:
           persist-credentials: false
 
       # The strict deny forms layer onto application.sb, so an unreviewed
-      # profile fails here. The job uploads the file for that review.
-      - name: Record host facts and check application.sb
+      # profile fails the job. That check is the last step, so the lifecycle
+      # still runs and the job uploads its evidence with the file to review.
+      - name: Record host facts and application.sb
+        id: profile
         run: |
           mkdir "$RUNNER_TEMP/evidence"
           profile=/System/Library/Sandbox/Profiles/application.sb
@@ -65,10 +67,18 @@ jobs:
             echo "application.sb sha256 $profile_sha256"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          if ! grep -Eq "^$major [0-9A-Z]+ $profile_sha256\$" ci/reviewed-application-sb.txt; then
-            echo "::error::review application.sb for $build (macOS $major, sha256 $profile_sha256) and add it to ci/reviewed-application-sb.txt"
-            exit 1
+          reviewed=false
+          if grep -Eq "^$major [0-9A-Z]+ $profile_sha256\$" ci/reviewed-application-sb.txt; then
+            reviewed=true
+          else
+            echo "::warning::application.sb for $build (macOS $major, sha256 $profile_sha256) is not in ci/reviewed-application-sb.txt; the job fails after the lifecycle"
           fi
+          {
+            echo "reviewed=$reviewed"
+            echo "major=$major"
+            echo "build=$build"
+            echo "sha256=$profile_sha256"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Install uv
         run: brew install uv
@@ -170,3 +180,13 @@ jobs:
           name: macos-e2e-${{ matrix.runner }}
           path: ${{ runner.temp }}/evidence
           if-no-files-found: ignore
+
+      - name: Require a reviewed application.sb
+        if: always() && steps.profile.outputs.reviewed != 'true'
+        env:
+          MAJOR: ${{ steps.profile.outputs.major }}
+          BUILD: ${{ steps.profile.outputs.build }}
+          PROFILE_SHA256: ${{ steps.profile.outputs.sha256 }}
+        run: |
+          echo "::error::review application.sb for $BUILD (macOS $MAJOR, sha256 $PROFILE_SHA256) from this job's evidence artifact and add it to ci/reviewed-application-sb.txt"
+          exit 1

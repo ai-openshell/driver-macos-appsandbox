@@ -70,7 +70,7 @@ The project owner reviewed and accepted these limitations on 2026-10-14. A chang
    1. The launch chain passes no right to the workload except through special slots that are cleared or required empty. This is measured on 26.7.1 only; slots 7 and 8 are unreadable there.
    2. The bootstrap port is null for every probe child and workload, and the only external SEND right is the authenticated taskgated right. Both validators enforce this.
    3. The inventory doesn't prove that no outside task can send to a RECEIVE and SEND name. The kernel can't count outside senders, so this is an inference from conditions 1 and 2.
-2. The base App Sandbox profile is accepted at runtime on probe results. Qualification measures `application.sb` and every create compares it with the record, but a host whose profile differs from the reviewed one still qualifies if the probes pass. CI compares the hash with `ci/reviewed-application-sb.txt`, which lists only 26.7.1 (25G241).
+2. The base App Sandbox profile is accepted at runtime on probe results. Qualification measures `application.sb` and every create compares it with the record, but a host whose profile differs from the reviewed one still qualifies if the probes pass. CI compares the hash with `ci/reviewed-application-sb.txt`, which lists the reviewed builds 26 (25G241, 25G83), 15 (24G830) and 14 (23J631).
 3. LaunchServices is unreachable and its rule is unmeasured, as described [above](#launchservices). That's why the null bootstrap port is mandatory.
 4. The inventory admits exactly one clock and one semaphore kernel right, as measured on 26.7.1.
 5. The helper has Full Disk Access. Directory Services requires it to delete sandbox accounts. TCC then no longer limits what the root helper can read.

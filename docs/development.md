@@ -20,13 +20,13 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) for commit and sign-off rules.
 
 ## CI
 
-`ci.yml` runs on pushes to `main` and on pull requests, on `macos-15`. It runs formatting, Clippy, `test.sh` and a release build with ad hoc signing.
+`ci.yml` runs on pushes to `main` and `v1alpha1` and on pull requests, on `macos-15`. It runs formatting, Clippy, `test.sh` and a release build with ad hoc signing.
 
 `macos-e2e.yml` runs nightly and on demand, on `macos-14`, `macos-15` and `macos-26`, which is allowed to fail. The 14 and 15 jobs build with the `unqualified-macos-majors` Cargo feature, which also admits those majors. Each job installs the helper with `sudo` and qualifies the host. It then runs the lifecycle twice and warns about creates and starts above 15 s. Last, it uninstalls and uploads the logs and the qualification record.
 
 ## Admitting a macOS major
 
-The strict deny rules layer onto Apple's base profile, `/System/Library/Sandbox/Profiles/application.sb`. The e2e job fails on a host whose major version and profile hash aren't in `ci/reviewed-application-sb.txt`. To add one, take `application.sb` from the failing job's evidence artifact and diff it against the reviewed profile for new grants. Then add its `major build sha256` line, keeping the file sorted.
+The strict deny rules layer onto Apple's base profile, `/System/Library/Sandbox/Profiles/application.sb`. A grant that Apple adds there, that the deny rules don't cover and that the probes don't exercise, would widen every sandbox without failing qualification. At runtime a host is admitted on its probe results alone (see accepted limitation 2 in the [security model](security-model.md)), so `ci/reviewed-application-sb.txt` is how a person gets to read each new Apple profile. The e2e job runs the lifecycle on any profile, uploads it with the evidence, and then fails its last step if the host's major version and profile hash aren't listed. To add one, take `application.sb` from that job's evidence artifact and diff it against the reviewed profile for new grants. Then add its `major build sha256` line with a short note of what differs, keeping the file sorted. GitHub's hosted images move to new builds every few weeks, so expect this step to fail after an image update until the new profile is reviewed.
 
 A release admits only the majors in `SUPPORTED_MACOS_MAJORS` in `src/descriptor.rs`, now 26. A major joins that list only after a recorded passing e2e run on it and a reviewed line for it in `ci/reviewed-application-sb.txt`. Until then it stays behind the `unqualified-macos-majors` feature, which only the e2e workflow enables.
 

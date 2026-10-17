@@ -47,6 +47,21 @@ A supervisor that exits before it attaches to the gateway is reported as Error w
 
 The driver and gateway are LaunchAgents, so after a reboot they start when the operator logs in. If that's more than about 30 minutes after boot, the helper's boot-time qualification has already failed. Run `qualify` after logging in.
 
+## Failed policy revisions
+
+The supervisor admits only the [fixed policy](request-profile.md). A live `policy update` or `policy set` that changes it, for example `policy update NAME --add-endpoint example.com:443`, still becomes a new revision, because the gateway records the revision without asking the driver. The supervisor then refuses to load it, the CLI reports `Policy version N failed to load: operation unsupported: native policy requires ...`, and the running sandbox keeps its previous policy.
+
+The failed revision stays the sandbox's latest one, so the next `sandbox start` doesn't finish: the sandbox stays starting with `ConfigurationReady=False (ConfigurationInvalid)` while the supervisor waits for a revision it can load. On the way, the supervisor can write one more revision of the same unsupported policy. `openshell --gateway appsandbox policy list NAME` shows these revisions as `Failed` or `Pending`, with their errors.
+
+To recover, set the admitted policy again, then start the sandbox:
+
+```bash
+openshell --gateway appsandbox policy set NAME --policy deploy/native-policy.yaml
+openshell --gateway appsandbox sandbox start NAME
+```
+
+A start that's already waiting loads the new revision if it arrives within the gateway's 300-second admission window. Pass the policy file you created the sandbox with if it's a different copy. Check proposed changes against the [admitted request profile](request-profile.md) before you apply them; `policy update --dry-run` doesn't catch them.
+
 ## Upgrade
 
 1. Stop every sandbox. `upgrade` refuses while supervisors run.
@@ -88,7 +103,7 @@ A driver must not be older than its helper. This release writes helper leases an
 
 ## Account lifetime limit
 
-Every create takes a new UID from 62000..62999. The helper never reuses one, even after delete, so one sandbox's leftover files can't pass to the next. Failed creates also use a UID, and the host-qualification account holds one. Account homes stay on disk after delete.
+Every create takes a new UID from 62000..62999. The helper never reuses one, even after delete, so one sandbox's leftover files can't pass to the next. A create that the driver rejects at validation, such as one with `--env` or `--cpu`, doesn't use a UID. A create that passes validation uses one even if its launch fails, and the host-qualification account holds one. Account homes stay on disk after delete. Plan for the accounts that test, benchmark and probe runs use: each create in them takes one.
 
 Once all 1,000 are used, every create fails with `all 1000 dedicated accounts ... are leased or retired`. To reset the range, delete every sandbox, [uninstall](#uninstall) with `--remove-state`, and install again. The new installation reuses the UIDs.
 

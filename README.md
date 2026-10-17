@@ -23,6 +23,7 @@ There's no VM and no Linux guest. Workloads are Mach-O processes on the host's D
 | Network | Offline only. Workload networking is disabled. |
 | Filesystem | One fixed profile; see the [admitted request profile](docs/request-profile.md). |
 | Terminal | `exec --tty`, auto-TTY exec and `ssh -t` get a canonical-mode terminal (line editing, ^C, ^D, window size). Raw mode, job control and full-screen programs don't work yet, and there's no SFTP. `sandbox connect` attaches to the main process without a terminal. See [terminal sessions](docs/security-model.md#terminal-sessions). |
+| Workloads | No setuid programs and no execution of files the workload writes. The Command Line Tools are on `PATH`; see [running workloads](docs/workloads.md). |
 | Accounts | At most 1,000 sandboxes over the life of an installation; see the [account lifetime limit](docs/operations.md#account-lifetime-limit). |
 
 ## Quick start
@@ -107,19 +108,20 @@ This runs `appsandbox-helper qualify`, then loads the driver and gateway LaunchA
 openshell --gateway appsandbox sandbox create --name demo \
     --from appsandbox:offline --policy deploy/native-policy.yaml \
     --detach --no-tty --no-auto-providers \
-    --label openshell.ai/sandbox-attachable=true \
-    --label openshell.ai/sandbox-attachable-workspace=default \
     -- /bin/sleep 3600
 openshell --gateway appsandbox sandbox exec demo --no-tty --no-login-shell -- /usr/bin/id
 ```
 
-`id` reports a UID in 62000..62999. The resource admission settings in `gateway.toml` require both labels. `sandbox stop`, `start` and `delete` work as usual.
+`id` reports a UID in 62000..62999. `sandbox stop`, `start` and `delete` work as usual.
+
+Labels are optional. The `required_labels` table in `gateway.toml` admits external resources, such as the volumes that the Docker and Podman drivers attach, not sandboxes, and this driver attaches none. Keep it equal to the driver's `--resource-admission-config`, because the gateway refuses a driver whose admission policy differs.
 
 ## Documentation
 
 - [Installation details](docs/install.md): what each quick start step does and checks.
 - [Admitted request profile](docs/request-profile.md): the one request shape the driver accepts.
-- [Operations](docs/operations.md): logs, host qualification, restarts, upgrade, uninstall, the account limit and performance.
+- [Running workloads](docs/workloads.md): files, toolchains, ports and other differences from a Linux sandbox.
+- [Operations](docs/operations.md): logs, host qualification, restarts, failed policy revisions, upgrade, uninstall, the account limit and performance.
 - [Security model](docs/security-model.md): who controls what, what each launch checks, and the accepted limitations.
 - [Development](docs/development.md): tests, CI, admitting a macOS major, and releases.
 

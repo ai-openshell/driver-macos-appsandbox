@@ -4,8 +4,8 @@
 SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 SPDX-License-Identifier: Apache-2.0
 
-Per-user LaunchAgent for the OpenShell v0.1.3 gateway with the App Sandbox
-compute driver. scripts/setup-operator.sh fills the @...@ placeholders. The
+Per-user LaunchAgent for the OpenShell gateway, built from the commit in
+UPSTREAM_REVISION, with the App Sandbox compute driver. scripts/setup-operator.sh fills the @...@ placeholders. The
 XDG variables keep the gateway database and state apart from any other local
 gateway. The log wrapper matches the driver agent's.
 -->

@@ -12,16 +12,20 @@ use std::{pin::Pin, sync::Arc};
 
 use futures::{Stream, StreamExt};
 use openshell_core::{
-    extension_protocol::{ExtensionFamily, extension_metadata, validate_gateway_metadata},
+    extension_protocol::{
+        COMPUTE_ISOLATION_BACKEND, COMPUTE_LAUNCH_AUTHENTICATION, ExtensionFamily,
+        extension_metadata, validate_gateway_metadata,
+    },
     proto::compute::v1::{
         AuthenticateSandboxRequest, AuthenticateSandboxResponse, CreateSandboxRequest,
         CreateSandboxResponse, DeleteSandboxRequest, DeleteSandboxResponse, DeleteWorkspaceRequest,
         DeleteWorkspaceResponse, DriverSandbox, EnsureWorkspaceRequest, EnsureWorkspaceResponse,
         GetCapabilitiesRequest, GetCapabilitiesResponse, GetSandboxRequest, GetSandboxResponse,
-        ListSandboxesRequest, ListSandboxesResponse, ResourceCapabilities, StartSandboxRequest,
-        StartSandboxResponse, StopSandboxRequest, StopSandboxResponse,
-        ValidateSandboxCreateRequest, ValidateSandboxCreateResponse, WatchSandboxesEvent,
-        WatchSandboxesRequest, compute_driver_server::ComputeDriver, watch_sandboxes_event,
+        IsolationBackendRegistration, ListSandboxesRequest, ListSandboxesResponse,
+        ResourceCapabilities, StartSandboxRequest, StartSandboxResponse, StopSandboxRequest,
+        StopSandboxResponse, ValidateSandboxCreateRequest, ValidateSandboxCreateResponse,
+        WatchSandboxesEvent, WatchSandboxesRequest, compute_driver_server::ComputeDriver,
+        watch_sandboxes_event,
     },
     resource_admission::{
         CONFIG_USED_LABEL, DriverAdmissionConfig, check_config_provenance,
@@ -31,6 +35,10 @@ use openshell_core::{
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
+
+/// The isolation backend every supervisor of this driver serves. The gateway
+/// selects it with `isolation_backend` in the driver's configuration.
+pub const ISOLATION_BACKEND: &str = "macos-appsandbox";
 
 /// Maximum pending observations per gateway watcher.
 ///
@@ -145,6 +153,20 @@ impl<R: RuntimeControl> AppSandboxComputeDriver<R> {
     }
 
     fn capabilities(&self) -> GetCapabilitiesResponse {
+        let mut extension = extension_metadata(
+            ExtensionFamily::Compute,
+            "openshell-driver-appsandbox",
+            env!("CARGO_PKG_VERSION"),
+            [
+                COMPUTE_LAUNCH_AUTHENTICATION.to_owned(),
+                COMPUTE_ISOLATION_BACKEND.to_owned(),
+            ],
+        );
+        // Every launch needs the gateway-signed credentials; the gateway
+        // refuses to start without a signing key instead of launching blind.
+        extension
+            .required_capabilities
+            .push(COMPUTE_LAUNCH_AUTHENTICATION.to_owned());
         GetCapabilitiesResponse {
             driver_name: "appsandbox".into(),
             driver_version: env!("CARGO_PKG_VERSION").into(),
@@ -155,17 +177,18 @@ impl<R: RuntimeControl> AppSandboxComputeDriver<R> {
             resource_capabilities: Some(ResourceCapabilities::default()),
             rootfs_tar_staging_dir: String::new(),
             rootfs_tar_max_bytes: 0,
-            extension: Some(extension_metadata(
-                ExtensionFamily::Compute,
-                "openshell-driver-appsandbox",
-                env!("CARGO_PKG_VERSION"),
-                std::iter::empty(),
-            )),
+            extension: Some(extension),
             resource_admission_policy: self.admission.acknowledgement(),
         }
     }
 
     async fn validate_create(&self, sandbox: &DriverSandbox) -> Result<(), Status> {
+        require_isolation_backend(
+            sandbox
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.isolation_backend.as_ref()),
+        )?;
         check_sandbox_driver_config(self.admission.allow_driver_config, sandbox)?;
         if sandbox
             .spec
@@ -269,6 +292,7 @@ impl<R: RuntimeControl> ComputeDriver for AppSandboxComputeDriver<R> {
     ) -> Result<Response<StartSandboxResponse>, Status> {
         let request = request.into_inner();
         require_identifier(&request.sandbox_id, &request.name)?;
+        require_isolation_backend(request.isolation_backend.as_ref())?;
         self.validate_start_provenance(&request).await?;
         let launched = self.runtime.start(request).await?;
         Ok(Response::new(StartSandboxResponse {
@@ -360,6 +384,26 @@ impl<R: RuntimeControl> ComputeDriver for AppSandboxComputeDriver<R> {
         require_workspace(&workspace)?;
         self.runtime.delete_workspace(workspace).await?;
         Ok(Response::new(DeleteWorkspaceResponse {}))
+    }
+}
+
+/// Require the gateway to select this driver's isolation backend.
+///
+/// Each supervisor serves the backend itself on a private socket in its own
+/// runtime directory, so the route in the gateway's registration is never
+/// dialed and its endpoint is not checked here.
+fn require_isolation_backend(
+    registration: Option<&IsolationBackendRegistration>,
+) -> Result<(), Status> {
+    match registration {
+        Some(registration) if registration.name == ISOLATION_BACKEND => Ok(()),
+        Some(registration) => Err(Status::failed_precondition(format!(
+            "the gateway selected isolation backend {:?}; this driver serves only {ISOLATION_BACKEND:?}",
+            registration.name
+        ))),
+        None => Err(Status::failed_precondition(format!(
+            "set isolation_backend = {ISOLATION_BACKEND:?} for this driver in the gateway configuration and register that backend"
+        ))),
     }
 }
 
@@ -535,6 +579,7 @@ mod tests {
                 }),
                 sandbox_token: "workload-bearer-test-fixture".into(),
                 launch_authentication: b"opaque-launch-test-fixture".to_vec(),
+                isolation_backend: Some(registration()),
                 ..Default::default()
             }),
             status: Some(DriverSandboxStatus {
@@ -546,6 +591,17 @@ mod tests {
                 ..Default::default()
             }),
             ..Default::default()
+        }
+    }
+
+    fn registration() -> IsolationBackendRegistration {
+        IsolationBackendRegistration {
+            name: ISOLATION_BACKEND.into(),
+            endpoint: Some(
+                openshell_core::proto::compute::v1::isolation_backend_registration::Endpoint::UnixSocketPath(
+                    "/var/empty/appsandbox-per-supervisor.sock".into(),
+                ),
+            ),
         }
     }
 
@@ -797,6 +853,7 @@ mod tests {
             generation_id: "generation-two".into(),
             launch_authentication: b"replacement-launch-test-fixture".to_vec(),
             expected_runtime_identity: "runtime-one".into(),
+            isolation_backend: Some(registration()),
         };
         let response = driver
             .start_sandbox(Request::new(request.clone()))

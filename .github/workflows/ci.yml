@@ -28,7 +28,7 @@ jobs:
       - name: Install Rust 1.95.0
         run: rustup toolchain install 1.95.0 --profile minimal --component rustfmt,clippy
 
-      # prepare-upstream.sh reads the pinned commit (OpenShell v0.1.3) from a local repository.
+      # prepare-upstream.sh reads the pinned OpenShell commit from a local repository.
       - name: Fetch the pinned OpenShell commit
         run: |
           git init -q "$RUNNER_TEMP/OpenShell"

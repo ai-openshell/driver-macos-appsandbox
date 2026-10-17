@@ -15,7 +15,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use openshell_core::{
-    jwt::{SandboxLaunchAuthentication, SupervisorAuthBundle},
+    jwt::{SandboxLaunchAuthentication, SessionVerificationKey, SupervisorAuthBundle},
     proto::{
         compute::v1::{DriverFenceEvidence, ResolvedWorkloadIdentity},
         sandbox::v1::SandboxPolicy,
@@ -77,8 +77,11 @@ const LEASE_VERSION: u32 = 2;
 const DARWIN_SOCKET_PATH_BYTES: usize = 104;
 /// The helper never reads configuration from an operator-selected path.
 pub const CONFIG_PATH: &str = "/Library/Application Support/OpenShellAppSandbox/helper.json";
-/// Launch document format; version 3 added `mode`.
-pub const LAUNCH_VERSION: u32 = 3;
+/// Launch document format; version 3 added `mode`, version 4 `gateway`.
+pub const LAUNCH_VERSION: u32 = 4;
+/// The supervisor serves its isolation backend on this socket in its private
+/// runtime directory, next to the health and SSH sockets.
+pub const BACKEND_SOCKET_NAME: &str = "backend.sock";
 /// Control socket requests never name it; its lease file is
 /// `leases/host-qualification.json`.
 pub use crate::descriptor::QUALIFICATION_ID;
@@ -166,6 +169,9 @@ pub struct SupervisorLaunchConfig {
     pub main_exit_marker: PathBuf,
     pub descriptor: NativeDescriptor,
     pub auth_bundle: SupervisorAuthBundle,
+    /// Keys that verify the supervisor's Sandbox Protocol bearer. Present only
+    /// for a sandbox launch; qualification never contacts the gateway.
+    pub gateway: Option<GatewayVerification>,
     pub tls_ca: Option<PathBuf>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
@@ -174,6 +180,18 @@ pub struct SupervisorLaunchConfig {
     pub ocsf_schema: String,
     pub log_level: String,
     pub cleanup: HelperCleanupConfig,
+}
+
+/// Gateway identity and public keys from the launch authentication.
+///
+/// The supervisor's isolation backend verifies the Sandbox Protocol bearer
+/// with them. They are public, but they still travel only in the protected
+/// launch document, so nothing else can substitute its own gateway.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayVerification {
+    pub gateway_id: String,
+    pub verification_keys: Vec<SessionVerificationKey>,
 }
 
 /// What the helper launched a supervisor to do.
@@ -1257,9 +1275,8 @@ struct Lease {
     phase: Phase,
     generation: String,
     generations: BTreeSet<String>,
-    // Credential epoch of the launch that consumed `generation`. OpenShell
-    // v0.1.3 restarts a stopped sandbox with the same generation and a higher
-    // epoch. Zero in leases written before epochs were tracked.
+    // Credential epoch of the launch that consumed `generation`. The gateway
+    // restarts a stopped sandbox with the same generation and a higher epoch. Zero in leases written before epochs were tracked.
     #[serde(default)]
     launch_epoch: u64,
     // The supervisor of `generation` passed the cleanup assurance challenge
@@ -3523,6 +3540,7 @@ fn qualification_bundle(generation: &str) -> Result<SupervisorAuthBundle, Status
         sandbox_token: placeholder()?,
         sandbox_expires_at: 0,
         ssh_host_private_key: None,
+        ocsf_otlp_headers: None,
     })
 }
 
@@ -4127,6 +4145,10 @@ impl Engine {
             lease,
             request,
             authentication.supervisor,
+            Some(GatewayVerification {
+                gateway_id: authentication.gateway_id,
+                verification_keys: authentication.verification_keys,
+            }),
             request_digest,
             policy_yaml.as_bytes(),
             LaunchQualification::Passed(qualified, receipt),
@@ -4141,6 +4163,7 @@ impl Engine {
         mut lease: Lease,
         request: HostLaunchRequest,
         bundle: SupervisorAuthBundle,
+        gateway: Option<GatewayVerification>,
         request_digest: String,
         policy: &[u8],
         qualification: LaunchQualification<'_>,
@@ -4196,7 +4219,7 @@ impl Engine {
         persist(&self.config, &lease)?;
         self.leases.insert(lease.sandbox_id.clone(), lease.clone());
         log_step(&target.sandbox_id, "persist generation", step);
-        match self.start_process(&mut lease, request, bundle, policy, qualification) {
+        match self.start_process(&mut lease, request, bundle, gateway, policy, qualification) {
             Ok(process) => {
                 self.live.insert(lease.sandbox_id.clone(), process);
                 lease.phase = Phase::Running;
@@ -4282,6 +4305,7 @@ impl Engine {
                 lease,
                 request,
                 bundle,
+                None,
                 request_digest,
                 policy.as_bytes(),
                 LaunchQualification::Measure(inputs),
@@ -4325,6 +4349,7 @@ impl Engine {
         lease: &mut Lease,
         request: HostLaunchRequest,
         bundle: SupervisorAuthBundle,
+        gateway: Option<GatewayVerification>,
         policy: &[u8],
         qualification: LaunchQualification<'_>,
     ) -> Result<LiveProcess, Status> {
@@ -4456,6 +4481,7 @@ impl Engine {
             main_exit_marker: runtime_paths.main_exit,
             descriptor: descriptor.clone(),
             auth_bundle: bundle,
+            gateway,
             tls_ca: tls.next(),
             tls_cert: tls.next(),
             tls_key: tls.next(),
@@ -5051,6 +5077,9 @@ fn supervisor_runtime_paths(runtime: &Path) -> Result<SupervisorRuntimePaths, St
     };
     check_socket_path(&paths.ssh)?;
     check_socket_path(&paths.health)?;
+    // The supervisor derives its backend socket from the health socket's
+    // directory. Check it here so a too-long path fails before launch.
+    check_socket_path(&runtime.join(BACKEND_SOCKET_NAME))?;
     Ok(paths)
 }
 fn chown_owned_directory(path: &Path, uid: u32, gid: u32) -> Result<(), Status> {
@@ -6077,6 +6106,7 @@ pub fn launch_child() -> Result<(), Status> {
         .ok_or_else(|| Status::permission_denied("launch lease lacks measured cleanup"))?;
     if launch.version != LAUNCH_VERSION
         || (launch.mode == LaunchMode::Qualify) != (launch.sandbox_id == QUALIFICATION_ID)
+        || (launch.mode == LaunchMode::Qualify) != launch.gateway.is_none()
         || launch.task_access_proof_sha256.is_some()
         || !launch.system_taskgated_authenticated
         || lease.phase != Phase::Launching
@@ -8050,10 +8080,13 @@ mod tests {
         assert_eq!(CONTROL_SOCKET.len(), 40);
         assert_eq!(paths.ssh.as_os_str().as_encoded_bytes().len(), 86);
         assert_eq!(paths.health.as_os_str().as_encoded_bytes().len(), 89);
+        let backend = directory.join(BACKEND_SOCKET_NAME);
+        assert_eq!(backend.as_os_str().as_encoded_bytes().len(), 90);
         for path in [
             Path::new(CONTROL_SOCKET),
             paths.ssh.as_path(),
             paths.health.as_path(),
+            backend.as_path(),
         ] {
             assert!(path.as_os_str().as_encoded_bytes().len() < DARWIN_SOCKET_PATH_BYTES);
             check_socket_path(path)?;

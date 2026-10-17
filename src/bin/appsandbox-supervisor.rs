@@ -4,8 +4,10 @@
 //! Runs the upstream supervisor under a dedicated macOS account.
 //!
 //! The privileged helper passes a protected launch document, an immutable root
-//! proof, and a liveness pipe. Workload commands reach only the native backend's
-//! signed App Sandbox runner; this executable never invokes a host shell.
+//! proof, and a liveness pipe. This process serves the App Sandbox isolation
+//! backend on a private socket and runs the upstream supervisor against it as
+//! a registered backend. Workload commands reach only the backend's signed App
+//! Sandbox runner; this executable never invokes a host shell.
 
 #[cfg(target_os = "macos")]
 mod platform {
@@ -19,8 +21,10 @@ mod platform {
 
     use clap::Parser;
     use miette::{IntoDiagnostic as _, Result, WrapErr as _, miette};
+    use openshell_core::isolation_registration::SandboxTransport;
     use openshell_core::sandbox_env;
-    use openshell_driver_appsandbox::backend::{AppSandboxBackendFactory, qualify_host};
+    use openshell_driver_appsandbox::backend::qualify_host;
+    use openshell_driver_appsandbox::boundary::{self, AppSandboxBoundary, BoundaryInputs};
     use openshell_driver_appsandbox::descriptor::BACKEND_NAME;
     use openshell_driver_appsandbox::helper::{
         self, LAUNCH_VERSION, LaunchMode, QualificationReport, SupervisorLaunchConfig,
@@ -34,8 +38,13 @@ mod platform {
     use openshell_driver_appsandbox::uid::{
         DedicatedUid, kill_own_uid_peers, verify_current_credentials,
     };
+    use openshell_isolation_interface::contract::BackendDescriptor;
     use openshell_ocsf::{OcsfJsonlLayer, OcsfShorthandLayer};
+    use openshell_sandbox_backend::boundary_protocol::{
+        SandboxTlsClientConfig, generate_sandbox_tls_material,
+    };
     use openshell_supervisor::SandboxRunConfig;
+    use openshell_supervisor::backend_setup::{BackendRegistration, BackendRegistrations};
     use openshell_supervisor_network::upstream_proxy::UpstreamProxyArgs;
     use tracing_subscriber::filter::LevelFilter;
     use tracing_subscriber::{
@@ -344,16 +353,23 @@ mod platform {
         verify_current_credentials(uid, config.expected_gid).into_diagnostic()?;
         validate_parent(config)?;
         validate_cleanup_source(config)?;
-        for path in [&config.health_socket_path, &config.main_exit_marker] {
+        for path in [
+            &config.health_socket_path,
+            &config.main_exit_marker,
+            &backend_socket(config)?,
+        ] {
             runtime_output(path, config.expected_uid, config.expected_gid)?;
         }
         match launch_mode(config) {
             // Qualification never contacts the gateway, so it gets no credentials.
             LaunchMode::Qualify => {
-                if config.tls_ca.is_some() || config.tls_cert.is_some() || config.tls_key.is_some()
+                if config.tls_ca.is_some()
+                    || config.tls_cert.is_some()
+                    || config.tls_key.is_some()
+                    || config.gateway.is_some()
                 {
                     return Err(miette!(
-                        "host qualification must not receive gateway mTLS files"
+                        "host qualification must not receive gateway credentials"
                     ));
                 }
             }
@@ -394,6 +410,11 @@ mod platform {
             .auth_bundle
             .validate()
             .map_err(|_| miette!("invalid supervisor authentication bundle"))?;
+        if config.gateway.as_ref().is_none_or(|gateway| {
+            gateway.gateway_id.is_empty() || gateway.verification_keys.is_empty()
+        }) {
+            return Err(miette!("sandbox launch has no gateway verification keys"));
+        }
         for path in [&config.tls_ca, &config.tls_cert, &config.tls_key] {
             let path = path
                 .as_ref()
@@ -444,6 +465,12 @@ mod platform {
             if let Some(name) = &config.tls_server_name {
                 std::env::set_var(sandbox_env::GATEWAY_TLS_SERVER_NAME, name);
             }
+            // The supervisor's proxy writes its CA here instead of
+            // /etc/openshell-tls. The workload has no network, so nothing
+            // ever trusts this CA, but a failed write is logged as an error.
+            if let Some(runtime) = config.health_socket_path.parent() {
+                std::env::set_var(sandbox_env::PROXY_TLS_DIR, runtime.join("proxy-tls"));
+            }
         }
     }
 
@@ -471,6 +498,16 @@ mod platform {
             }
         }
         Ok(())
+    }
+
+    /// The isolation backend listens next to the health socket, in the
+    /// runtime directory that only this account can enter.
+    fn backend_socket(config: &SupervisorLaunchConfig) -> Result<std::path::PathBuf> {
+        config
+            .health_socket_path
+            .parent()
+            .map(boundary::socket_path)
+            .ok_or_else(|| miette!("supervisor health socket has no runtime directory"))
     }
 
     fn path_string(path: Option<std::path::PathBuf>) -> Result<Option<String>> {
@@ -547,31 +584,50 @@ mod platform {
         launch_proof: AuthenticatedNativeLaunchProof,
     ) -> Result<i32> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let descriptor = config
-            .descriptor
-            .encode()
-            .map_err(|error| miette!(error.to_string()))?;
-        let collector = preflight_collector(&config, &launch_proof)?;
-        let factory = AppSandboxBackendFactory::new(
-            config.descriptor.clone(),
-            config.operator_uid,
-            collector,
-            launch_proof,
-        )
-        .map_err(|error| miette!(error.to_string()))?;
-        let metadata = factory
-            .launch_identity(&descriptor)
-            .map_err(|error| miette!(error.to_string()))?;
-        if metadata.sandbox_id != config.sandbox_id
-            || metadata.session_id != config.auth_bundle.session_id
-            || metadata.generation != config.auth_bundle.runtime_generation.as_str()
-            || metadata.workload_identity.uid != config.expected_uid
-            || metadata.workload_identity.gid != config.expected_gid
+        if config.descriptor.sandbox_id != config.sandbox_id
+            || config.descriptor.uid != config.expected_uid
+            || config.descriptor.gid != config.expected_gid
         {
             return Err(miette!(
                 "native descriptor does not match the authenticated launch"
             ));
         }
+        let gateway = config
+            .gateway
+            .clone()
+            .ok_or_else(|| miette!("sandbox launch has no gateway verification keys"))?;
+        let boundary = AppSandboxBoundary::new(BoundaryInputs {
+            descriptor: config.descriptor.clone(),
+            operator_uid: config.operator_uid,
+            collector: preflight_collector(&config, &launch_proof)?,
+            launch_proof,
+            auth: config.auth_bundle.clone(),
+            gateway,
+        })
+        .map_err(|error| miette!(error.to_string()))?;
+        // The supervisor reaches this process's backend like any registered
+        // one: over a TLS socket whose identity exists only for this launch.
+        let socket = backend_socket(&config)?;
+        let tls = generate_sandbox_tls_material(config.auth_bundle.session_id)
+            .map_err(|error| miette!(error.to_string()))?;
+        let server = boundary
+            .serve(&socket, &tls)
+            .map_err(|error| miette!(error.to_string()))?;
+        let setup = BackendRegistrations {
+            backends: vec![BackendRegistration {
+                name: BACKEND_NAME.to_owned(),
+                endpoint: SandboxTransport::Unix {
+                    socket_path: socket,
+                },
+            }],
+        }
+        .resolve(
+            BACKEND_NAME,
+            boundary.delegated_launch(SandboxTlsClientConfig {
+                server_name: tls.server_name.clone(),
+                trust_anchor_pem: tls.trust_anchor_pem.clone(),
+            }),
+        )?;
         let _ = openshell_core::grpc_client::install_supervisor_auth_bundle(&config.auth_bundle)?;
         tokio::spawn(report_gateway_attachment(
             config.health_socket_path.clone(),
@@ -606,8 +662,8 @@ mod platform {
             .with(push_layer)
             .try_init()
             .into_diagnostic()?;
-        openshell_supervisor::run_sandbox_with_backend(
-            &factory,
+        let result = openshell_supervisor::run_sandbox_with_backend(
+            &setup,
             SandboxRunConfig {
                 command: config.command,
                 workdir: Some(config.workdir),
@@ -633,13 +689,19 @@ mod platform {
                     proxy_connect_by_hostname: false,
                     proxy_ca_bundle: None,
                 },
-                backend_descriptor: descriptor,
+                additional_ca_bundle: None,
+                backend_descriptor: BackendDescriptor {
+                    backend_name: BACKEND_NAME.to_owned(),
+                    payload: boundary.driver_descriptor().to_vec(),
+                },
                 auth_bundle: config.auth_bundle,
                 admitted_isolation_backend: Some(BACKEND_NAME.to_owned()),
                 main_exit_marker: Some(config.main_exit_marker),
             },
         )
-        .await
+        .await;
+        server.abort();
+        result
     }
 
     /// The upstream supervisor binds its readiness socket only once its

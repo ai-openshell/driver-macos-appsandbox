@@ -1192,7 +1192,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2146,6 +2146,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79"
 
 [[package]]
+name = "memoffset"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
+dependencies = [
+ "autocfg",
+]
+
+[[package]]
+name = "metrics"
+version = "0.24.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89550ee9f79e88fef3119de263694973a8adb26c21d75322164fb8c493039fe2"
+dependencies = [
+ "portable-atomic",
+ "rapidhash",
+]
+
+[[package]]
 name = "miette"
 version = "7.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2258,6 +2277,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -2473,6 +2493,7 @@ dependencies = [
  "openshell-isolation-interface",
  "openshell-ocsf",
  "openshell-policy",
+ "openshell-sandbox-backend",
  "openshell-supervisor",
  "openshell-supervisor-network",
  "openshell-supervisor-process",
@@ -2480,13 +2501,16 @@ dependencies = [
  "prost",
  "prost-types",
  "quick-xml",
+ "rcgen",
  "rustls",
+ "rustls-pemfile",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tonic",
  "tracing",
@@ -2510,14 +2534,10 @@ dependencies = [
 name = "openshell-isolation-interface"
 version = "0.0.0"
 dependencies = [
- "async-trait",
- "libc",
  "openshell-core",
- "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "socket2",
  "tokio",
 ]
 
@@ -2540,10 +2560,14 @@ version = "0.0.0"
 dependencies = [
  "futures",
  "http 1.4.0",
+ "metrics",
+ "openshell-ocsf",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "serde_json",
  "thiserror 2.0.20",
+ "tokio",
  "tonic",
  "tower-http",
  "tracing",
@@ -2581,12 +2605,13 @@ name = "openshell-sandbox-backend"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "hyper-util",
  "libc",
  "openshell-core",
  "openshell-isolation-interface",
  "prost",
- "protoc-bin-vendored",
+ "prost-types",
  "rcgen",
  "rustix",
  "rustls",
@@ -2599,9 +2624,9 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-stream",
+ "tokio-util",
  "tonic",
  "tonic-prost",
- "tonic-prost-build",
  "tower",
  "tracing",
  "uuid",
@@ -2634,6 +2659,7 @@ dependencies = [
  "serde_json",
  "socket2",
  "tempfile",
+ "thiserror 2.0.20",
  "tokio",
  "tonic",
  "tracing",
@@ -2693,6 +2719,7 @@ dependencies = [
  "ipnet",
  "libc",
  "miette",
+ "nix 0.29.0",
  "noyalib",
  "openshell-binary-identity",
  "openshell-core",
@@ -2700,6 +2727,7 @@ dependencies = [
  "openshell-ocsf",
  "openshell-policy",
  "openshell-policy-schema",
+ "openshell-sandbox-backend",
  "openshell-supervisor-middleware",
  "prost-types",
  "rcgen",
@@ -2717,6 +2745,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tokio-rustls",
+ "tonic",
  "tower-mcp-types",
  "tracing",
  "uuid",
@@ -2733,12 +2762,13 @@ dependencies = [
  "hex",
  "libc",
  "miette",
- "nix 0.29.0",
  "openshell-core",
  "openshell-isolation-interface",
  "openshell-ocsf",
+ "openshell-sandbox-backend",
  "rand 0.10.2",
  "russh",
+ "rustix",
  "serde_json",
  "sha2 0.10.9",
  "tokio",
@@ -3473,6 +3503,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
+name = "rapidhash"
+version = "4.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5da7e78a036ce858e8d55b7e7dc8ba3a88b78350fd2155d3591bbd966b58589e"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "rcgen"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3809,7 +3848,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4468,7 +4507,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4676,6 +4715,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bytes",
+ "flate2",
  "h2",
  "http 1.4.0",
  "http-body 1.0.1",
@@ -5200,7 +5240,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

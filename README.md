@@ -2,7 +2,7 @@
 
 # OpenShell App Sandbox driver for macOS
 
-An out-of-tree [OpenShell](https://github.com/NVIDIA/OpenShell) compute driver that runs native macOS workloads in App Sandbox. Each sandbox runs under its own dedicated macOS account. You use it through the stock `openshell` CLI and `openshell-gateway` from OpenShell v0.1.3.
+An out-of-tree [OpenShell](https://github.com/NVIDIA/OpenShell) compute driver that runs native macOS workloads in App Sandbox. Each sandbox runs under its own dedicated macOS account. You use it through the stock `openshell` CLI and `openshell-gateway`, built from the OpenShell commit in `UPSTREAM_REVISION`.
 
 There's no VM and no Linux guest. Workloads are Mach-O processes on the host's Darwin kernel, so they can use Darwin APIs and Apple toolchains. App Sandbox shares that kernel and the platform services with the host, so it isn't a VM's kernel boundary.
 
@@ -12,14 +12,14 @@ There's no VM and no Linux guest. Workloads are Mach-O processes on the host's D
 |---|---|---|
 | Driver, `openshell-driver-appsandbox` | You, the operator, from a LaunchAgent | Serves the gateway over a private Unix socket. |
 | Helper, `appsandbox-helper` | Root, as a LaunchDaemon | Creates a hidden account `_osasbNNNNN` with a UID in 62000..62999 for each sandbox, and starts the supervisor under it. |
-| Supervisor, `appsandbox-supervisor` | The sandbox account | OpenShell's v0.1.3 supervisor with the two patches in `patches/`. They let an out-of-tree isolation backend compose with the supervisor and add an explicit network-disabled mode. They're proposed upstream; until they land, the driver needs this patched build. |
+| Supervisor, `appsandbox-supervisor` | The sandbox account | OpenShell's unmodified supervisor, plus the App Sandbox isolation backend it drives over OpenShell's isolation backend protocol. Both run in this one process: the backend listens on a private TLS socket in the account's runtime directory, and the supervisor reaches it as a registered backend named `macos-appsandbox`. |
 | Runner, `AppSandboxRunner.app` | The sandbox account, in App Sandbox | Starts every workload command. It's a signed App Sandbox app. |
 
 ## Status and support
 
 | Area | Support |
 |---|---|
-| macOS | 26 on Apple silicon. Any macOS 26 build that passes [host qualification](docs/operations.md#host-qualification) is admitted, but only 26.7.1 (25G241) has run the lifecycle live. macOS 14 and 15 aren't admitted until [CI](docs/development.md#ci) qualifies them. Intel Macs aren't supported. |
+| macOS | 26 on Apple silicon. Any macOS 26 build that passes [host qualification](docs/operations.md#host-qualification) is admitted, but only 26.7.1 (25G241) has run the lifecycle live, and only with the earlier OpenShell v0.1.3 integration. The isolation backend protocol is covered by tests against the upstream client, not yet by a live run. macOS 14 and 15 aren't admitted until [CI](docs/development.md#ci) qualifies them. Intel Macs aren't supported. |
 | Network | Offline only. Workload networking is disabled. |
 | Filesystem | One fixed profile; see the [admitted request profile](docs/request-profile.md). |
 | Terminal | `exec --tty`, auto-TTY exec and `ssh -t` get a canonical-mode terminal (line editing, ^C, ^D, window size). Raw mode, job control and full-screen programs don't work yet, and there's no SFTP. `sandbox connect` attaches to the main process without a terminal. See [terminal sessions](docs/security-model.md#terminal-sessions). |
@@ -34,8 +34,8 @@ There's no VM and no Linux guest. Workloads are Mach-O processes on the host's D
 - An administrator with `sudo` who can grant the helper [Full Disk Access](docs/install.md#full-disk-access) in System Settings, or an MDM privacy profile that grants it. Without it, no sandbox account can be deleted.
 - Command Line Tools (`xcode-select --install`) and uv.
 - Rust 1.95.0 through rustup, as pinned in `rust-toolchain.toml`: `rustup toolchain install 1.95.0`. The build scripts never install a toolchain.
-- For a source build, a Git clone of OpenShell that contains v0.1.3 (commit `e1f3c82`, see `UPSTREAM_REVISION`).
-- The OpenShell v0.1.3 `openshell` and `openshell-gateway` binaries on `PATH`, from the `openshell-aarch64-apple-darwin.tar.gz` and `openshell-gateway-aarch64-apple-darwin.tar.gz` release assets.
+- A Git clone of OpenShell that contains the commit in `UPSTREAM_REVISION`.
+- The `openshell` and `openshell-gateway` binaries built from that commit, as in step 1. No OpenShell release has the isolation backend protocol this driver uses yet, so release binaries don't work with it.
 - The Directory Services names `_osasb*` and UIDs and GIDs 62000..62999, reserved for the helper. No administrator, MDM or other root program may change them while the helper or its leases exist. A collision fails without repair.
 
 Qualification checks SIP, the sealed volume and Full Disk Access. Run every step as the operator from a checkout of this repository, unless it uses `sudo`.
@@ -45,14 +45,17 @@ Qualification checks SIP, the sealed volume and Full Disk Access. Run every step
 From source:
 
 ```bash
-git clone --branch v0.1.3 https://github.com/NVIDIA/OpenShell ../OpenShell
+git clone https://github.com/NVIDIA/OpenShell ../OpenShell
 ./scripts/build-driver.sh --local-repo ../OpenShell --target-dir "$PWD/target" --release
 ./build-runner.sh --runtime-dir "$PWD/target/release" --output-dir "$PWD/build/candidate"
+cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell/Cargo.toml \
+    --target-dir "$PWD/target/openshell" -p openshell-cli -p openshell-gateway
+export PATH="$PWD/target/openshell/release:$PATH"
 ```
 
-`build-runner.sh` prints the candidate's manifest SHA-256. Keep it for step 3.
+`build-runner.sh` prints the candidate's manifest SHA-256. Keep it for step 3. The last command builds the CLI and gateway from the same verified snapshot as the supervisor.
 
-From a release, download with `gh` or `curl`, as you do the OpenShell binaries, because a browser quarantines the files. Then check the checksum and where the files came from:
+From a release, download with `gh` or `curl`, because a browser quarantines the files. Then check the checksum and where the files came from:
 
 ```bash
 gh release download v0.1.0 --repo NVIDIA-dev/openshell-driver-appsandbox
@@ -121,7 +124,7 @@ Labels are optional. The `required_labels` table in `gateway.toml` admits extern
 - [Installation details](docs/install.md): what each quick start step does and checks.
 - [Admitted request profile](docs/request-profile.md): the one request shape the driver accepts.
 - [Running workloads](docs/workloads.md): files, toolchains, ports and other differences from a Linux sandbox.
-- [Operations](docs/operations.md): logs, host qualification, restarts, failed policy revisions, upgrade, uninstall, the account limit and performance.
+- [Operations](docs/operations.md): logs, host qualification, restarts, policy revisions, upgrade, uninstall, the account limit and performance.
 - [Security model](docs/security-model.md): who controls what, what each launch checks, and the accepted limitations.
 - [Development](docs/development.md): tests, CI, admitting a macOS major, and releases.
 

@@ -6,15 +6,15 @@ This file records notable changes for each release. Release tags are `v<version>
 
 ## 0.1.0 (unreleased)
 
-The first public release. It builds against OpenShell v0.1.3 (`e1f3c82caa3ed3b65de22889ae7ef32a774878ef`) with the patches in `patches/`, and works with the stock v0.1.3 `openshell` CLI and `openshell-gateway`.
+The first public release. It builds against OpenShell `b58e24c9dabd6d4bcf2b7186592d3ad50646541b` from `main`, without patches, and works with the `openshell` CLI and `openshell-gateway` built from that commit. No OpenShell release has the isolation backend protocol yet.
 
 ### Added
 
-- The `openshell-driver-appsandbox` compute driver, the root `appsandbox-helper` and the patched `appsandbox-supervisor`, with the signed App Sandbox runner and the assurance probes.
+- The `openshell-driver-appsandbox` compute driver, the root `appsandbox-helper` and `appsandbox-supervisor`, with the signed App Sandbox runner and the assurance probes. The supervisor runs OpenShell's unmodified supervisor against the `macos-appsandbox` isolation backend, which it serves itself over OpenShell's `IsolationBackend` and `SandboxProtocol` services on a private TLS socket.
 - Once-per-host qualification, rerun when the helper starts, when host inputs change or on `appsandbox-helper qualify`. Each launch checks a per-sandbox subset bound to the qualification record.
 - Support for macOS 26 on Apple silicon. Only 26.7.1 (25G241) has run the lifecycle live. The `unqualified-macos-majors` Cargo feature also admits macOS 14 and 15, for CI qualification only.
 - `scripts/helper-admin.sh` to install, upgrade and uninstall the helper LaunchDaemon, and `scripts/setup-operator.sh` with the `deploy/` templates for the gateway and driver LaunchAgents.
-- Build scripts that pin Rust 1.95.0 and the patched upstream snapshot, and `scripts/test.sh` for the tests that need no root.
+- Build scripts that pin Rust 1.95.0 and the verified upstream snapshot, and `scripts/test.sh` for the tests that need no root.
 - A CI workflow, a nightly macOS e2e workflow on macOS 14, 15 and 26, and a tag workflow that, like OpenShell's, uploads an ad hoc signed draft release with SHA-256 checksums and build provenance attestations. `scripts/sign-and-notarize.sh` prepares a Developer ID signed, notarized candidate for later use.
 - Terminal exec sessions (`exec --tty`, auto-TTY exec, `ssh -t`): the supervisor allocates a fresh pseudo-terminal, the runner checks it in a new `exec-tty` mode, and cleanup also kills the terminal's session. The workload gets a canonical-mode terminal; raw mode and job control need a profile change that is still under design.
 
@@ -27,5 +27,6 @@ The first public release. It builds against OpenShell v0.1.3 (`e1f3c82caa3ed3b65
 
 ### Open questions
 
+- The lifecycle ran live only with the earlier OpenShell v0.1.3 integration. The isolation backend is tested against the upstream client for transport, authentication, attach admission and process I/O, but attach, confirm and start haven't run live as a dedicated account against the pinned gateway.
 - macOS 14 and 15 still need a passing CI qualification and a reviewed `application.sb`.
 - Notarization may reject the private `com.apple.security.temporary-exception.sbpl` entitlement in `strict-runner-entitlements.plist`, and the hardened runtime may change the native probe results. Both matter only for a Developer ID signed release.

@@ -1,48 +1,31 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Native App Sandbox lifecycle behind OpenShell's isolation interfaces.
+//! Native App Sandbox evidence and confirmation checks.
 //!
-//! The helper owns account allocation and the supervisor's lifetime. This
-//! backend owns confirmation and command admission. No workload may start
-//! until a trusted live collector establishes the fixed native profile,
-//! disabled networking, and independently monitored account cleanup.
+//! The helper owns account allocation and the supervisor's lifetime; the
+//! isolation backend in [`crate::boundary`] owns confirmation and command
+//! admission. No workload may start until a trusted live collector establishes
+//! the fixed native profile, disabled networking, and independently monitored
+//! account cleanup.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use async_trait::async_trait;
-use openshell_core::grpc_client::ProviderEnvironmentResult;
-use openshell_core::jwt::SessionBearerTokenSlot;
 use openshell_core::policy::{LandlockCompatibility, NetworkMode};
-use openshell_core::provider_credentials::ProviderCredentialState;
-use openshell_isolation_interface::contract::{
-    BackendDescriptor, BackendError, BoundBoundary, BoundaryConfirmation, BoundaryDuplexStream,
-    BoundaryExec, BoundaryLoopbackConnector, BoundaryProcess, BoundaryProperties,
-    ConfirmedBoundary, EnforcedProperty, ExecSpec, IsolationBackend, LoopbackTarget,
-    NetworkEnforcementMode, NetworkMediationSource, OuterFenceGuarantee, OuterFenceGuarantees,
-    PendingDnsQuery, PendingTcpOpen, ReadyBoundary, RunningBoundary, SandboxContext,
-    VerifiedBackendDescriptor,
-};
-use openshell_supervisor::backend_setup::{
-    BackendServices, BackendSetup, LaunchIdentity, PreparedBackend, SupervisorPolicyAdmission,
-};
+use openshell_isolation_interface::contract::BackendError;
 use serde::{Deserialize, Serialize};
 
 use crate::descriptor::{
-    BACKEND_NAME, NATIVE_READ_ONLY_ROOTS, NATIVE_READ_WRITE_ROOTS, NativeDescriptor, sha256_hex,
-    validate_offline_policy,
+    NATIVE_READ_ONLY_ROOTS, NATIVE_READ_WRITE_ROOTS, NativeDescriptor, sha256_hex,
 };
 pub use crate::descriptor::{
     NativeAssuranceHashes, NativeInheritEntitlements, NativeMainEntitlements, NativeProfileIdentity,
 };
 use crate::helper::{CleanupReceipt, ProcessIdentity, WatcherProof};
 use crate::launch_proof::AuthenticatedNativeLaunchProof;
-use crate::process::{NativeExecutor, NativeLaunchConfig};
-use crate::uid::{self, CallerHandling, DedicatedUid};
+use crate::uid;
 
 /// Raw result emitted by the signed app or its same-account positive control.
 /// Zero means the operation succeeded; only EPERM/EACCES establish denial.
@@ -759,184 +742,64 @@ fn confirmation_error(message: impl Into<String>) -> BackendError {
     BackendError::Confirm(message.into())
 }
 
-struct OfflineAdmission;
-
-impl SupervisorPolicyAdmission for OfflineAdmission {
-    fn validate_policy(
-        &self,
-        policy: &openshell_core::proto::SandboxPolicy,
-    ) -> Result<(), BackendError> {
-        validate_offline_policy(policy)
-    }
-
-    fn validate_provider_environment(
-        &self,
-        provider: &ProviderEnvironmentResult,
-    ) -> Result<(), BackendError> {
-        if !provider.environment.is_empty()
-            || !provider.dynamic_credentials.is_empty()
-            || !provider.static_credential_bindings.is_empty()
-            || !provider.credential_expires_at_ms.is_empty()
-            || !provider.non_secret_environment_keys.is_empty()
-        {
-            return Err(BackendError::Unsupported(
-                "offline App Sandbox does not accept provider credentials or environment"
-                    .to_owned(),
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// Fixed native composition for the shared OpenShell supervisor.
-pub struct AppSandboxBackendFactory {
-    descriptor: NativeDescriptor,
+/// Collect and check this launch's evidence before the workload may start.
+///
+/// The collector measures this account, descriptor and supervisor against the
+/// host-qualification record the descriptor names. The result is the audit
+/// evidence that the confirmation carries.
+///
+/// # Errors
+///
+/// Returns the first collection or validation failure.
+pub async fn confirm_launch(
+    collector: &dyn NativePreflightCollector,
+    descriptor: &NativeDescriptor,
     operator_uid: u32,
-    collector: Arc<dyn NativePreflightCollector>,
-    launch_proof: AuthenticatedNativeLaunchProof,
+    launch_proof: &AuthenticatedNativeLaunchProof,
+) -> Result<NativeLaunchEvidence, BackendError> {
+    let evidence = collector.collect_launch(descriptor).await?;
+    let step = std::time::Instant::now();
+    evidence.validate(descriptor, launch_proof)?;
+    descriptor.validate(operator_uid)?;
+    evidence.validate_live_supervisor()?;
+    tracing::info!(
+        step = "validate launch evidence",
+        elapsed_ms = u64::try_from(step.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "confirm step"
+    );
+    Ok(evidence)
 }
 
-impl AppSandboxBackendFactory {
-    /// Construct from inputs authenticated independently by the root launcher.
-    pub fn new(
-        descriptor: NativeDescriptor,
-        operator_uid: u32,
-        collector: Arc<dyn NativePreflightCollector>,
-        launch_proof: AuthenticatedNativeLaunchProof,
-    ) -> Result<Self, BackendError> {
-        descriptor.validate(operator_uid)?;
-        launch_proof.validate_descriptor(&descriptor)?;
-        Ok(Self {
-            descriptor,
-            operator_uid,
-            collector,
-            launch_proof,
-        })
-    }
-
-    fn checked_descriptor(
-        &self,
-        envelope: &BackendDescriptor,
-    ) -> Result<NativeDescriptor, BackendError> {
-        let descriptor = NativeDescriptor::decode(envelope)?;
-        descriptor.validate(self.operator_uid)?;
-        if descriptor != self.descriptor {
-            return Err(BackendError::Descriptor(
-                "native descriptor differs from authenticated launcher inputs".to_owned(),
-            ));
-        }
-        Ok(descriptor)
-    }
-
-    /// Decode the launch coordinates the shared supervisor binds to admission.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the descriptor differs from the authenticated inputs.
-    pub fn launch_identity(
-        &self,
-        envelope: &BackendDescriptor,
-    ) -> Result<LaunchIdentity, BackendError> {
-        let descriptor = self.checked_descriptor(envelope)?;
-        Ok(LaunchIdentity {
-            sandbox_id: descriptor.sandbox_id.clone(),
-            generation: descriptor.generation.to_string(),
-            session_id: descriptor.session_id,
-            workload_identity: descriptor.identity()?,
-            vm_policy_identity: None,
-        })
-    }
+/// Immutable coordinates that the supervisor binds at attach and compares
+/// with the backend's confirmation.
+#[must_use]
+pub fn resource_claims(descriptor: &NativeDescriptor) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("runner_sha256".to_owned(), descriptor.runner_sha256.clone()),
+        ("policy_sha256".to_owned(), descriptor.policy_sha256.clone()),
+        (
+            "container".to_owned(),
+            descriptor.container_dir.display().to_string(),
+        ),
+    ])
 }
 
-impl BackendSetup for AppSandboxBackendFactory {
-    fn backend_name(&self) -> &str {
-        BACKEND_NAME
-    }
-
-    fn network_enforcement_mode(&self) -> NetworkEnforcementMode {
-        NetworkEnforcementMode::Disabled
-    }
-
-    fn policy_admission(&self) -> Option<Arc<dyn SupervisorPolicyAdmission>> {
-        Some(Arc::new(OfflineAdmission))
-    }
-
-    fn decode(
-        &self,
-        payload: &[u8],
-    ) -> Result<(LaunchIdentity, Box<dyn PreparedBackend>), BackendError> {
-        let envelope = BackendDescriptor {
-            backend_name: BACKEND_NAME.to_owned(),
-            payload: payload.to_vec(),
-        };
-        let identity = self.launch_identity(&envelope)?;
-        Ok((
-            identity,
-            Box::new(PreparedNativeBackend {
-                descriptor: self.checked_descriptor(&envelope)?,
-                operator_uid: self.operator_uid,
-                collector: self.collector.clone(),
-                launch_proof: self.launch_proof.clone(),
-            }),
-        ))
-    }
-}
-
-/// Authenticated launch data held until the shared supervisor admits policy.
-struct PreparedNativeBackend {
-    descriptor: NativeDescriptor,
-    operator_uid: u32,
-    collector: Arc<dyn NativePreflightCollector>,
-    launch_proof: AuthenticatedNativeLaunchProof,
-}
-
-#[async_trait]
-impl PreparedBackend for PreparedNativeBackend {
-    async fn discover_policy(
-        &self,
-        _bearer: SessionBearerTokenSlot,
-    ) -> Result<(Option<String>, bool), BackendError> {
-        let yaml = String::from_utf8(self.descriptor.read_policy()?)
-            .map_err(|_| BackendError::Descriptor("native policy is not UTF-8".to_owned()))?;
-        let policy = openshell_policy::parse_sandbox_policy(&yaml)
-            .map_err(|error| BackendError::Descriptor(format!("parse native policy: {error}")))?;
-        validate_offline_policy(&policy)?;
-        Ok((Some(yaml), false))
-    }
-
-    fn build(
-        self: Box<Self>,
-        services: BackendServices,
-    ) -> Result<Arc<dyn IsolationBackend>, BackendError> {
-        Ok(Arc::new(NativeBackend {
-            descriptor: self.descriptor,
-            operator_uid: self.operator_uid,
-            collector: self.collector,
-            launch_proof: self.launch_proof,
-            providers: services.provider_credentials,
-            attached: AtomicBool::new(false),
-        }))
-    }
-}
-
-struct NativeBackend {
-    descriptor: NativeDescriptor,
-    operator_uid: u32,
-    collector: Arc<dyn NativePreflightCollector>,
-    launch_proof: AuthenticatedNativeLaunchProof,
-    providers: ProviderCredentialState,
-    attached: AtomicBool,
-}
-
-/// Recheck the effective runtime policy after protobuf-to-runtime conversion.
+/// Recheck the boundary policy the supervisor attaches with.
+///
 /// The fixed path lists must survive policy discovery and supervisor updates;
 /// a valid signed descriptor alone does not authenticate a caller's policy.
-fn validate_runtime_policy(
+/// The supervisor runs every sandbox's networking in proxy mode, but App
+/// Sandbox denies the workload every socket, so proxy and block both leave it
+/// without a network. Only a request for unmediated access is rejected.
+///
+/// # Errors
+///
+/// Rejects any policy other than the admitted native offline profile.
+pub fn validate_runtime_policy(
     policy: &openshell_core::policy::SandboxPolicy,
 ) -> Result<(), BackendError> {
     let filesystem = &policy.filesystem;
-    if !matches!(policy.network.mode, NetworkMode::Block)
-        || policy.network.proxy.is_some()
+    if matches!(policy.network.mode, NetworkMode::Allow)
         || policy.version != 1
         || !filesystem
             .read_only
@@ -963,255 +826,56 @@ fn validate_runtime_policy(
     Ok(())
 }
 
-#[async_trait]
-impl IsolationBackend for NativeBackend {
-    fn backend_name(&self) -> &str {
-        BACKEND_NAME
-    }
-
-    async fn attach(
-        &self,
-        envelope: VerifiedBackendDescriptor,
-        sandbox: SandboxContext,
-    ) -> Result<Box<dyn BoundBoundary>, BackendError> {
-        let decoded = NativeDescriptor::decode(&BackendDescriptor {
-            backend_name: envelope.backend_name().to_owned(),
-            payload: envelope.payload().to_vec(),
-        })?;
-        decoded.validate(self.operator_uid)?;
-        if decoded != self.descriptor
-            || sandbox.sandbox_id != decoded.sandbox_id
-            || sandbox.session_id != decoded.session_id
-            || sandbox.identity != decoded.identity()?
-        {
-            return Err(BackendError::Denied(
-                "native attachment does not match the authenticated launch".to_owned(),
-            ));
-        }
-        validate_runtime_policy(&sandbox.policy)?;
-        if sandbox.agent.interactive
-            || sandbox
-                .agent
-                .workdir
-                .as_deref()
-                .is_some_and(|workdir| Path::new(workdir) != decoded.container_dir)
-        {
-            return Err(BackendError::Unsupported(
-                "native agent requires a non-interactive launch in its assigned container"
-                    .to_owned(),
-            ));
-        }
-        if self.attached.swap(true, Ordering::AcqRel) {
-            return Err(BackendError::Denied(
-                "native generation is already attached".to_owned(),
-            ));
-        }
-        let uid = DedicatedUid::new(decoded.uid, self.operator_uid)
-            .map_err(|error| BackendError::Denied(error.to_string()))?;
-        uid::verify_current_credentials(uid, decoded.gid)
-            .map_err(|error| BackendError::Denied(error.to_string()))?;
-        Ok(Box::new(NativeBound {
-            descriptor: decoded,
-            operator_uid: self.operator_uid,
-            sandbox,
-            providers: self.providers.clone(),
-            collector: self.collector.clone(),
-            launch_proof: self.launch_proof.clone(),
-            uid,
-        }))
-    }
-}
-
-struct NativeBound {
-    descriptor: NativeDescriptor,
-    operator_uid: u32,
-    sandbox: SandboxContext,
-    providers: ProviderCredentialState,
-    collector: Arc<dyn NativePreflightCollector>,
-    launch_proof: AuthenticatedNativeLaunchProof,
-    uid: DedicatedUid,
-}
-
-#[async_trait]
-impl BoundBoundary for NativeBound {
-    fn network_mediation_source(&self) -> Arc<dyn NetworkMediationSource> {
-        Arc::new(DisabledNetwork)
-    }
-
-    async fn confirm(self: Box<Self>) -> Result<ConfirmedBoundary, BackendError> {
-        let evidence = self.collector.collect_launch(&self.descriptor).await?;
-        let step = std::time::Instant::now();
-        evidence.validate(&self.descriptor, &self.launch_proof)?;
-        self.descriptor.validate(self.operator_uid)?;
-        evidence.validate_live_supervisor()?;
-        tracing::info!(
-            step = "validate launch evidence",
-            elapsed_ms = u64::try_from(step.elapsed().as_millis()).unwrap_or(u64::MAX),
-            "confirm step"
-        );
-        let audit = serde_json::to_value(&evidence)
-            .map_err(|error| confirmation_error(format!("serialize native evidence: {error}")))?;
-        let audit_bytes = serde_json::to_vec(&audit)
-            .map_err(|error| confirmation_error(format!("serialize native evidence: {error}")))?;
-        let confirmation = BoundaryConfirmation {
-            generation: self.descriptor.generation.to_string(),
-            identity: self.sandbox.identity.clone(),
-            properties: BoundaryProperties {
-                filesystem_confinement: EnforcedProperty::new(
-                    true,
-                    "signed App Sandbox grants with pathname writes limited to /private and /dev, mount operations denied, and inherited file capabilities removed",
-                ),
-                egress_interception: EnforcedProperty::new(false, "all network service disabled"),
-                request_attribution: EnforcedProperty::new(false, "no admitted network requests"),
-                privilege_floor: EnforcedProperty::new(
-                    true,
-                    "dedicated permanent UID/GID, no extra groups, protected non-set-ID runner, and a null bootstrap port, so LaunchServices is unreachable, not measured",
-                ),
+/// A launch descriptor for tests. It validates only as a value: none of its
+/// files exist.
+#[cfg(test)]
+pub(crate) fn test_descriptor() -> Result<NativeDescriptor, Box<dyn std::error::Error>> {
+    use crate::descriptor::DESCRIPTOR_VERSION;
+    use openshell_core::SandboxSessionId;
+    use openshell_core::sandbox_generation::SandboxGenerationId;
+    Ok(NativeDescriptor {
+        version: DESCRIPTOR_VERSION,
+        sandbox_id: uuid::Uuid::new_v4().to_string(),
+        generation: SandboxGenerationId::parse("g0000000000000001")?,
+        session_id: SandboxSessionId::new(),
+        uid: 62_000,
+        gid: 62_000,
+        runner: PathBuf::from("/Library/OpenShell/AppSandboxRunner.app/Contents/MacOS/runner"),
+        runner_sha256: "a".repeat(64),
+        inherit_helper_sha256: "b".repeat(64),
+        helper_sha256: "c".repeat(64),
+        supervisor_sha256: "d".repeat(64),
+        preflight_control_sha256: "e".repeat(64),
+        assurance: NativeAssuranceHashes {
+            native_probe: "1".repeat(64),
+            native_ls: "2".repeat(64),
+            native_capabilities: "3".repeat(64),
+            inherited_probe: "4".repeat(64),
+            inherited_ls: "5".repeat(64),
+            inherited_capabilities: "6".repeat(64),
+            handler_executable: "7".repeat(64),
+            handler_info_plist: "8".repeat(64),
+            handler_code_resources: "9".repeat(64),
+        },
+        profile: NativeProfileIdentity::strict(
+            crate::descriptor::NativePlatform {
+                product_version: "26.7.1".to_owned(),
+                build_version: "25G241".to_owned(),
+                architecture: "aarch64".to_owned(),
             },
-            authenticated_supervisor: true,
-            session_id: self.descriptor.session_id,
-            outer_fence: OuterFenceGuarantees::from_enforcement_evidence(
-                self.descriptor.generation.to_string(),
-                [
-                    OuterFenceGuarantee::DefaultDenyEgress,
-                    OuterFenceGuarantee::NoUnmanagedEgressPath,
-                    OuterFenceGuarantee::ControllerLossFailsClosed,
-                    OuterFenceGuarantee::NetworkDisabled,
-                ],
-                &audit_bytes,
-            )?,
-            runtime_exit_terminates_workload: true,
-            resource_claims: BTreeMap::from([
-                (
-                    "runner_sha256".to_owned(),
-                    self.descriptor.runner_sha256.clone(),
-                ),
-                (
-                    "policy_sha256".to_owned(),
-                    self.descriptor.policy_sha256.clone(),
-                ),
-                (
-                    "container".to_owned(),
-                    self.descriptor.container_dir.display().to_string(),
-                ),
-            ]),
-            backend_audit: audit,
-        };
-        let expected = self.sandbox.identity.clone();
-        ConfirmedBoundary::try_new_with_network_mode(
-            self,
-            confirmation,
-            &expected,
-            NetworkEnforcementMode::Disabled,
-        )
-        .map_err(|error| confirmation_error(error.to_string()))
-    }
-}
-
-#[async_trait]
-impl ReadyBoundary for NativeBound {
-    async fn start_agent(self: Box<Self>) -> Result<Box<dyn RunningBoundary>, BackendError> {
-        self.descriptor.validate(self.operator_uid)?;
-        let executor = Arc::new(NativeExecutor::new(
-            NativeLaunchConfig {
-                runner: self.descriptor.runner.clone(),
-                expected_uid: self.descriptor.uid,
-                expected_gid: self.descriptor.gid,
-                container_dir: self.descriptor.container_dir.clone(),
-                environment: self.descriptor.environment.clone(),
-                launch_proof: self.launch_proof.clone(),
-            },
-            self.providers,
-            self.descriptor.session_id,
-        )?);
-        let agent = executor
-            .spawn_agent(ExecSpec {
-                program: self.sandbox.agent.program,
-                args: self.sandbox.agent.args,
-                shell: None,
-                runtime_helper: None,
-                env: Vec::new(),
-                workdir: Some(self.descriptor.container_dir.display().to_string()),
-                pty: false,
-            })
-            .await?;
-        Ok(Box::new(NativeRunning {
-            executor,
-            agent,
-            uid: self.uid,
-        }))
-    }
-}
-
-struct NativeRunning {
-    executor: Arc<NativeExecutor>,
-    agent: Arc<dyn BoundaryProcess>,
-    uid: DedicatedUid,
-}
-
-#[async_trait]
-impl RunningBoundary for NativeRunning {
-    fn agent(&self) -> Arc<dyn BoundaryProcess> {
-        self.agent.clone()
-    }
-    fn exec(&self) -> Arc<dyn BoundaryExec> {
-        self.executor.clone()
-    }
-    fn loopback_connector(&self) -> Arc<dyn BoundaryLoopbackConnector> {
-        Arc::new(DisabledNetwork)
-    }
-
-    async fn terminate(&self) -> Result<(), BackendError> {
-        // Close executor admission before same-UID cleanup. Process groups alone
-        // cannot contain descendants that fork and establish another session.
-        let _group_result = self.executor.terminate_all().await;
-        let uid = self.uid;
-        tokio::task::spawn_blocking(move || {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                uid::kill_own_uid_peers(uid)
-                    .map_err(|error| BackendError::Terminated(error.to_string()))?;
-                let remaining = uid::inspect_uid_processes_with_caller(
-                    uid,
-                    CallerHandling::ExcludeVerifiedCaller,
-                )
-                .map_err(|error| BackendError::Terminated(error.to_string()))?;
-                if remaining.is_empty() {
-                    return Ok(());
-                }
-                if std::time::Instant::now() >= deadline {
-                    return Err(BackendError::Terminated(
-                        "dedicated account still has workload processes; helper must quarantine it"
-                            .to_owned(),
-                    ));
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        })
-        .await
-        .map_err(|error| BackendError::Terminated(format!("native cleanup task: {error}")))?
-    }
-}
-
-struct DisabledNetwork;
-
-#[async_trait]
-impl NetworkMediationSource for DisabledNetwork {
-    async fn accept_tcp(&self) -> Result<PendingTcpOpen, BackendError> {
-        std::future::pending().await
-    }
-    async fn accept_dns(&self) -> Result<PendingDnsQuery, BackendError> {
-        std::future::pending().await
-    }
-}
-
-#[async_trait]
-impl BoundaryLoopbackConnector for DisabledNetwork {
-    async fn connect(&self, _target: LoopbackTarget) -> Result<BoundaryDuplexStream, BackendError> {
-        Err(BackendError::Unsupported(
-            "native offline boundaries do not support port forwarding".to_owned(),
-        ))
-    }
+            "f".repeat(64),
+        )?,
+        qualification: HostQualificationRef {
+            sha256: "9".repeat(64),
+            os_build: "25G241".to_owned(),
+            boot_session_uuid: "6B2D7E57-58E0-4A43-8A43-0E3C2F1D7F21".to_owned(),
+            cleanup_receipt_sha256: "8".repeat(64),
+        },
+        container_dir: PathBuf::from("/Users/native/Library/Containers/runner/Data"),
+        policy_path: PathBuf::from("/Library/OpenShell/policy.yaml"),
+        policy_sha256: "b".repeat(64),
+        environment: BTreeMap::new(),
+    })
 }
 
 #[cfg(test)]
@@ -1219,10 +883,8 @@ mod tests {
     use super::*;
     const TEST_PROOF_SHA256: &str =
         "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    use crate::descriptor::DESCRIPTOR_VERSION;
     use crate::helper::{CleanupCase, CleanupCaseKind};
     use openshell_core::SandboxSessionId;
-    use openshell_core::sandbox_generation::SandboxGenerationId;
 
     #[test]
     fn runtime_policy_requires_the_admitted_fixed_filesystem_shape()
@@ -1236,13 +898,15 @@ mod tests {
             }),
             ..Default::default()
         };
-        validate_offline_policy(&proto)?;
+        crate::descriptor::validate_offline_policy(&proto)?;
+        // The supervisor attaches with the shared proxy defaults that protobuf
+        // conversion initializes; both proxy and block modes are admitted.
         let mut supported = openshell_core::policy::SandboxPolicy::try_from(proto)?;
-        // The supervisor converts admitted offline policies after protobuf
-        // decoding, which otherwise initializes the shared proxy defaults.
-        let proxy = supported.network.proxy.take();
-        assert!(proxy.is_some());
+        assert!(matches!(supported.network.mode, NetworkMode::Proxy));
+        assert!(supported.network.proxy.is_some());
+        validate_runtime_policy(&supported)?;
         supported.network.mode = NetworkMode::Block;
+        supported.network.proxy = None;
         validate_runtime_policy(&supported)?;
         for (read_only, read_write, include_workdir) in [
             (vec![], vec!["/"], true),
@@ -1265,11 +929,6 @@ mod tests {
         let mut network = supported.clone();
         network.network.mode = NetworkMode::Allow;
         assert!(validate_runtime_policy(&network).is_err());
-        network.network.mode = NetworkMode::Proxy;
-        assert!(validate_runtime_policy(&network).is_err());
-        network.network.mode = NetworkMode::Block;
-        network.network.proxy = proxy;
-        assert!(validate_runtime_policy(&network).is_err());
         let mut user = supported.clone();
         user.process.run_as_user = Some("root".to_owned());
         assert!(validate_runtime_policy(&user).is_err());
@@ -1284,49 +943,7 @@ mod tests {
 
     fn measured_fixture()
     -> Result<(NativeDescriptor, NativePreflightEvidence), Box<dyn std::error::Error>> {
-        let descriptor = NativeDescriptor {
-            version: DESCRIPTOR_VERSION,
-            sandbox_id: uuid::Uuid::new_v4().to_string(),
-            generation: SandboxGenerationId::parse("g0000000000000001")?,
-            session_id: SandboxSessionId::new(),
-            uid: 62_000,
-            gid: 62_000,
-            runner: PathBuf::from("/Library/OpenShell/AppSandboxRunner.app/Contents/MacOS/runner"),
-            runner_sha256: "a".repeat(64),
-            inherit_helper_sha256: "b".repeat(64),
-            helper_sha256: "c".repeat(64),
-            supervisor_sha256: "d".repeat(64),
-            preflight_control_sha256: "e".repeat(64),
-            assurance: NativeAssuranceHashes {
-                native_probe: "1".repeat(64),
-                native_ls: "2".repeat(64),
-                native_capabilities: "3".repeat(64),
-                inherited_probe: "4".repeat(64),
-                inherited_ls: "5".repeat(64),
-                inherited_capabilities: "6".repeat(64),
-                handler_executable: "7".repeat(64),
-                handler_info_plist: "8".repeat(64),
-                handler_code_resources: "9".repeat(64),
-            },
-            profile: NativeProfileIdentity::strict(
-                crate::descriptor::NativePlatform {
-                    product_version: "26.7.1".to_owned(),
-                    build_version: "25G241".to_owned(),
-                    architecture: "aarch64".to_owned(),
-                },
-                "f".repeat(64),
-            )?,
-            qualification: HostQualificationRef {
-                sha256: "9".repeat(64),
-                os_build: "25G241".to_owned(),
-                boot_session_uuid: "6B2D7E57-58E0-4A43-8A43-0E3C2F1D7F21".to_owned(),
-                cleanup_receipt_sha256: "8".repeat(64),
-            },
-            container_dir: PathBuf::from("/Users/native/Library/Containers/runner/Data"),
-            policy_path: PathBuf::from("/Library/OpenShell/policy.yaml"),
-            policy_sha256: "b".repeat(64),
-            environment: BTreeMap::new(),
-        };
+        let descriptor = test_descriptor()?;
         let nonce = uuid::Uuid::new_v4().to_string();
         let control = NativeProbeObservation {
             version: 1,

@@ -6,7 +6,9 @@ This page explains what each [quick start](../README.md#quick-start) step does.
 
 ## Get a candidate
 
-`build-driver.sh` first runs `prepare-upstream.sh`. That script extracts the pinned commit into `.upstream/OpenShell`, checks its snapshot digest and applies `patches/` in a fixed order. It never fetches, and it refuses to overwrite a snapshot that differs. `build-runner.sh` then compiles the runner and assurance probes, signs everything ad hoc and prints the candidate's manifest SHA-256.
+`build-driver.sh` first runs `prepare-upstream.sh`. That script extracts the pinned commit into `.upstream/OpenShell` and checks its snapshot digest. It never fetches, and it refuses to overwrite a snapshot that differs. The supervisor links this snapshot's supervisor unmodified. `build-runner.sh` then compiles the runner and assurance probes, signs everything ad hoc and prints the candidate's manifest SHA-256.
+
+The gateway and CLI must come from the same commit, because the supervisor, the gateway and the compute driver speak protocols that change between OpenShell commits. The quick start builds them from the verified snapshot. When you change `UPSTREAM_REVISION` in an existing checkout, run `cargo clean` first: `git archive` gives the extracted files the commit's time, which can be older than the previous build, so Cargo would reuse stale upstream crates.
 
 Releases are ad hoc signed, like OpenShell's macOS binaries, so you check where they came from instead of a Developer ID signature. `shasum -c` checks the tarball against its `.sha256` file. `gh attestation verify` proves that this repository's release workflow built the file from a tagged commit.
 

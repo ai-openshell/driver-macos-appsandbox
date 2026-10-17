@@ -41,7 +41,7 @@ If the tools are missing or fail the check, `PATH` is `/usr/bin:/bin:/usr/sbin:/
 - There's no network: outbound connections and DNS fail, and there's no proxy, so providers and inference routing aren't reachable. A policy with network rules is rejected at create.
 - The workload can't listen on any port.
 - The CLI and gateway accept `forward start`, `create --forward`, `forward service`, `service expose` and `create --expose`, and list the forward or service as running. Every connection through it fails with `native offline boundaries do not support port forwarding`. The gateway handles forwards and exposures without asking the driver, so the driver can't reject them at create. Remove them with `forward stop` and `service delete`.
-- A live `policy update` that adds network rules is recorded, fails to load and then blocks the next start. See [failed policy revisions](operations.md#failed-policy-revisions).
+- A live `policy update` that adds network rules is recorded but gives the workload no network, and the next start fails until the admitted policy is set again. See [policy revisions](operations.md#policy-revisions).
 
 ## Accounts
 

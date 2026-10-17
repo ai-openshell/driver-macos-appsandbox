@@ -2,7 +2,7 @@
 
 # Contributing to the OpenShell App Sandbox driver
 
-This repository builds an out-of-tree OpenShell compute driver for macOS. It depends on a pinned OpenShell release (`UPSTREAM_REVISION`) and the patches in `patches/`.
+This repository builds an out-of-tree OpenShell compute driver for macOS. It depends on the OpenShell commit pinned in `UPSTREAM_REVISION`, built without patches.
 
 ## Before you open a change
 

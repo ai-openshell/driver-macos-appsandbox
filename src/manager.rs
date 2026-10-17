@@ -82,7 +82,7 @@ struct Record {
     observed_generation: Option<String>,
     used_generations: BTreeSet<String>,
     // Credential epoch of the launch transition that produced `generation`.
-    // OpenShell v0.1.3 keeps the runtime generation across stop and start and
+    // The gateway keeps the runtime generation across stop and start and
     // orders each start by a higher epoch instead. Zero in older records.
     #[serde(default)]
     launch_epoch: u64,
@@ -2487,6 +2487,12 @@ mod tests {
             generation_id: generation.into(),
             launch_authentication: authentication_at(generation, epoch)?,
             expected_runtime_identity: String::new(),
+            isolation_backend: Some(
+                openshell_core::proto::compute::v1::IsolationBackendRegistration {
+                    name: crate::compute::ISOLATION_BACKEND.into(),
+                    endpoint: None,
+                },
+            ),
         })
     }
 

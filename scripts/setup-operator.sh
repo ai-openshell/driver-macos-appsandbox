@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Operator-side setup for the App Sandbox driver with the stock OpenShell v0.1.3
-# gateway and CLI. Run it as the operator, never as root; root steps live in
+# Operator-side setup for the App Sandbox driver with the OpenShell gateway and
+# CLI built from the commit in UPSTREAM_REVISION. Run it as the operator, never as root; root steps live in
 # helper-admin.sh. All state goes under ~/Library/Application Support/OpenShellAppSandbox.
 #
 # prepare: generate gateway TLS (or reuse --tls-dir), issue the helper a

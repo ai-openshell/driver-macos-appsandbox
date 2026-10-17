@@ -28,12 +28,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use async_trait::async_trait;
-use openshell_core::SandboxSessionId;
-use openshell_core::provider_credentials::ProviderCredentialState;
 use openshell_isolation_interface::contract::{
-    BackendError, BoundaryExec, BoundaryExitStatus, BoundaryProcess, BoundarySignal,
-    BoundaryTerminal, ExecSession, ExecSpec, ProcessAttachment, ProviderEnvironmentInstallation,
+    BackendError, BoundaryExitStatus, BoundaryInput, BoundaryOutput, BoundarySignal, ExecSpec,
 };
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -221,13 +217,21 @@ impl PreparedExec {
     }
 }
 
+/// Standard I/O of one process, handed out once.
+pub struct ProcessAttachment {
+    pub stdin: BoundaryInput,
+    pub stdout: BoundaryOutput,
+    /// Absent for a terminal, whose line discipline merges stderr into stdout.
+    pub stderr: Option<BoundaryOutput>,
+    /// Resize control of a terminal exec.
+    pub terminal: Option<Arc<NativeTerminal>>,
+}
+
 /// Launches processes after the backend confirms their native boundary.
 pub struct NativeExecutor {
     config: NativeLaunchConfig,
-    provider_credentials: ProviderCredentialState,
-    session_id: SandboxSessionId,
-    // Admission, provider acknowledgment, and termination share this lock.
-    // Once closing is set, neither a new child nor a new ack can be produced.
+    // Admission and termination share this lock. Once closing is set, no new
+    // child can be produced.
     launches: Mutex<LaunchState>,
 }
 
@@ -240,39 +244,29 @@ struct LaunchState {
 impl NativeExecutor {
     /// Construct an executor using inputs from an already confirmed boundary.
     ///
+    /// Workloads get no provider environment: the boundary rejects every
+    /// nonempty provider snapshot before it reaches this executor.
+    ///
     /// # Errors
     ///
     /// Rejects root identities, relative paths, and baseline environment keys
     /// that might carry supervisor credentials or alter trusted program loading.
-    pub fn new(
-        config: NativeLaunchConfig,
-        provider_credentials: ProviderCredentialState,
-        session_id: SandboxSessionId,
-    ) -> Result<Self, BackendError> {
+    pub fn new(config: NativeLaunchConfig) -> Result<Self, BackendError> {
         config.validate()?;
         Ok(Self {
             config,
-            provider_credentials,
-            session_id,
             launches: Mutex::new(LaunchState::default()),
         })
     }
 
-    /// Start the admitted agent while retaining its first stdio attachment.
+    /// Start a process through the signed runner, retaining its standard I/O
+    /// for one [`NativeProcess::attach`].
     ///
     /// # Errors
     ///
-    /// Rejects inactive boundaries, identity changes, unsupported exec options,
-    /// nonempty provider environments, and process creation failures.
-    pub async fn spawn_agent(
-        &self,
-        spec: ExecSpec,
-    ) -> Result<Arc<dyn BoundaryProcess>, BackendError> {
-        let process = self.spawn(spec).await?;
-        Ok(process)
-    }
-
-    async fn spawn(&self, spec: ExecSpec) -> Result<Arc<NativeProcess>, BackendError> {
+    /// Rejects inactive boundaries, identity changes, unsupported exec options
+    /// and process creation failures.
+    pub async fn spawn(&self, spec: ExecSpec) -> Result<Arc<NativeProcess>, BackendError> {
         let prepared = self.config.prepare(&spec)?;
         let mut launches = self.launches.lock().await;
         ensure_active(&launches)?;
@@ -290,7 +284,7 @@ impl NativeExecutor {
             && launches
                 .processes
                 .iter()
-                .filter(|process| process.terminal_session)
+                .filter(|process| process.is_terminal())
                 .count()
                 >= MAX_TERMINALS
         {
@@ -335,7 +329,6 @@ impl NativeExecutor {
 
         // No await separates this final identity check from spawn. The runner
         // applies App Sandbox before resolving the user program or its workdir.
-        self.empty_provider_installation()?;
         self.config.check_identity()?;
         self.config
             .launch_proof
@@ -354,26 +347,15 @@ impl NativeExecutor {
         Ok(process)
     }
 
-    fn empty_provider_installation(&self) -> Result<ProviderEnvironmentInstallation, BackendError> {
-        let snapshot = self
-            .provider_credentials
-            .child_environment_snapshot()
-            .map_err(|error| {
-                BackendError::Process(format!("snapshot provider environment: {error}"))
-            })?;
-        if !snapshot.environment.is_empty() {
-            return Err(BackendError::Unsupported(
-                "offline App Sandbox boundaries cannot install provider environments".into(),
-            ));
-        }
-        // There is no remote process to acknowledge an environment update:
-        // this local executor is the launch authority and env_clear installs
-        // exactly this empty provider map for every future signed-app launch.
-        Ok(ProviderEnvironmentInstallation {
-            installation_id: snapshot.installation_id,
-            revision: snapshot.revision,
-            session_id: self.session_id,
-        })
+    /// Check that the executor still admits launches as the reserved account.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a terminating boundary or a changed process identity.
+    pub async fn check_active(&self) -> Result<(), BackendError> {
+        let launches = self.launches.lock().await;
+        ensure_active(&launches)?;
+        self.config.check_identity()
     }
 
     /// Close admission and kill every retained process group.
@@ -425,31 +407,6 @@ impl NativeExecutor {
     }
 }
 
-#[async_trait]
-impl BoundaryExec for NativeExecutor {
-    async fn exec(&self, spec: ExecSpec) -> Result<ExecSession, BackendError> {
-        let process = self.spawn(spec).await?;
-        let attachment = process.attach().await?;
-        Ok(ExecSession {
-            process,
-            stdin: Some(attachment.stdin),
-            stdout: attachment.stdout,
-            stderr: attachment.stderr,
-            terminal: attachment.terminal,
-            output_status: None,
-        })
-    }
-
-    async fn synchronize_provider_environment(
-        &self,
-    ) -> Result<ProviderEnvironmentInstallation, BackendError> {
-        let launches = self.launches.lock().await;
-        ensure_active(&launches)?;
-        self.config.check_identity()?;
-        self.empty_provider_installation()
-    }
-}
-
 fn ensure_active(launches: &LaunchState) -> Result<(), BackendError> {
     if launches.closing {
         Err(BackendError::Terminated(
@@ -460,12 +417,14 @@ fn ensure_active(launches: &LaunchState) -> Result<(), BackendError> {
     }
 }
 
-struct NativeProcess {
+/// One process started through the signed runner.
+pub struct NativeProcess {
     state: Mutex<ProcessState>,
     attachment: Mutex<Option<ProcessAttachment>>,
-    // The child leads its own session with a fresh terminal. Group cleanup
-    // also kills every session member, including ones that left the group.
-    terminal_session: bool,
+    // Present when the child leads its own session with a fresh terminal.
+    // Group cleanup then also kills every session member, including ones
+    // that left the group.
+    terminal: Option<Arc<NativeTerminal>>,
 }
 
 struct ProcessState {
@@ -502,7 +461,7 @@ impl NativeProcess {
                 stderr: Some(Box::new(stderr)),
                 terminal: None,
             })),
-            terminal_session: false,
+            terminal: None,
         })
     }
 
@@ -518,7 +477,7 @@ impl NativeProcess {
         };
         let output = PtyStream::new(duplicate(&master)?)?;
         let input = PtyStream::new(duplicate(&master)?)?;
-        let terminal: Arc<dyn BoundaryTerminal> = Arc::new(NativeTerminal { master });
+        let terminal = Arc::new(NativeTerminal { master });
         Ok(Self {
             state: Mutex::new(ProcessState {
                 child,
@@ -530,9 +489,9 @@ impl NativeProcess {
                 stdin: Box::new(input),
                 stdout: Box::new(output),
                 stderr: None,
-                terminal: Some(terminal),
+                terminal: Some(terminal.clone()),
             })),
-            terminal_session: true,
+            terminal: Some(terminal),
         })
     }
 
@@ -544,7 +503,7 @@ impl NativeProcess {
         state: &mut ProcessState,
         leader: i32,
     ) -> Result<(), BackendError> {
-        if self.terminal_session {
+        if self.terminal.is_some() {
             kill_terminal_session(leader).await?;
         }
         state.group_cleaned = true;
@@ -579,15 +538,56 @@ impl NativeProcess {
     }
 }
 
-#[async_trait]
-impl BoundaryProcess for NativeProcess {
-    async fn attach(&self) -> Result<ProcessAttachment, BackendError> {
+impl NativeProcess {
+    /// Whether this process runs on a terminal allocated for it.
+    #[must_use]
+    pub fn is_terminal(&self) -> bool {
+        self.terminal.is_some()
+    }
+
+    /// Resize this process's terminal.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a process without a terminal, or a failed resize.
+    pub async fn resize(&self, columns: u16, rows: u16) -> Result<(), BackendError> {
+        let terminal = self.terminal.as_ref().ok_or_else(|| {
+            BackendError::Process("native process has no terminal to resize".into())
+        })?;
+        terminal.resize(columns, rows).await
+    }
+
+    /// The leader's exit status, if it has exited, without waiting.
+    ///
+    /// # Errors
+    ///
+    /// Reports a failed exit observation.
+    pub async fn exit_status(&self) -> Result<Option<BoundaryExitStatus>, BackendError> {
+        self.poll_exit().await
+    }
+
+    /// Whether the leader has been reaped after its group was cleaned.
+    pub async fn is_reaped(&self) -> bool {
+        self.state.lock().await.reaped
+    }
+
+    /// Take this process's standard I/O. It can be taken only once.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a second attachment.
+    pub async fn attach(&self) -> Result<ProcessAttachment, BackendError> {
         self.attachment.lock().await.take().ok_or_else(|| {
             BackendError::Process("native process standard I/O was already attached".into())
         })
     }
 
-    async fn wait(&self) -> Result<BoundaryExitStatus, BackendError> {
+    /// Wait for the leader to exit without reaping it.
+    ///
+    /// # Errors
+    ///
+    /// Reports a failed exit observation.
+    pub async fn wait(&self) -> Result<BoundaryExitStatus, BackendError> {
         loop {
             if let Some(status) = self.poll_exit().await? {
                 return Ok(status);
@@ -598,7 +598,12 @@ impl BoundaryProcess for NativeProcess {
         }
     }
 
-    async fn signal(&self, signal: BoundarySignal) -> Result<(), BackendError> {
+    /// Signal the process group; SIGKILL also cleans the group or session.
+    ///
+    /// # Errors
+    ///
+    /// Reports a signal that could not be delivered or confirmed.
+    pub async fn signal(&self, signal: BoundarySignal) -> Result<(), BackendError> {
         let mut state = self.state.lock().await;
         if state.reaped {
             return Ok(());
@@ -659,7 +664,12 @@ impl BoundaryProcess for NativeProcess {
         )))
     }
 
-    async fn terminate(&self) -> Result<(), BackendError> {
+    /// Kill the process group and wait for the leader's exit.
+    ///
+    /// # Errors
+    ///
+    /// Reports a failed kill or a leader that outlives the cleanup deadline.
+    pub async fn terminate(&self) -> Result<(), BackendError> {
         self.signal(BoundarySignal::Kill).await?;
         tokio::time::timeout(TERMINATION_TIMEOUT, self.wait())
             .await
@@ -682,7 +692,7 @@ impl Drop for NativeProcess {
             // and an unreaped child retains this process-group identity.
             // Drop is best effort; terminate_all reports cleanup errors.
             let _ = unsafe { libc::kill(-pid, libc::SIGKILL) };
-            if self.terminal_session {
+            if self.terminal.is_some() {
                 let _ = signal_session_members(pid);
             }
         }
@@ -1066,14 +1076,18 @@ fn set_window_size(master: &OwnedFd, columns: u16, rows: u16) -> Result<(), Back
 }
 
 /// Resize control over the master of an exec's terminal.
-struct NativeTerminal {
+pub struct NativeTerminal {
     master: OwnedFd,
 }
 
-#[async_trait]
-impl BoundaryTerminal for NativeTerminal {
-    async fn resize(&self, cols: u16, rows: u16) -> Result<(), BackendError> {
-        set_window_size(&self.master, cols, rows)
+impl NativeTerminal {
+    /// Set the window size; the kernel signals SIGWINCH to the foreground.
+    ///
+    /// # Errors
+    ///
+    /// Reports a failed resize ioctl.
+    pub async fn resize(&self, columns: u16, rows: u16) -> Result<(), BackendError> {
+        set_window_size(&self.master, columns, rows)
     }
 }
 
@@ -1225,10 +1239,25 @@ fn reserved_environment_name(name: &str) -> bool {
         || crate::toolchain::toolchain_key(name)
 }
 
+/// A piped child in its own process group, without the signed runner.
+#[cfg(test)]
+pub(crate) fn test_child(program: &str, args: &[&str]) -> Result<NativeProcess, BackendError> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    command.as_std_mut().process_group(0);
+    NativeProcess::from_child(command.spawn().map_err(|error| {
+        BackendError::Process(format!("spawn trusted process test helper: {error}"))
+    })?)
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use openshell_isolation_interface::contract::{RuntimeHelper, ShellSpec};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1265,18 +1294,7 @@ mod tests {
     }
 
     fn child(program: &str, args: &[&str]) -> Result<NativeProcess, BackendError> {
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        command.as_std_mut().process_group(0);
-        NativeProcess::from_child(command.spawn().map_err(|error| {
-            BackendError::Process(format!("spawn trusted process test helper: {error}"))
-        })?)
+        test_child(program, args)
     }
 
     #[test]
@@ -1594,33 +1612,6 @@ mod tests {
         assert_process_gone(background).await?;
         read_to_end_within(&mut attachment, &mut output).await?;
         assert!(process.state.lock().await.reaped);
-        Ok(())
-    }
-
-    #[test]
-    fn only_empty_provider_snapshot_is_acknowledged() -> Result<(), BackendError> {
-        let session_id = SandboxSessionId::new();
-        let state = ProviderCredentialState::from_child_env_snapshot(7, HashMap::new());
-        let expected = state.child_environment_snapshot().map_err(|error| {
-            BackendError::Process(format!("snapshot test provider state: {error}"))
-        })?;
-        let executor = NativeExecutor::new(launch_config(), state.clone(), session_id)?;
-        assert_eq!(
-            executor.empty_provider_installation()?,
-            ProviderEnvironmentInstallation {
-                installation_id: expected.installation_id,
-                revision: 7,
-                session_id,
-            }
-        );
-        state.install_child_env_snapshot(
-            8,
-            HashMap::from([("PROVIDER_TOKEN".into(), "placeholder".into())]),
-        );
-        assert!(matches!(
-            executor.empty_provider_installation(),
-            Err(BackendError::Unsupported(_))
-        ));
         Ok(())
     }
 

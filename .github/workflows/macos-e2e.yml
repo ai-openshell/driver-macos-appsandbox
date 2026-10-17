@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Install the root helper on each supported macOS major, qualify the host, and
-# run the sandbox lifecycle through the stock OpenShell v0.1.3 CLI and gateway.
+# run the sandbox lifecycle through the OpenShell CLI and gateway built from
+# the pinned commit.
 # It needs sudo and takes a while, so it runs nightly and on demand, not per PR.
 name: macOS e2e
 
@@ -18,7 +19,7 @@ jobs:
   e2e:
     name: e2e (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     # macos-26 hosted runners may not be available yet.
     continue-on-error: ${{ matrix.experimental }}
     strategy:
@@ -35,7 +36,6 @@ jobs:
             features: ""
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      OPENSHELL_RELEASE: https://github.com/NVIDIA/OpenShell/releases/download/v0.1.3
       STAGE: /private/var/root/openshell-appsandbox
       HELPER: /Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper
     steps:
@@ -99,18 +99,15 @@ jobs:
           ./build-runner.sh --runtime-dir "$CARGO_TARGET_DIR/release" --output-dir "$RUNNER_TEMP/candidate"
           echo "MANIFEST_SHA256=$(shasum -a 256 "$RUNNER_TEMP/candidate/artifacts-sha256.txt" | cut -c 1-64)" >> "$GITHUB_ENV"
 
-      - name: Download the OpenShell v0.1.3 CLI and gateway
+      # No OpenShell release has the isolation backend protocol yet. Build the
+      # CLI and gateway from the snapshot build-driver.sh verified.
+      - name: Build the OpenShell CLI and gateway at the pinned commit
         run: |
+          cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/openshell-target" -p openshell-cli -p openshell-gateway
           mkdir "$RUNNER_TEMP/openshell"
-          cd "$RUNNER_TEMP/openshell"
-          curl -fsSLO "$OPENSHELL_RELEASE/openshell-aarch64-apple-darwin.tar.gz"
-          curl -fsSLO "$OPENSHELL_RELEASE/openshell-gateway-aarch64-apple-darwin.tar.gz"
-          shasum -a 256 -c <<'EOF'
-          2eda3676aa85ff60551b403847090942e119c89f37c84d1635ac166c6b879826  openshell-aarch64-apple-darwin.tar.gz
-          a0cff0699f4a608a644805dbbf898c42caa59856274ff3cc2cdd6b3af4bacabe  openshell-gateway-aarch64-apple-darwin.tar.gz
-          EOF
-          tar -xzf openshell-aarch64-apple-darwin.tar.gz openshell
-          tar -xzf openshell-gateway-aarch64-apple-darwin.tar.gz openshell-gateway
+          cp "$RUNNER_TEMP/openshell-target/release/openshell" \
+            "$RUNNER_TEMP/openshell-target/release/openshell-gateway" "$RUNNER_TEMP/openshell/"
           echo "$RUNNER_TEMP/openshell" >> "$GITHUB_PATH"
 
       - name: Prepare the operator configuration

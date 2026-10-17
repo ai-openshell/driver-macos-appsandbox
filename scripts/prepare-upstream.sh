@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Rebuild the dependency tree from a commit, then compare it before accepting an
-# existing snapshot. A patch edit never silently blesses an already edited tree.
+# existing snapshot. A local edit never silently blesses an already edited tree.
 set -euo pipefail
 
 usage() {
@@ -161,7 +161,7 @@ if len(sys.argv) == 3:
 # Updating the pin also requires reviewing this digest. It pins the extracted
 # files and modes, not tar header bytes, which vary between Git versions, and
 # still detects local Git attribute or filter rules that alter file contents.
-expected_source_sha256=34aedf51199ed91c173c72e084728929800c53e710dabdb2ef3f76fdecc16086
+expected_source_sha256=585fa49688f7e3cc4e0c4a8f123b485127fc29d4a656ddf583e43de150dc0c54
 source_inventory=$(uv --no-cache run --no-project --no-config --no-python-downloads --offline \
     --python /usr/bin/python3 python -c "$compare_program" "$expected") || exit 1
 source_sha256=$(printf '%s\n' "$source_inventory" | sed -n 's/^snapshot_sha256=//p')
@@ -170,42 +170,6 @@ if [ "$source_sha256" != "$expected_source_sha256" ]; then
     exit 1
 fi
 printf 'source_snapshot_sha256=%s\n' "$source_sha256"
-
-# Patch order is part of the build contract. Do not replace this explicit list
-# with a glob: a newly added patch requires a deliberate ordering decision.
-patches=(
-    supervisor-native-composition.patch
-    supervisor-offline-network.patch
-)
-for available_patch in "$repo_root"/patches/*.patch; do
-    [ -e "$available_patch" ] || continue
-    patch_name=$(basename -- "$available_patch")
-    declared=0
-    for known_patch in "${patches[@]}"; do
-        if [ "$known_patch" = "$patch_name" ]; then
-            declared=1
-        fi
-    done
-    if [ "$declared" -ne 1 ]; then
-        printf 'Patch has no declared application order: %s\n' "$patch_name" >&2
-        exit 1
-    fi
-done
-for patch_name in "${patches[@]}"; do
-    patch_file="$repo_root/patches/$patch_name"
-    if [ ! -f "$patch_file" ]; then
-        printf 'Missing maintained patch: %s\n' "$patch_name" >&2
-        exit 1
-    fi
-    # Stop repository discovery at the staging directory. git apply must act
-    # on this source tree without consulting the enclosing workspace index.
-    env GIT_CEILING_DIRECTORIES="$upstream_stage" \
-        git -C "$expected" apply --check --whitespace=error-all "$patch_file" || exit 1
-    env GIT_CEILING_DIRECTORIES="$upstream_stage" \
-        git -C "$expected" apply --whitespace=error-all "$patch_file" || exit 1
-    patch_sha256=$(shasum -a 256 "$patch_file") || true
-    printf 'patch=%s sha256=%s\n' "$patch_name" "${patch_sha256%% *}"
-done
 
 compare_paths=("$expected")
 if [ -d "$snapshot" ]; then

@@ -26,7 +26,7 @@ use sha2::{Digest, Sha256};
 use crate::uid::{DedicatedUid, MAX_DEDICATED_ID, MIN_DEDICATED_ID};
 
 /// Registry identity of the separately maintained macOS isolation backend.
-pub const BACKEND_NAME: &str = "macos-appsandbox";
+pub const BACKEND_NAME: &str = crate::compute::ISOLATION_BACKEND;
 /// Native descriptor format accepted by this release.
 pub const DESCRIPTOR_VERSION: u32 = 5;
 /// macOS major versions whose `application.sb` was reviewed against the strict

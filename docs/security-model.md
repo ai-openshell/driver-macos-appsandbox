@@ -18,6 +18,12 @@ Removing the directory account and retiring the lease finish after that, in the 
 
 The helper runs different sandboxes' operations at the same time. Directory Services work is the exception: account creation, verification, removal and UID allocation take one host-wide lock, a mutex plus `flock` on the root-only `state/directory.lock` that the daemon and its root workers share. `dscl` reads and writes one attribute at a time, so without the lock one sandbox's verification could see another's records half-written and fail with DataLoss.
 
+## The isolation backend socket
+
+The supervisor process also serves the App Sandbox isolation backend, which OpenShell's unmodified supervisor code drives over OpenShell's `IsolationBackend` and `SandboxProtocol` services. It listens on `backend.sock` in the sandbox's runtime directory, which only the sandbox account can enter. Connections use TLS 1.3 with a certificate generated for this launch alone. Every call must carry the gateway-signed Sandbox Protocol bearer for this sandbox, generation and credential epoch, checked against the gateway keys in the protected launch document. The workload runs as the same UID but never receives that bearer, and App Sandbox denies it Unix socket connections.
+
+The backend refuses an attach whose policy differs from the fixed profile, provider credentials, environment or files, port forwarding, a timeout or interactive main process, and suspend or resume. It starts no workload before Attach, Confirm and StartAgent; Confirm collects and validates the launch evidence below. The confirmation it returns binds the generation, session, workload identity, resource claims (runner and policy digests, container path) and a digest of the launch descriptor.
+
 ## Native assurance
 
 The full suite runs once per host at [qualification](operations.md#host-qualification). A sandbox becomes Ready only after its own launch evidence passes and binds to that record. Each launch checks:

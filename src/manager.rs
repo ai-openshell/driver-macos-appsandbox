@@ -640,12 +640,24 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         if request.generation_id == record.generation {
             if record.lifecycle == Lifecycle::Running {
                 self.update_observation(record).await?;
-                if record.lifecycle != Lifecycle::Running {
-                    return Err(Status::failed_precondition(
-                        "completed runtime generation cannot be replayed",
-                    ));
+            }
+            if record.lifecycle == Lifecycle::Running {
+                // A start from Completed carries a strictly newer epoch while
+                // the supervisor still runs: it keeps its access plane after
+                // the canonical process exits. The gateway has already revoked
+                // that supervisor's credentials, so replaying would leave the
+                // sandbox in Starting with a supervisor it rejects. Stop it and
+                // relaunch below with the new credentials, as the in-tree
+                // drivers do. Epoch zero predates epoch tracking and keeps the
+                // replay, so gateway recovery never restarts such a sandbox.
+                if record.launch_epoch == 0 || epoch <= record.launch_epoch {
+                    return record.launch_result();
                 }
-                return record.launch_result();
+                let mut candidate = record.clone();
+                candidate.lifecycle = Lifecycle::Stopping;
+                candidate.status = status(&candidate, None).encode_to_vec();
+                self.commit(record, candidate).await?;
+                self.complete_stop(record).await?;
             }
             if record.lifecycle == Lifecycle::Starting {
                 // Match the helper fence: only the pending start's own epoch
@@ -1530,6 +1542,7 @@ mod tests {
         instances: Mutex<BTreeMap<String, HostInstance>>,
         provisions: AtomicUsize,
         starts: AtomicUsize,
+        stops: AtomicUsize,
         deletes: AtomicUsize,
         delete_error: Mutex<Option<Status>>,
         fail_stop: AtomicBool,
@@ -1595,6 +1608,7 @@ mod tests {
         }
 
         async fn stop(&self, target: HostTarget) -> Result<(), Status> {
+            self.stops.fetch_add(1, Ordering::Relaxed);
             if self.fail_stop.load(Ordering::Relaxed) {
                 return Err(Status::unavailable("test cleanup failed"));
             }
@@ -2607,6 +2621,94 @@ mod tests {
             .await?;
         assert_eq!(host.starts.load(Ordering::Relaxed), 2);
         assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Running));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn newer_epoch_relaunches_a_running_supervisor_with_new_credentials() -> Result<(), Status>
+    {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        let created = manager.create(sandbox("one")?).await?;
+        // Gateway recovery repeats the persisted epoch: a replay.
+        manager
+            .start(start_request_at("generation-one", 1)?)
+            .await?;
+        assert_eq!(host.stops.load(Ordering::Relaxed), 0);
+        assert_eq!(host.starts.load(Ordering::Relaxed), 0);
+
+        // A start from Completed: the supervisor still runs and the gateway
+        // has rotated to epoch 2. The old supervisor must not survive it.
+        let started = manager
+            .start(start_request_at("generation-one", 2)?)
+            .await?;
+        assert_eq!(started.runtime_identity, created.runtime_identity);
+        assert_eq!(host.stops.load(Ordering::Relaxed), 1);
+        assert_eq!(host.starts.load(Ordering::Relaxed), 1);
+        {
+            let state = manager.state.lock().await;
+            let record = state
+                .records
+                .get("one")
+                .ok_or_else(|| Status::internal("record is missing"))?;
+            assert!(record.lifecycle == Lifecycle::Running);
+            assert_eq!(record.launch_epoch, 2);
+        }
+
+        // Retries of that start, and older epochs, replay without stopping.
+        for epoch in [2, 1] {
+            manager
+                .start(start_request_at("generation-one", epoch)?)
+                .await?;
+        }
+        assert_eq!(host.stops.load(Ordering::Relaxed), 1);
+        assert_eq!(host.starts.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_relaunch_stop_is_finished_and_retried() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        manager.create(sandbox("one")?).await?;
+        host.fail_stop.store(true, Ordering::Relaxed);
+        assert!(
+            manager
+                .start(start_request_at("generation-one", 2)?)
+                .await
+                .is_err()
+        );
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Stopping));
+        assert_eq!(host.starts.load(Ordering::Relaxed), 0);
+
+        host.fail_stop.store(false, Ordering::Relaxed);
+        manager.refresh_all().await?;
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Stopped));
+        manager
+            .start(start_request_at("generation-one", 2)?)
+            .await?;
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Running));
+        assert_eq!(host.starts.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn running_record_without_an_epoch_keeps_replaying() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        manager.create(sandbox("one")?).await?;
+        if let Some(record) = manager.state.lock().await.records.get_mut("one") {
+            record.launch_epoch = 0;
+        }
+        manager
+            .start(start_request_at("generation-one", 2)?)
+            .await?;
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Running));
+        assert_eq!(host.stops.load(Ordering::Relaxed), 0);
+        assert_eq!(host.starts.load(Ordering::Relaxed), 0);
         Ok(())
     }
 

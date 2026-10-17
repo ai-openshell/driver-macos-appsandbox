@@ -31,6 +31,8 @@ Creates wait up to 180 s for a running qualification. A run that fails at any st
 
 Supervisors exit with the helper. A helper restart, an upgrade or a reboot stops every sandbox, and each one comes back as Stopped. Start it again with `openshell --gateway appsandbox sandbox start NAME`.
 
+When a sandbox's command exits, the sandbox is Completed, but its supervisor keeps running so the sandbox stays reachable. `sandbox start` on a Completed sandbox stops that supervisor and launches a new one with the credentials the gateway issued for the start. Earlier driver builds kept the old supervisor, which the gateway then rejected, and the sandbox stayed in Starting.
+
 A failed delete stays in Deleting, and gateway v0.1.3 doesn't ask the driver again. When the failure needs an operator change, the driver stops retrying and logs the error every poll, because the failed attempt may have changed the host. Fix the cause, then restart the driver with `launchctl kickstart -k gui/$(id -u)/com.nvidia.openshell.appsandbox.driver`. It retries the delete once.
 
 A supervisor that exits before it attaches to the gateway is reported as Error with reason `SupervisorExited`, so the CLI fails at once instead of waiting for its timeout. Gateway v0.1.3 won't start a sandbox in Error, so delete and recreate it.

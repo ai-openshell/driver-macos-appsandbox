@@ -80,8 +80,8 @@ jobs:
             echo "sha256=$profile_sha256"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Install uv
-        run: brew install uv
+      - name: Install uv and Z3
+        run: brew install uv z3
 
       - name: Install Rust 1.95.0
         run: rustup toolchain install 1.95.0 --profile minimal
@@ -103,6 +103,9 @@ jobs:
       # CLI and gateway from the snapshot build-driver.sh verified.
       - name: Build the OpenShell CLI and gateway at the pinned commit
         run: |
+          # The gateway's policy prover links the system Z3.
+          z3=$(brew --prefix z3)
+          export Z3_SYS_Z3_HEADER="$z3/include/z3.h" Z3_LIBRARY_PATH_OVERRIDE="$z3/lib"
           cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell/Cargo.toml \
             --target-dir "$RUNNER_TEMP/openshell-target" -p openshell-cli -p openshell-gateway
           mkdir "$RUNNER_TEMP/openshell"

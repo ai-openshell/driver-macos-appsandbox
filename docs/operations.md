@@ -31,7 +31,7 @@ Creates wait up to 180 s for a running qualification. A run that fails at any st
 
 Supervisors exit with the helper. A helper restart, an upgrade or a reboot stops every sandbox, and each one comes back as Stopped. Start it again with `openshell --gateway appsandbox sandbox start NAME`.
 
-When a sandbox's command exits, the sandbox is Completed, but its supervisor keeps running so the sandbox stays reachable. `sandbox start` on a Completed sandbox stops that supervisor and launches a new one with the credentials the gateway issued for the start. Earlier driver builds kept the old supervisor, which the gateway then rejected, and the sandbox stayed in Starting.
+When a sandbox's command exits, the sandbox is Completed. Its supervisor keeps running, but the gateway refuses `exec` until the sandbox is Ready again. `sandbox start` on a Completed sandbox starts a new runtime generation without stopping the sandbox first; the driver stops the old supervisor and launches a new one with the credentials the gateway issued for the start, and the command runs again.
 
 Delete returns once the sandbox's processes are gone, and the driver removes the account in the background. The CLI then prints that deletion was accepted and cleanup is pending, and the sandbox stays in Deleting until cleanup finishes. If the helper can't stop the sandbox first, for example because an earlier delete already removed its account, Delete runs the helper's whole delete before it returns, which recovers that case.
 
@@ -43,24 +43,25 @@ grep 'background sandbox cleanup failed' ~/Library/Logs/OpenShellAppSandbox/driv
 
 A delete that fails while the request waits for it (a failed stop, or a delete retried after a driver restart) stays in Deleting too, and the gateway doesn't ask the driver again. When that failure needs an operator change, the driver stops retrying and logs the error every poll, because the failed attempt may have changed the host. Fix the cause, then restart the driver with `launchctl kickstart -k gui/$(id -u)/com.nvidia.openshell.appsandbox.driver`. It retries the delete once.
 
-A supervisor that exits before it attaches to the gateway is reported as Error with reason `SupervisorExited`, so the CLI fails at once instead of waiting for its timeout. The gateway won't start a sandbox in Error, so delete and recreate it.
+A supervisor that exits before it attaches to the gateway is reported as Error with reason `SupervisorExited`, so the CLI fails at once instead of waiting for its timeout. To retry, stop the sandbox, then start it.
 
 The driver and gateway are LaunchAgents, so after a reboot they start when the operator logs in. If that's more than about 30 minutes after boot, the helper's boot-time qualification has already failed. Run `qualify` after logging in.
 
-The gateway behaviors in this section were observed with OpenShell v0.1.3 and haven't been rechecked with the pinned commit.
+Delete, Completed, and the Error recovery above were checked live with the pinned gateway. The cleanup failure and retry behavior were observed with OpenShell v0.1.3 and haven't been rechecked.
 
 ## Policy revisions
 
 The driver admits only the [fixed policy](request-profile.md) at create. The gateway records a later `policy update` or `policy set`, for example `policy update NAME --add-endpoint example.com:443`, without asking the driver. Network rules in it apply only to the supervisor's own proxy. The workload still has no network, because App Sandbox denies it every socket.
 
-The isolation backend checks the policy again when the supervisor attaches at the next start. It refuses a revision whose filesystem, identity or Landlock fields differ from the fixed profile. It also refuses one with network rules, because the supervisor then adds its proxy's baseline paths, such as `/tmp`, to the filesystem lists. The start fails with `runtime policy does not match the admitted native offline profile`. To recover, set the admitted policy again, then start the sandbox:
+The isolation backend checks the policy again when the supervisor attaches at the next start. It refuses a revision whose filesystem, identity or Landlock fields differ from the fixed profile. It also refuses one with network rules, because the supervisor then adds its proxy's baseline paths, such as `/tmp`, to the filesystem lists. Before it attaches, the supervisor stores that widened policy as a new revision, which `policy list` then shows as Pending. The sandbox goes to Error with only `SupervisorExited: native supervisor exited without a stop request`; the backend's reason, `runtime policy does not match the admitted native offline profile`, is only in the helper log. To recover, set the admitted policy again, then stop and start the sandbox:
 
 ```bash
 openshell --gateway appsandbox policy set NAME --policy deploy/native-policy.yaml
+openshell --gateway appsandbox sandbox stop NAME
 openshell --gateway appsandbox sandbox start NAME
 ```
 
-Pass the policy file you created the sandbox with if it's a different copy. Check proposed changes against the [admitted request profile](request-profile.md) before you apply them. This section follows the supervisor and backend code at the pinned commit; it hasn't been run live yet.
+Pass the policy file you created the sandbox with if it's a different copy. Check proposed changes against the [admitted request profile](request-profile.md) before you apply them.
 
 ## Upgrade
 

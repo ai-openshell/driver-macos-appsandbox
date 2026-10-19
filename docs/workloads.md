@@ -6,7 +6,7 @@ A workload is a native macOS process in App Sandbox, so some things work differe
 
 ## Commands
 
-- `exec --tty`, the automatic TTY when stdin is a terminal, and `ssh -t` get a canonical-mode terminal: line editing, ^C, ^D and window size work. App Sandbox denies changing terminal attributes, so raw mode, job control and full-screen programs don't. See [terminal sessions](security-model.md#terminal-sessions).
+- `exec --tty`, the automatic TTY when stdin is a terminal, and `ssh -t` get a canonical-mode terminal: line editing, ^C, ^D and window size work. App Sandbox denies changing terminal attributes, so raw mode, job control and full-screen programs don't. `stty` fails even to print the settings, because App Sandbox also denies reading the line discipline (`TIOCGETD`); `tput cols` and `tput lines` work. See [terminal sessions](security-model.md#terminal-sessions).
 - Commands run under `/bin/sh -c`, and a login-shell request doesn't add `-l`, because App Sandbox denies reading `/etc/profile`. `~/.profile` isn't sourced; source it in the command if you keep one.
 - `exec --workdir DIR` becomes `cd DIR && ...` in the shell. The driver confines only the starting directory to the app container, so any directory App Sandbox lets the account enter works, including `/tmp`. App Sandbox, not the working directory, is the boundary.
 - `sandbox connect` attaches to the main process's stdin and stdout through pipes. There's no terminal, so line editing, full-screen programs and window resizing don't work.

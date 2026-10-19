@@ -1110,14 +1110,30 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                 "retired runtime generation cannot be replayed",
             ));
         }
-        if !matches!(record.lifecycle, Lifecycle::Stopped | Lifecycle::Failed) {
-            return Err(Status::failed_precondition(
-                "sandbox must be stopped or failed before a new generation starts",
-            ));
-        }
         if record.used_generations.len() >= MAX_GENERATIONS {
             return Err(Status::resource_exhausted(
                 "sandbox generation history is full; recreate the sandbox",
+            ));
+        }
+        if record.lifecycle == Lifecycle::Running {
+            self.update_observation(&operation, record).await?;
+        }
+        if record.lifecycle == Lifecycle::Running
+            && record.launch_epoch != 0
+            && epoch > record.launch_epoch
+        {
+            // The gateway starts a Completed sandbox with a new generation and
+            // no Stop, while its supervisor still runs. Every start rotates the
+            // credential epoch, so only a strictly newer one replaces it.
+            let mut candidate = record.clone();
+            candidate.lifecycle = Lifecycle::Stopping;
+            candidate.status = status(&candidate, None).encode_to_vec();
+            self.commit(&operation, record, candidate).await?;
+            self.complete_stop(&operation, record).await?;
+        }
+        if !matches!(record.lifecycle, Lifecycle::Stopped | Lifecycle::Failed) {
+            return Err(Status::failed_precondition(
+                "sandbox must be stopped or failed before a new generation starts",
             ));
         }
         let mut candidate = record.clone();
@@ -3440,6 +3456,48 @@ mod tests {
                 .start(start_request_at("generation-one", epoch)?)
                 .await?;
         }
+        assert_eq!(host.stops.load(Ordering::Relaxed), 1);
+        assert_eq!(host.starts.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn new_generation_replaces_a_completed_sandbox_supervisor() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        manager.create(sandbox("one")?).await?;
+        // A stale epoch never stops the running supervisor.
+        assert_eq!(
+            manager
+                .start(start_request_at("generation-two", 1)?)
+                .await
+                .err()
+                .map(|error| error.code()),
+            Some(tonic::Code::FailedPrecondition)
+        );
+        assert_eq!(host.stops.load(Ordering::Relaxed), 0);
+
+        // The gateway starts a Completed sandbox with a new generation and a
+        // rotated epoch, without stopping it first.
+        manager
+            .start(start_request_at("generation-three", 2)?)
+            .await?;
+        assert_eq!(host.stops.load(Ordering::Relaxed), 1);
+        assert_eq!(host.starts.load(Ordering::Relaxed), 1);
+        {
+            let state = manager.state.lock().await;
+            let record = state
+                .records
+                .get("one")
+                .ok_or_else(|| Status::internal("record is missing"))?;
+            assert!(record.lifecycle == Lifecycle::Running);
+            assert_eq!(record.generation, "generation-three");
+            assert_eq!(record.launch_epoch, 2);
+        }
+        manager
+            .start(start_request_at("generation-three", 2)?)
+            .await?;
         assert_eq!(host.stops.load(Ordering::Relaxed), 1);
         assert_eq!(host.starts.load(Ordering::Relaxed), 1);
         Ok(())

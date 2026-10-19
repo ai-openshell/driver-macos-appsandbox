@@ -19,7 +19,7 @@ There's no VM and no Linux guest. Workloads are Mach-O processes on the host's D
 
 | Area | Support |
 |---|---|
-| macOS | 26 on Apple silicon. Any macOS 26 build that passes [host qualification](docs/operations.md#host-qualification) is admitted, but only 26.7.1 (25G241) has run the lifecycle live, and only with the earlier OpenShell v0.1.3 integration. The isolation backend protocol is covered by tests against the upstream client, not yet by a live run. macOS 14 and 15 aren't admitted until [CI](docs/development.md#ci) qualifies them. Intel Macs aren't supported. |
+| macOS | 26 on Apple silicon. Any macOS 26 build that passes [host qualification](docs/operations.md#host-qualification) is admitted, but only 26.7.1 (25G241) has run the lifecycle live with the pinned gateway. macOS 14 and 15 aren't admitted until [CI](docs/development.md#ci) qualifies them. Intel Macs aren't supported. |
 | Network | Offline only. Workload networking is disabled. |
 | Filesystem | One fixed profile; see the [admitted request profile](docs/request-profile.md). |
 | Terminal | `exec --tty`, auto-TTY exec and `ssh -t` get a canonical-mode terminal (line editing, ^C, ^D, window size). Raw mode, job control and full-screen programs don't work yet, and there's no SFTP. `sandbox connect` attaches to the main process without a terminal. See [terminal sessions](docs/security-model.md#terminal-sessions). |
@@ -32,7 +32,7 @@ There's no VM and no Linux guest. Workloads are Mach-O processes on the host's D
 
 - An Apple silicon Mac on macOS 26 with SIP on and a sealed system volume.
 - An administrator with `sudo` who can grant the helper [Full Disk Access](docs/install.md#full-disk-access) in System Settings, or an MDM privacy profile that grants it. Without it, no sandbox account can be deleted.
-- Command Line Tools (`xcode-select --install`) and uv.
+- Command Line Tools (`xcode-select --install`), uv, and Z3 for building the gateway (`brew install z3`).
 - Rust 1.95.0 through rustup, as pinned in `rust-toolchain.toml`: `rustup toolchain install 1.95.0`. The build scripts never install a toolchain.
 - A Git clone of OpenShell that contains the commit in `UPSTREAM_REVISION`.
 - The `openshell` and `openshell-gateway` binaries built from that commit, as in step 1. No OpenShell release has the isolation backend protocol this driver uses yet, so release binaries don't work with it.
@@ -48,12 +48,13 @@ From source:
 git clone https://github.com/NVIDIA/OpenShell ../OpenShell
 ./scripts/build-driver.sh --local-repo ../OpenShell --target-dir "$PWD/target" --release
 ./build-runner.sh --runtime-dir "$PWD/target/release" --output-dir "$PWD/build/candidate"
-cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell/Cargo.toml \
+Z3_SYS_Z3_HEADER="$(brew --prefix z3)/include/z3.h" Z3_LIBRARY_PATH_OVERRIDE="$(brew --prefix z3)/lib" \
+  cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell/Cargo.toml \
     --target-dir "$PWD/target/openshell" -p openshell-cli -p openshell-gateway
 export PATH="$PWD/target/openshell/release:$PATH"
 ```
 
-`build-runner.sh` prints the candidate's manifest SHA-256. Keep it for step 3. The last command builds the CLI and gateway from the same verified snapshot as the supervisor.
+`build-runner.sh` prints the candidate's manifest SHA-256. Keep it for step 3. The last command builds the CLI and gateway from the same verified snapshot as the supervisor. The gateway links Homebrew's `libz3`, so keep Z3 installed while it runs.
 
 From a release, download with `gh` or `curl`, because a browser quarantines the files. Then check the checksum and where the files came from:
 

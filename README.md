@@ -35,7 +35,7 @@ There's no VM and no Linux guest. Workloads are Mach-O processes on the host's D
 - Command Line Tools (`xcode-select --install`), uv, and Z3 for building the gateway (`brew install z3`).
 - Rust 1.95.0 through rustup, as pinned in `rust-toolchain.toml`: `rustup toolchain install 1.95.0`. The build scripts never install a toolchain.
 - A Git clone of OpenShell that contains the commit in `UPSTREAM_REVISION`.
-- The `openshell` and `openshell-gateway` binaries built from that commit, as in step 1. No OpenShell release has the isolation backend protocol this driver uses yet, so release binaries don't work with it.
+- The `openshell` and `openshell-gateway` binaries built from that commit, as in step 1, even when you install this driver from a release. No OpenShell release has the isolation backend protocol yet.
 - The Directory Services names `_osasb*` and UIDs and GIDs 62000..62999, reserved for the helper. No administrator, MDM or other root program may change them while the helper or its leases exist. A collision fails without repair.
 
 Qualification checks SIP, the sealed volume and Full Disk Access. Run every step as the operator from a checkout of this repository, unless it uses `sudo`.
@@ -48,13 +48,9 @@ From source:
 git clone https://github.com/NVIDIA/OpenShell ../OpenShell
 ./scripts/build-driver.sh --local-repo ../OpenShell --target-dir "$PWD/target" --release
 ./build-runner.sh --runtime-dir "$PWD/target/release" --output-dir "$PWD/build/candidate"
-Z3_SYS_Z3_HEADER="$(brew --prefix z3)/include/z3.h" Z3_LIBRARY_PATH_OVERRIDE="$(brew --prefix z3)/lib" \
-  cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell/Cargo.toml \
-    --target-dir "$PWD/target/openshell" -p openshell-cli -p openshell-gateway
-export PATH="$PWD/target/openshell/release:$PATH"
 ```
 
-`build-runner.sh` prints the candidate's manifest SHA-256. Keep it for step 3. The last command builds the CLI and gateway from the same verified snapshot as the supervisor. The gateway links Homebrew's `libz3`, so keep Z3 installed while it runs.
+`build-runner.sh` prints the candidate's manifest SHA-256. Keep it for step 3.
 
 From a release, download with `gh` or `curl`, because a browser quarantines the files. Then check the checksum and where the files came from:
 
@@ -67,6 +63,19 @@ tar -xzf openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz
 ```
 
 The extracted directory is the candidate. The release notes list its manifest SHA-256 and the `helper-admin.sh` SHA-256. Check out this repository at the same tag for the scripts and `deploy/` templates. [Installation details](docs/install.md#get-a-candidate) explains what the build and the checks do.
+
+Either way, build the OpenShell CLI and gateway from the commit in `UPSTREAM_REVISION`. No OpenShell release has the isolation backend protocol yet, and the rolling `dev` build follows OpenShell's `main`, so neither matches the pinned commit. The release archive doesn't include them.
+
+```bash
+git clone https://github.com/NVIDIA/OpenShell ../OpenShell  # if you haven't already
+./scripts/prepare-upstream.sh --local-repo ../OpenShell
+Z3_SYS_Z3_HEADER="$(brew --prefix z3)/include/z3.h" Z3_LIBRARY_PATH_OVERRIDE="$(brew --prefix z3)/lib" \
+    cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell/Cargo.toml \
+    --target-dir "$PWD/target/openshell" -p openshell-cli -p openshell-gateway
+export PATH="$PWD/target/openshell/release:$PATH"
+```
+
+`prepare-upstream.sh` extracts the pinned commit into `.upstream/OpenShell` and checks its digest, or verifies the snapshot `build-driver.sh` already made. The gateway links Homebrew's `libz3`, so keep Z3 installed while it runs.
 
 ### 2. Prepare the operator configuration
 

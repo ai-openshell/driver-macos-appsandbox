@@ -108,10 +108,10 @@ jobs:
           export Z3_SYS_Z3_HEADER="$z3/include/z3.h" Z3_LIBRARY_PATH_OVERRIDE="$z3/lib"
           cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell/Cargo.toml \
             --target-dir "$RUNNER_TEMP/openshell-target" -p openshell-cli -p openshell-gateway
-          mkdir "$RUNNER_TEMP/openshell"
+          mkdir "$RUNNER_TEMP/openshell-bin"
           cp "$RUNNER_TEMP/openshell-target/release/openshell" \
-            "$RUNNER_TEMP/openshell-target/release/openshell-gateway" "$RUNNER_TEMP/openshell/"
-          echo "$RUNNER_TEMP/openshell" >> "$GITHUB_PATH"
+            "$RUNNER_TEMP/openshell-target/release/openshell-gateway" "$RUNNER_TEMP/openshell-bin/"
+          echo "$RUNNER_TEMP/openshell-bin" >> "$GITHUB_PATH"
 
       - name: Prepare the operator configuration
         run: ./scripts/setup-operator.sh prepare

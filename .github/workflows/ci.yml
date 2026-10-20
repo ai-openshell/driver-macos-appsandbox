@@ -34,7 +34,7 @@ jobs:
           git init -q "$RUNNER_TEMP/OpenShell"
           git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/NVIDIA/OpenShell "$(cat UPSTREAM_REVISION)"
 
-      - name: Prepare the patched upstream snapshot
+      - name: Prepare the pinned upstream snapshot
         run: ./scripts/prepare-upstream.sh --local-repo "$RUNNER_TEMP/OpenShell"
 
       - name: Check formatting

@@ -8249,6 +8249,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    #[ignore = "needs SIP fully enabled, which hosted CI runners don't have"]
     fn this_host_reports_a_sealed_volume_and_sip() -> Result<(), Status> {
         // Read-only queries; neither needs root.
         let volume = Command::new("/usr/sbin/diskutil")

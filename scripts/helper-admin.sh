@@ -137,8 +137,27 @@ appsandbox_require_protected_script() {
     done
 }
 
+# A clean macOS has neither until some product installs a privileged helper or
+# a /var/lib state directory. install creates them after verifying the candidate.
+appsandbox_creatable_parents='/Library/PrivilegedHelperTools /private/var/lib'
+
 appsandbox_check_install_parents() {
     for parent in / /Library /Library/PrivilegedHelperTools '/Library/Application Support' /Library/LaunchDaemons /private /private/var /private/var/lib; do
+        case " $appsandbox_creatable_parents " in
+            *" $parent "*) [ -e "$parent" ] || [ -L "$parent" ] || continue ;;
+        esac
+        appsandbox_check_install_parent "$parent" || return 1
+    done
+}
+
+# mkdir fails rather than follow anything created in the meantime, and only
+# root can create entries in the already checked grandparents.
+appsandbox_create_install_parents() {
+    for parent in $appsandbox_creatable_parents; do
+        if [ ! -e "$parent" ] && [ ! -L "$parent" ]; then
+            /bin/mkdir -m 0755 "$parent" && /usr/sbin/chown root:wheel "$parent" || return 1
+            printf 'Created system directory: %s\n' "$parent"
+        fi
         appsandbox_check_install_parent "$parent" || return 1
     done
 }
@@ -600,6 +619,7 @@ cmd_install() {
         fi
     done
 
+    appsandbox_create_install_parents || exit 1
     install -d -o root -g wheel -m 0755 "$configuration" || exit 1
     install -d -o root -g wheel -m 0711 "$configuration/state" "$configuration/state/leases" "$runtime_root" "$runtime_root/run" "$runtime_root/run/leases" "$homes_root" "$homes_root/homes" || exit 1
     install -d -o root -g wheel -m 0700 "$configuration/tls" || exit 1

@@ -19,7 +19,7 @@ There's no VM and no Linux guest. Workloads are Mach-O processes on the host's D
 
 | Area | Support |
 |---|---|
-| macOS | 26 on Apple silicon. Any macOS 26 build that passes [host qualification](docs/operations.md#host-qualification) is admitted, but only 26.7.1 (25G241) has run the lifecycle live with the pinned gateway. macOS 14 and 15 aren't admitted until [CI](docs/development.md#ci) qualifies them. Intel Macs aren't supported. |
+| macOS | 26 on Apple silicon. Any macOS 26 build that passes [host qualification](docs/operations.md#host-qualification) is admitted, but only 26.7.1 (25G241) has run the lifecycle live with the pinned gateway. macOS 14 and 15 aren't admitted until they pass the lifecycle on a Mac with SIP on; see [CI](docs/development.md#ci). Intel Macs aren't supported. |
 | Network | Offline only. Workload networking is disabled. |
 | Filesystem | One fixed profile; see the [admitted request profile](docs/request-profile.md). |
 | Terminal | `exec --tty`, auto-TTY exec and `ssh -t` get a canonical-mode terminal (line editing, ^C, ^D, window size). Raw mode, job control and full-screen programs don't work yet, and there's no SFTP. `sandbox connect` attaches to the main process without a terminal. See [terminal sessions](docs/security-model.md#terminal-sessions). |

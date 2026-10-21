@@ -4,6 +4,10 @@
 # Install the root helper on each supported macOS major, qualify the host, and
 # run the sandbox lifecycle through the OpenShell CLI and gateway built from
 # the pinned commit.
+# Qualification has no override for System Integrity Protection, and GitHub's
+# hosted runners don't have it fully enabled. There the job checks that
+# qualification refuses the host at that precondition, then uninstalls; the
+# lifecycle runs only on a host with SIP on, such as a self-hosted Mac.
 # It needs sudo and takes a while, so it runs nightly and on demand, not per PR.
 name: macOS e2e
 
@@ -67,6 +71,11 @@ jobs:
             echo "application.sb sha256 $profile_sha256"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          # The exact line the helper's SIP precondition requires.
+          sip=false
+          if [ "$(csrutil status)" = 'System Integrity Protection status: enabled.' ]; then
+            sip=true
+          fi
           reviewed=false
           if grep -Eq "^$major [0-9A-Z]+ $profile_sha256\$" ci/reviewed-application-sb.txt; then
             reviewed=true
@@ -75,6 +84,7 @@ jobs:
           fi
           {
             echo "reviewed=$reviewed"
+            echo "sip=$sip"
             echo "major=$major"
             echo "build=$build"
             echo "sha256=$profile_sha256"
@@ -128,23 +138,40 @@ jobs:
             --credentials-dir "$HOME/Library/Application Support/OpenShellAppSandbox/helper-credentials" \
             --operator-uid "$(id -u)" --gateway-endpoint https://localhost:18780 --bootstrap
 
+      - name: Check that qualification refuses a host without SIP
+        if: steps.profile.outputs.sip != 'true'
+        run: |
+          if "$HELPER" qualify > "$RUNNER_TEMP/evidence/qualify.txt" 2>&1; then
+            cat "$RUNNER_TEMP/evidence/qualify.txt"
+            echo "::error::qualification passed on a host without SIP fully enabled"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/evidence/qualify.txt"
+          grep -q 'host qualification failed at preconditions: System Integrity Protection is not fully enabled' \
+            "$RUNNER_TEMP/evidence/qualify.txt"
+          echo 'SIP is not fully enabled on this runner: qualification refused it as expected, and the lifecycle was skipped.' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Qualify the host and start the driver and gateway
+        if: steps.profile.outputs.sip == 'true'
         run: |
           started=$SECONDS
           ./scripts/setup-operator.sh start
           echo "setup-operator start, including the first qualification: $((SECONDS - started)) s" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Qualify the host again
+        if: steps.profile.outputs.sip == 'true'
         run: |
           started=$SECONDS
           "$HELPER" qualify | tee "$RUNNER_TEMP/evidence/qualify.txt"
           echo "appsandbox-helper qualify: $((SECONDS - started)) s" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Run the sandbox lifecycle twice
+        if: steps.profile.outputs.sip == 'true'
         run: ./scripts/e2e-lifecycle.sh --repeat 2 --output-dir "$RUNNER_TEMP/evidence/lifecycle"
 
       # Hosted VM timing is not representative; the hard 15 s gate runs on a physical Mac.
       - name: Flag create and start above 15 s
+        if: steps.profile.outputs.sip == 'true'
         run: |
           jq -r '.runs[] | .run as $run | .steps[]
             | select((.step == "01-create" or .step == "06-start") and .ms > 15000)
@@ -159,9 +186,14 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stop the services and uninstall the helper
+        env:
+          SIP: ${{ steps.profile.outputs.sip }}
         run: |
-          launchctl bootout "gui/$(id -u)/com.nvidia.openshell.appsandbox.gateway"
-          launchctl bootout "gui/$(id -u)/com.nvidia.openshell.appsandbox.driver"
+          # Without SIP the driver and gateway were never started.
+          if [ "$SIP" = true ]; then
+            launchctl bootout "gui/$(id -u)/com.nvidia.openshell.appsandbox.gateway"
+            launchctl bootout "gui/$(id -u)/com.nvidia.openshell.appsandbox.driver"
+          fi
           sudo /bin/sh "$STAGE/helper-admin.sh" uninstall
 
       - name: Collect logs and the qualification record

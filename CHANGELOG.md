@@ -28,5 +28,5 @@ The first public release. It builds against OpenShell `b58e24c9dabd6d4bcf2b71865
 ### Open questions
 
 - When the backend refuses a policy at attach, the gateway shows only `SupervisorExited`. The reason is in the root-only helper log, because the supervisor doesn't report it to the gateway.
-- macOS 14 and 15 still need a passing CI qualification and a reviewed `application.sb`.
+- macOS 14 and 15 still need a passing lifecycle run on a Mac with SIP on. GitHub's hosted runners lack SIP, so the nightly e2e only checks that qualification refuses them.
 - Notarization may reject the private `com.apple.security.temporary-exception.sbpl` entitlement in `strict-runner-entitlements.plist`, and the hardened runtime may change the native probe results. Both matter only for a Developer ID signed release.

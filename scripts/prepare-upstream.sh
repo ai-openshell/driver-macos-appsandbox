@@ -161,7 +161,7 @@ if len(sys.argv) == 3:
 # Updating the pin also requires reviewing this digest. It pins the extracted
 # files and modes, not tar header bytes, which vary between Git versions, and
 # still detects local Git attribute or filter rules that alter file contents.
-expected_source_sha256=585fa49688f7e3cc4e0c4a8f123b485127fc29d4a656ddf583e43de150dc0c54
+expected_source_sha256=df540188a0967f12295983e9c0a525d95c77a9f1609259412daf58b3095b2f74
 source_inventory=$(uv --no-cache run --no-project --no-config --no-python-downloads --offline \
     --python /usr/bin/python3 python -c "$compare_program" "$expected") || exit 1
 source_sha256=$(printf '%s\n' "$source_inventory" | sed -n 's/^snapshot_sha256=//p')
@@ -200,3 +200,4 @@ else
     mv "$expected" "$snapshot" || exit 1
     printf 'Prepared dependency: %s\n' "$snapshot"
 fi
+/usr/bin/python3 "$repo_root/scripts/prepare-native-upstream.py" || exit 1

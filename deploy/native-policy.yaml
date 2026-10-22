@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# The only policy the App Sandbox driver admits; see docs/request-profile.md.
+# Compatibility offline policy for the App Sandbox driver; see docs/request-profile.md.
 # Pass it with `openshell sandbox create --policy`.
 version: 1
 filesystem_policy:

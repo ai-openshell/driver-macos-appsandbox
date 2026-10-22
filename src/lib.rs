@@ -7,8 +7,10 @@
 //! a request never marks the workload ready before its supervisor is attached.
 
 pub mod compute;
+pub mod environment;
 pub mod launch_proof;
 pub mod process;
+pub mod resources;
 pub mod toolchain;
 pub mod uid;
 
@@ -28,5 +30,14 @@ pub mod descriptor;
 pub mod helper;
 #[cfg(feature = "runtime")]
 pub mod manager;
+#[cfg(all(feature = "runtime", target_os = "macos"))]
+pub mod network;
 #[cfg(feature = "runtime")]
 pub mod preflight;
+#[cfg(feature = "runtime")]
+pub mod profile;
+#[cfg(feature = "runtime")]
+pub mod sftp;
+
+#[cfg(feature = "runtime")]
+pub mod workspace;

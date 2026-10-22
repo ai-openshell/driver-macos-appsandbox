@@ -59,7 +59,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request as RpcRequest, Response as RpcResponse, Status, Streaming};
 
 use crate::backend::{
-    NativePreflightCollector, confirm_launch, resource_claims, validate_runtime_policy,
+    NativePreflightCollector, confirm_launch, resource_claims, validate_execution_policy,
 };
 use crate::descriptor::{BACKEND_NAME, NativeDescriptor, validate_offline_policy};
 use crate::helper::GatewayVerification;
@@ -86,11 +86,15 @@ pub struct BoundaryInputs {
     pub launch_proof: AuthenticatedNativeLaunchProof,
     pub auth: SupervisorAuthBundle,
     pub gateway: GatewayVerification,
+    pub workload_environment: BTreeMap<String, String>,
+    pub managed_environment: BTreeMap<String, String>,
 }
 
 /// One generation's App Sandbox boundary and its protocol state.
 pub struct AppSandboxBoundary {
     descriptor: NativeDescriptor,
+    workload_environment: BTreeMap<String, String>,
+    managed_environment: BTreeMap<String, String>,
     payload: Vec<u8>,
     operator_uid: u32,
     collector: Arc<dyn NativePreflightCollector>,
@@ -176,7 +180,14 @@ impl AppSandboxBoundary {
             launch_proof,
             auth,
             gateway,
+            workload_environment,
+            managed_environment,
         } = inputs;
+        crate::environment::validate_workload_environment(
+            workload_environment
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )?;
         if auth.session_id != descriptor.session_id
             || auth.runtime_generation != descriptor.generation
         {
@@ -212,6 +223,8 @@ impl AppSandboxBoundary {
         Ok(Arc::new(Self {
             registry: SandboxConnectionRegistry::new(auth.session_id, auth.session_rotation),
             descriptor,
+            workload_environment,
+            managed_environment,
             payload,
             operator_uid,
             collector,
@@ -231,6 +244,11 @@ impl AppSandboxBoundary {
     #[must_use]
     pub fn driver_descriptor(&self) -> &[u8] {
         &self.payload
+    }
+
+    /// Resource watchdogs begin after preflight, when workload execution starts.
+    pub async fn workload_started(&self) -> bool {
+        self.state.lock().await.main.is_some()
     }
 
     /// Trusted launch metadata for the supervisor's registered-backend client.
@@ -403,7 +421,7 @@ impl AppSandboxBoundary {
             return;
         }
         let request_id = envelope.request_id.clone();
-        let response = match self.control(&principal, &envelope).await {
+        let mut response = match self.control(&principal, &envelope).await {
             Ok(response) => response,
             Err(error) => error_response(&error),
         };
@@ -415,6 +433,20 @@ impl AppSandboxBoundary {
             _ => None,
         };
         let exec = matches!(response, Response::ExecStarted { .. });
+        let loopback =
+            if let (Response::LoopbackConnected, Request::LoopbackConnect { host, port }) =
+                (&response, &envelope.request)
+            {
+                match self.connect_loopback(*host, *port).await {
+                    Ok(stream) => Some(stream),
+                    Err(error) => {
+                        response = error_response(&error);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
         let frame = match wire::encode_frame(&ResponseEnvelope {
             request_id,
             response,
@@ -428,7 +460,10 @@ impl AppSandboxBoundary {
         if stream.write_all(&frame).await.is_err() || stream.flush().await.is_err() {
             return;
         }
-        if let Some(process) = attached {
+        if let Some(mut service) = loopback {
+            let mut ended = self.ended.subscribe();
+            tokio::select! { _=ended.wait_for(|v|*v)=>{}, _=tokio::io::copy_bidirectional(&mut stream,&mut service)=>{} }
+        } else if let Some(process) = attached {
             pump_process(process, exec, stream).await;
         }
     }
@@ -557,13 +592,18 @@ impl AppSandboxBoundary {
                 provider_env_revision,
                 provider_env,
                 provider_files,
-                ..
+                ca_cert,
+                ca_bundle,
             } => {
-                if !provider_env.is_empty() || !provider_files.is_empty() {
-                    return Err(no_providers());
-                }
-                self.start_agent(sandbox_id, spec, *provider_env_revision)
-                    .await?
+                self.start_agent(
+                    sandbox_id,
+                    spec,
+                    *provider_env_revision,
+                    provider_env,
+                    provider_files,
+                    ca_bundle.as_deref().or(ca_cert.as_deref()),
+                )
+                .await?
             }
             Request::UpdateProviderEnvironment {
                 generation,
@@ -571,11 +611,13 @@ impl AppSandboxBoundary {
                 provider_env,
                 provider_files,
             } => {
-                if !provider_env.is_empty() || !provider_files.is_empty() {
-                    return Err(no_providers());
-                }
-                self.update_provider_environment(*generation, *revision)
-                    .await?
+                self.update_provider_environment(
+                    *generation,
+                    *revision,
+                    provider_env,
+                    provider_files,
+                )
+                .await?
             }
             Request::AttachProcess { process_id } => {
                 let process = self.known_process(process_id).await?;
@@ -614,10 +656,9 @@ impl AppSandboxBoundary {
                     .await?;
                 Response::Resized
             }
-            Request::LoopbackConnect { .. } => {
-                return Err(BackendError::Unsupported(
-                    "native offline boundaries do not support port forwarding".to_owned(),
-                ));
+            Request::LoopbackConnect { host, port } => {
+                self.validate_loopback(*host, *port).await?;
+                Response::LoopbackConnected
             }
             Request::OpenMediation | Request::AcceptNetwork | Request::DiscoverPolicy => {
                 return Err(BackendError::Descriptor(
@@ -635,6 +676,70 @@ impl AppSandboxBoundary {
         Ok(response)
     }
 
+    async fn validate_loopback(
+        &self,
+        host: std::net::IpAddr,
+        port: u16,
+    ) -> Result<(), BackendError> {
+        let state = self.state.lock().await;
+        if state.confirmation.is_none()
+            || state.main.is_none()
+            || state.terminal
+            || host != std::net::Ipv4Addr::LOCALHOST
+            || !self
+                .descriptor
+                .execution
+                .as_ref()
+                .is_some_and(|p| p.options.service_ports.contains(&port))
+        {
+            return Err(BackendError::Denied("native forwarding requires a running sandbox and an admitted IPv4 loopback service".into()));
+        }
+        Ok(())
+    }
+
+    async fn connect_loopback(
+        &self,
+        host: std::net::IpAddr,
+        port: u16,
+    ) -> Result<tokio::net::TcpStream, BackendError> {
+        self.validate_loopback(host, port).await?;
+        let uid = self.descriptor.uid;
+        tokio::task::spawn_blocking(move || crate::network::verify_service(uid, port))
+            .await
+            .map_err(|_| BackendError::Denied("native service attribution failed".into()))??;
+        let stream = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::net::TcpStream::connect((host, port)),
+        )
+        .await
+        .map_err(|_| BackendError::Unavailable("native loopback connect timed out".into()))?
+        .map_err(|_| BackendError::Unavailable("native loopback connect failed".into()))?;
+        let client_port = stream
+            .local_addr()
+            .map_err(|_| BackendError::Denied("native forwarding socket address".into()))?
+            .port();
+        let mut verified = false;
+        for _ in 0..20 {
+            if tokio::task::spawn_blocking(move || {
+                crate::network::verify_service_connection(uid, port, client_port)
+            })
+            .await
+            .map_err(|_| BackendError::Denied("native service attribution failed".into()))?
+            .is_ok()
+            {
+                verified = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        if !verified {
+            return Err(BackendError::Denied(
+                "native forwarding could not verify the connected service owner".into(),
+            ));
+        }
+        Ok(stream)
+    }
+
     /// The fixed native policy stands in for an image policy.
     fn discover_policy(&self) -> Result<Response, BackendError> {
         let yaml = String::from_utf8(self.descriptor.read_policy()?)
@@ -649,7 +754,7 @@ impl AppSandboxBoundary {
     }
 
     async fn attach(&self, policy: &wire::SandboxPolicyWire) -> Result<Response, BackendError> {
-        validate_runtime_policy(&policy.clone().into())?;
+        validate_execution_policy(&self.descriptor, &policy.clone().into())?;
         let uid = DedicatedUid::new(self.descriptor.uid, self.operator_uid)
             .map_err(|error| BackendError::Denied(error.to_string()))?;
         uid::verify_current_credentials(uid, self.descriptor.gid)
@@ -742,6 +847,9 @@ impl AppSandboxBoundary {
         sandbox_id: &str,
         spec: &wire::AgentSpecWire,
         provider_env_revision: u64,
+        provider_env: &HashMap<String, String>,
+        provider_files: &HashMap<String, String>,
+        trust_bundle: Option<&str>,
     ) -> Result<Response, BackendError> {
         let mut state = self.state.lock().await;
         if state.confirmation.is_none() {
@@ -759,43 +867,108 @@ impl AppSandboxBoundary {
                 "the agent has already started".to_owned(),
             ));
         }
-        if spec.interactive
-            || spec.timeout_secs != 0
+        if spec.timeout_secs != 0
             || spec
                 .workdir
                 .as_deref()
                 .is_some_and(|workdir| Path::new(workdir) != self.descriptor.container_dir)
         {
             return Err(BackendError::Unsupported(
-                "native agent requires a non-interactive launch without a timeout in its assigned container"
+                "native agent requires a launch without a timeout in its assigned container"
                     .to_owned(),
             ));
         }
-        if spec.program.is_empty() {
+        if spec.program.is_empty() && !spec.args.is_empty() {
             return Err(BackendError::Process(
-                "native agent requires an explicit command".to_owned(),
+                "scratch shell cannot have command arguments".to_owned(),
             ));
         }
         self.descriptor.validate(self.operator_uid)?;
-        // The supervisor's TLS-interception CA is not installed: the workload
-        // has no network for any proxy to intercept.
+        let networking = self
+            .descriptor
+            .execution
+            .as_ref()
+            .is_some_and(|profile| profile.proxy_addr.is_some());
+        if !networking && (!provider_env.is_empty() || !provider_files.is_empty()) {
+            return Err(no_providers());
+        }
+        let mut managed_environment = self.managed_environment.clone();
+        if networking {
+            let bundle = trust_bundle.ok_or_else(|| {
+                BackendError::Denied("native proxy trust bundle is missing".into())
+            })?;
+            if bundle.len() > 512 * 1024
+                || bundle.contains("PRIVATE KEY")
+                || rustls_pemfile::certs(&mut bundle.as_bytes())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| BackendError::Denied("invalid native proxy CA bundle".into()))?
+                    .is_empty()
+            {
+                return Err(BackendError::Denied(
+                    "invalid native proxy CA bundle".into(),
+                ));
+            }
+            let relative = Path::new(".openshell/trust.pem");
+            crate::workspace::publish(&self.descriptor.container_dir, relative, bundle.as_bytes())?;
+            let path = self
+                .descriptor
+                .container_dir
+                .join(relative)
+                .display()
+                .to_string();
+            for name in [
+                "SSL_CERT_FILE",
+                "CURL_CA_BUNDLE",
+                "REQUESTS_CA_BUNDLE",
+                "NODE_EXTRA_CA_CERTS",
+                "GIT_SSL_CAINFO",
+            ] {
+                managed_environment.insert(name.to_owned(), path.clone());
+            }
+        }
+        if let Some(profile) = &self.descriptor.execution {
+            crate::workspace::install_mounts(
+                &self.descriptor.container_dir,
+                &profile.options.mounts,
+            )?;
+        }
         let executor = Arc::new(NativeExecutor::new(NativeLaunchConfig {
             runner: self.descriptor.runner.clone(),
             expected_uid: self.descriptor.uid,
             expected_gid: self.descriptor.gid,
             container_dir: self.descriptor.container_dir.clone(),
             environment: self.descriptor.environment.clone(),
+            workload_environment: self.workload_environment.clone(),
+            managed_environment,
+            limits: self
+                .descriptor
+                .execution
+                .as_ref()
+                .map(|p| p.options.limits.clone())
+                .unwrap_or_default(),
             launch_proof: self.launch_proof.clone(),
         })?);
+        let provider_snapshot = crate::workspace::provider_snapshot(
+            &self.descriptor.container_dir,
+            provider_env,
+            provider_files,
+        )?;
+        executor
+            .update_provider_environment(provider_snapshot)
+            .await?;
         let process = executor
             .spawn(ExecSpec {
-                program: spec.program.clone(),
+                program: if spec.program.is_empty() {
+                    "/bin/sh".to_owned()
+                } else {
+                    spec.program.clone()
+                },
                 args: spec.args.clone(),
                 shell: None,
                 runtime_helper: None,
                 env: Vec::new(),
                 workdir: Some(self.descriptor.container_dir.display().to_string()),
-                pty: false,
+                pty: spec.interactive,
             })
             .await?;
         let process_id = format!("{}:main", self.descriptor.generation);
@@ -809,12 +982,13 @@ impl AppSandboxBoundary {
         })
     }
 
-    /// Acknowledge an empty provider snapshot. Every workload launch clears
-    /// its environment, so empty is exactly what each later exec receives.
+    /// Publish one ordered provider placeholder snapshot for subsequent execs.
     async fn update_provider_environment(
         &self,
         generation: u64,
         revision: u64,
+        provider_env: &HashMap<String, String>,
+        provider_files: &HashMap<String, String>,
     ) -> Result<Response, BackendError> {
         let mut state = self.state.lock().await;
         let executor = state.executor.clone().ok_or_else(|| {
@@ -828,6 +1002,26 @@ impl AppSandboxBoundary {
                 applied: false,
             });
         }
+        if self
+            .descriptor
+            .execution
+            .as_ref()
+            .is_none_or(|profile| profile.proxy_addr.is_none())
+            && (!provider_env.is_empty() || !provider_files.is_empty())
+        {
+            return Err(no_providers());
+        }
+        if generation > 1024 {
+            return Err(BackendError::Unavailable(
+                "native provider publication budget exhausted".into(),
+            ));
+        }
+        let snapshot = crate::workspace::provider_snapshot(
+            &self.descriptor.container_dir,
+            provider_env,
+            provider_files,
+        )?;
+        executor.update_provider_environment(snapshot).await?;
         state.provider_generation = generation;
         state.provider_revision = revision;
         Ok(Response::ProviderEnvironmentUpdated {
@@ -1467,6 +1661,8 @@ mod tests {
             descriptor,
             operator_uid: 501,
             collector: Arc::new(NoCollector),
+            workload_environment: BTreeMap::new(),
+            managed_environment: BTreeMap::new(),
             auth: bundle.clone(),
             gateway: GatewayVerification {
                 gateway_id: "test-gateway".to_owned(),

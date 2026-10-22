@@ -6,13 +6,15 @@ An out-of-tree [OpenShell](https://github.com/NVIDIA/OpenShell) compute driver t
 
 There's no VM and no Linux guest. Workloads are Mach-O processes on the host's Darwin kernel, so they can use Darwin APIs and Apple toolchains. App Sandbox shares that kernel and the platform services with the host, so it isn't a VM's kernel boundary.
 
+> **Alpha.** Expect breaking changes. It needs a patched OpenShell CLI and gateway built from source (see [patches](patches/OpenShell/README.md)), a root helper and Full Disk Access. Only one macOS build has run the lifecycle live, and nothing has had an independent security review. Read [Before you rely on this](docs/security-model.md#before-you-rely-on-this) and [validation](docs/parity.md#validation) before you evaluate it.
+
 ## How it works
 
 | Component | Runs as | What it does |
 |---|---|---|
 | Driver, `openshell-driver-appsandbox` | You, the operator, from a LaunchAgent | Serves the gateway over a private Unix socket. |
 | Helper, `appsandbox-helper` | Root, as a LaunchDaemon | Creates a hidden account `_osasbNNNNN` with a UID in 62000..62999 for each sandbox, and starts the supervisor under it. |
-| Supervisor, `appsandbox-supervisor` | The sandbox account | OpenShell's unmodified supervisor, plus the App Sandbox isolation backend it drives over OpenShell's isolation backend protocol. Both run in this one process: the backend listens on a private TLS socket in the account's runtime directory, and the supervisor reaches it as a registered backend named `macos-appsandbox`. |
+| Supervisor, `appsandbox-supervisor` | The sandbox account | OpenShell's pinned supervisor with the tracked native listener patch, plus the App Sandbox isolation backend it drives over OpenShell's isolation backend protocol. Both run in this one process: the backend listens on a private TLS socket in the account's runtime directory, and the supervisor reaches it as a registered backend named `macos-appsandbox`. |
 | Runner, `AppSandboxRunner.app` | The sandbox account, in App Sandbox | Starts every workload command. It's a signed App Sandbox app. |
 
 ## Status and support
@@ -20,10 +22,12 @@ There's no VM and no Linux guest. Workloads are Mach-O processes on the host's D
 | Area | Support |
 |---|---|
 | macOS | 26 on Apple silicon. Any macOS 26 build that passes [host qualification](docs/operations.md#host-qualification) is admitted, but only 26.7.1 (25G241) has run the lifecycle live with the pinned gateway. macOS 14 and 15 aren't admitted until they pass the lifecycle on a Mac with SIP on; see [CI](docs/development.md#ci). Intel Macs aren't supported. |
-| Network | Offline only. Workload networking is disabled. |
-| Filesystem | One fixed profile; see the [admitted request profile](docs/request-profile.md). |
-| Terminal | `exec --tty`, auto-TTY exec and `ssh -t` get a canonical-mode terminal (line editing, ^C, ^D, window size). Raw mode, job control and full-screen programs don't work yet, and there's no SFTP. `sandbox connect` attaches to the main process without a terminal. See [terminal sessions](docs/security-model.md#terminal-sessions). |
-| Workloads | No setuid programs and no execution of files the workload writes. The Command Line Tools are on `PATH`; see [running workloads](docs/workloads.md). |
+| Network | Explicit policy-enforcing HTTP(S)/CONNECT proxy, provider rewriting and admitted service forwarding; direct TCP/UDP/DNS remain denied. See [scope and validation](docs/parity.md). |
+| Filesystem | Root-signed per-generation policies and explicit host path mappings; see [request admission](docs/request-profile.md). |
+| Terminal | Main and exec PTYs, raw mode, job control and resize; TIOCSTI input injection remains denied. |
+| Files and environment | Upload/download, container-rooted SFTP, and create-time environment variables; see [driver parity](docs/parity.md). |
+| Workloads | No setuid programs. Generated binaries and scripts inherit App Sandbox; existing quarantine is preserved. The Command Line Tools are on `PATH`; see [running workloads](docs/workloads.md). |
+| Fleet | An MDM can grant Full Disk Access with the profile each release attaches; see [Full Disk Access](docs/install.md#full-disk-access). |
 | Accounts | At most 1,000 sandboxes over the life of an installation; see the [account lifetime limit](docs/operations.md#account-lifetime-limit). |
 
 ## Quick start
@@ -35,7 +39,7 @@ There's no VM and no Linux guest. Workloads are Mach-O processes on the host's D
 - Command Line Tools (`xcode-select --install`), uv, and Z3 for building the gateway (`brew install z3`).
 - Rust 1.95.0 through rustup, as pinned in `rust-toolchain.toml`: `rustup toolchain install 1.95.0`. The build scripts never install a toolchain.
 - A Git clone of OpenShell that contains the commit in `UPSTREAM_REVISION`.
-- The `openshell` and `openshell-gateway` binaries built from that commit, as in step 1, even when you install this driver from a release. No OpenShell release has the isolation backend protocol yet.
+- The `openshell` and `openshell-gateway` binaries built from the pinned commit and tracked patches, as in step 1, even when you install this driver from a release. No OpenShell release has the isolation backend protocol yet.
 - The Directory Services names `_osasb*` and UIDs and GIDs 62000..62999, reserved for the helper. No administrator, MDM or other root program may change them while the helper or its leases exist. A collision fails without repair.
 
 Qualification checks SIP, the sealed volume and Full Disk Access. Run every step as the operator from a checkout of this repository, unless it uses `sudo`.
@@ -70,12 +74,12 @@ Either way, build the OpenShell CLI and gateway from the commit in `UPSTREAM_REV
 git clone https://github.com/NVIDIA/OpenShell ../OpenShell  # if you haven't already
 ./scripts/prepare-upstream.sh --local-repo ../OpenShell
 Z3_SYS_Z3_HEADER="$(brew --prefix z3)/include/z3.h" Z3_LIBRARY_PATH_OVERRIDE="$(brew --prefix z3)/lib" \
-    cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell/Cargo.toml \
+    cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell-native/Cargo.toml \
     --target-dir "$PWD/target/openshell" -p openshell-cli -p openshell-gateway
 export PATH="$PWD/target/openshell/release:$PATH"
 ```
 
-`prepare-upstream.sh` extracts the pinned commit into `.upstream/OpenShell` and checks its digest, or verifies the snapshot `build-driver.sh` already made. The gateway links Homebrew's `libz3`, so keep Z3 installed while it runs.
+`prepare-upstream.sh` extracts the pinned commit into `.upstream/OpenShell` and checks its digest, or verifies the snapshot `build-driver.sh` already made. It also derives `.upstream/OpenShell-native` with the tracked patches; build the gateway and CLI from that tree. The gateway links Homebrew's `libz3`, so keep Z3 installed while it runs.
 
 ### 2. Prepare the operator configuration
 

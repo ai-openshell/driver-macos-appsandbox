@@ -22,10 +22,9 @@ use openshell_core::{
         DeleteWorkspaceResponse, DriverSandbox, EnsureWorkspaceRequest, EnsureWorkspaceResponse,
         GetCapabilitiesRequest, GetCapabilitiesResponse, GetSandboxRequest, GetSandboxResponse,
         IsolationBackendRegistration, ListSandboxesRequest, ListSandboxesResponse,
-        ResourceCapabilities, StartSandboxRequest, StartSandboxResponse, StopSandboxRequest,
-        StopSandboxResponse, ValidateSandboxCreateRequest, ValidateSandboxCreateResponse,
-        WatchSandboxesEvent, WatchSandboxesRequest, compute_driver_server::ComputeDriver,
-        watch_sandboxes_event,
+        StartSandboxRequest, StartSandboxResponse, StopSandboxRequest, StopSandboxResponse,
+        ValidateSandboxCreateRequest, ValidateSandboxCreateResponse, WatchSandboxesEvent,
+        WatchSandboxesRequest, compute_driver_server::ComputeDriver, watch_sandboxes_event,
     },
     resource_admission::{
         CONFIG_USED_LABEL, DriverAdmissionConfig, check_config_provenance,
@@ -39,6 +38,16 @@ use tonic::{Request, Response, Status};
 /// The isolation backend every supervisor of this driver serves. The gateway
 /// selects it with `isolation_backend` in the driver's configuration.
 pub const ISOLATION_BACKEND: &str = "macos-appsandbox";
+
+/// Paths required by the native runtime, shared with supervisor composition.
+pub fn filesystem_baseline() -> openshell_core::filesystem_baseline::FilesystemBaseline {
+    openshell_core::filesystem_baseline::FilesystemBaseline {
+        read_only: ["/System", "/usr", "/bin", "/sbin"]
+            .map(str::to_owned)
+            .into(),
+        read_write: vec!["/dev".into()],
+    }
+}
 
 /// Maximum pending observations per gateway watcher.
 ///
@@ -77,6 +86,17 @@ pub trait RuntimeControl: Send + Sync + 'static {
     /// runtime must additionally require the credentials needed by its protocol.
     /// Reject policy or configuration that the runtime cannot enforce.
     async fn validate(&self, sandbox: &DriverSandbox) -> Result<(), Status>;
+
+    /// Resolve the immutable forwarding envelope from validated runtime options.
+    fn ingress_admission(
+        &self,
+        _sandbox: &DriverSandbox,
+    ) -> Result<openshell_core::proto::SandboxIngressAdmission, Status> {
+        Ok(openshell_core::proto::SandboxIngressAdmission {
+            scope: openshell_core::proto::IngressScope::Unsupported as i32,
+            ..Default::default()
+        })
+    }
 
     /// Provision a validated sandbox and retain its observed identity/evidence.
     ///
@@ -160,21 +180,30 @@ impl<R: RuntimeControl> AppSandboxComputeDriver<R> {
             [
                 COMPUTE_LAUNCH_AUTHENTICATION.to_owned(),
                 COMPUTE_ISOLATION_BACKEND.to_owned(),
+                openshell_core::extension_protocol::COMPUTE_LAUNCH_POLICY.to_owned(),
+                openshell_core::extension_protocol::COMPUTE_PROXY_FILESYSTEM_BASELINE.to_owned(),
+                openshell_core::extension_protocol::COMPUTE_INGRESS_ADMISSION.to_owned(),
+                openshell_core::extension_protocol::COMPUTE_RESOURCE_CONTRACT.to_owned(),
             ],
         );
         // Every launch needs the gateway-signed credentials; the gateway
         // refuses to start without a signing key instead of launching blind.
-        extension
-            .required_capabilities
-            .push(COMPUTE_LAUNCH_AUTHENTICATION.to_owned());
+        extension.required_capabilities.extend([
+            COMPUTE_LAUNCH_AUTHENTICATION.to_owned(),
+            openshell_core::extension_protocol::COMPUTE_LAUNCH_POLICY.to_owned(),
+            openshell_core::extension_protocol::COMPUTE_PROXY_FILESYSTEM_BASELINE.to_owned(),
+            openshell_core::extension_protocol::COMPUTE_INGRESS_ADMISSION.to_owned(),
+            openshell_core::extension_protocol::COMPUTE_RESOURCE_CONTRACT.to_owned(),
+        ]);
         GetCapabilitiesResponse {
             driver_name: "appsandbox".into(),
             driver_version: env!("CARGO_PKG_VERSION").into(),
-            default_image: "appsandbox:offline".into(),
+            default_image: "appsandbox:native".into(),
             gateway_manages_lifecycle: true,
             supports_sandbox_authentication: false,
             driver_reports_runtime_readiness: false,
-            resource_capabilities: Some(ResourceCapabilities::default()),
+            resource_capabilities: Some(crate::resources::capabilities()),
+            proxy_filesystem_baseline: Some(filesystem_baseline().into()),
             rootfs_tar_staging_dir: String::new(),
             rootfs_tar_max_bytes: 0,
             extension: Some(extension),
@@ -200,6 +229,12 @@ impl<R: RuntimeControl> AppSandboxComputeDriver<R> {
                 "caller labels contain reserved admission provenance",
             ));
         }
+        openshell_core::resource_contract::validate_request(
+            sandbox,
+            Some(&crate::resources::capabilities()),
+            true,
+        )
+        .map_err(Status::invalid_argument)?;
         self.runtime.validate(sandbox).await
     }
 
@@ -257,7 +292,9 @@ impl<R: RuntimeControl> ComputeDriver for AppSandboxComputeDriver<R> {
     ) -> Result<Response<ValidateSandboxCreateResponse>, Status> {
         let sandbox = required_sandbox(request.into_inner().sandbox)?;
         self.validate_create(&sandbox).await?;
-        Ok(Response::new(ValidateSandboxCreateResponse {}))
+        Ok(Response::new(ValidateSandboxCreateResponse {
+            ingress_admission: Some(self.runtime.ingress_admission(&sandbox)?),
+        }))
     }
 
     async fn create_sandbox(
@@ -670,7 +707,7 @@ mod tests {
             }))
             .await?
             .into_inner();
-        assert_eq!(capabilities.default_image, "appsandbox:offline");
+        assert_eq!(capabilities.default_image, "appsandbox:native");
         assert_eq!(capabilities.driver_version, env!("CARGO_PKG_VERSION"));
         assert_eq!(
             capabilities
@@ -684,7 +721,7 @@ mod tests {
         assert!(!capabilities.driver_reports_runtime_readiness);
         assert_eq!(
             capabilities.resource_capabilities,
-            Some(ResourceCapabilities::default())
+            Some(crate::resources::capabilities())
         );
         assert_eq!(capabilities.rootfs_tar_max_bytes, 0);
         assert!(capabilities.rootfs_tar_staging_dir.is_empty());
@@ -854,6 +891,7 @@ mod tests {
             launch_authentication: b"replacement-launch-test-fixture".to_vec(),
             expected_runtime_identity: "runtime-one".into(),
             isolation_backend: Some(registration()),
+            ..Default::default()
         };
         let response = driver
             .start_sandbox(Request::new(request.clone()))

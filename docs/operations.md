@@ -51,19 +51,15 @@ Delete, Completed, and the Error recovery above were checked live with the pinne
 
 ## Policy revisions
 
-The driver admits only the [fixed policy](request-profile.md) at create. The gateway records a later `policy update` or `policy set`, for example `policy update NAME --add-endpoint example.com:443`, without asking the driver. Network rules in it apply only to the supervisor's own proxy. The workload still has no network, because App Sandbox denies it every socket.
+Root signs each generation's filesystem grants and optional broker transport from admitted compute inputs. OpenShell can reload network endpoint/provider rules within an existing broker envelope. It cannot enable networking in a generation created without that envelope.
 
-The isolation backend checks the policy again when the supervisor attaches at the next start. It refuses a revision whose filesystem, identity or Landlock fields differ from the fixed profile. It also refuses one with network rules, because the supervisor then adds its proxy's baseline paths, such as `/tmp`, to the filesystem lists. Before it attaches, the supervisor stores that widened policy as a new revision, which `policy list` then shows as Pending. The sandbox goes to Error with only `SupervisorExited: native supervisor exited without a stop request`; the backend's reason, `runtime policy does not match the admitted native offline profile`, is only in the helper log. To recover, set the admitted policy again, then stop and start the sandbox:
+Stop the sandbox, apply its new filesystem policy, then start it. The patched gateway captures the current admitted policy for that runtime generation; retries retain that policy. The driver validates it before changing the retained resource or invoking the helper. Network rules can reload within a running generation's signed envelope. Changes that need a new envelope require stop/update/start. Startup failures are reported to the gateway with a bounded stage and failure category; detailed root diagnostics remain in the helper log.
 
-```bash
-openshell --gateway appsandbox policy set NAME --policy deploy/native-policy.yaml
-openshell --gateway appsandbox sandbox stop NAME
-openshell --gateway appsandbox sandbox start NAME
-```
-
-Pass the policy file you created the sandbox with if it's a different copy. Check proposed changes against the [admitted request profile](request-profile.md) before you apply them.
+The compatibility offline policy remains `deploy/native-policy.yaml`. Native policy and driver options are described in [request admission](request-profile.md). New policy/signing behavior requires installing the entire rebuilt candidate and requalifying it.
 
 ## Upgrade
+
+Before you start, on a managed fleet, deploy the new build's [Full Disk Access profile](install.md#full-disk-access) so step 4 needs no manual grant.
 
 1. Stop every sandbox. `upgrade` refuses while supervisors run.
 2. Install the new `helper-admin.sh` into the stage directory and check its hash, as in [quick start step 3](../README.md#3-install-the-root-helper).
@@ -78,13 +74,15 @@ Pass the policy file you created the sandbox with if it's a different copy. Chec
    ```
 
    It archives the previous tree to `/Library/PrivilegedHelperTools/.com.nvidia.openshell.appsandbox-archive-<time>`, along with the previous `helper.json`. It then installs and configures the new candidate and restarts the LaunchDaemon, which qualifies again.
-4. For an ad hoc signed build, [grant Full Disk Access](install.md#full-disk-access) to the new helper: remove the old entry, add the helper again, then run `appsandbox-helper qualify`.
+4. For an ad hoc signed build, make sure the new helper has [Full Disk Access](install.md#full-disk-access). With the MDM profile deployed, check that qualification passes; otherwise remove the old entry, add the helper again, then run `appsandbox-helper qualify`.
 5. Restart the driver so it runs the new binary: `launchctl kickstart -k gui/$(id -u)/com.nvidia.openshell.appsandbox.driver`.
 6. Start the sandboxes again.
 
 `upgrade` and `uninstall` stop the LaunchDaemon, then wait up to 20 s for every installed `appsandbox-helper` process to exit. A helper stopped during qualification can leave the cleanup rehearsal's canary running as the host-qualification account, and the canary ignores SIGTERM by design. If such canaries are the only processes left, the script kills them with SIGKILL and prints each one. Otherwise it lists the remaining processes with their PIDs, UIDs and commands and stops before changing anything, with the helper service stopped. End those processes and run the command again, or restart the installed helper with `sudo launchctl bootstrap system /Library/LaunchDaemons/com.nvidia.openshell.appsandbox.plist`. To avoid interrupting a qualification, run `appsandbox-helper qualify` before upgrading a helper that has just started; it waits for the running qualification.
 
 A driver must not be older than its helper. This release writes helper leases and driver records in format v2. A binary that finds a newer format than it reads refuses to start and names the file.
+
+The helper reads the previous native profile identity in retained leases only as recovery evidence. It preserves account IDs, generations and the original descriptor; it never treats that identity as the current signed profile. Recovery cleans the old generation and a subsequent launch requires a newly qualified current profile. Do not remove retained leases to work around an upgrade error: they reserve UIDs and record cleanup authority.
 
 ## Uninstall
 

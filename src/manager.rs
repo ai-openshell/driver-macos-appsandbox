@@ -419,6 +419,46 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
         Ok(())
     }
 
+    fn check_host_resource_admission(&self, sandbox: &DriverSandbox) -> Result<(), Status> {
+        if !self.admission.resource_admission.enabled {
+            return Ok(());
+        }
+        let spec = sandbox
+            .spec
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("sandbox spec is required"))?;
+        let options = native_options_for_spec(spec)?;
+        if !options.mounts.is_empty() {
+            self.admission
+                .resource_admission
+                .reject_unlabelable("native host mounts")?;
+        }
+        let fs = spec
+            .policy
+            .as_ref()
+            .and_then(|p| p.filesystem.as_ref())
+            .ok_or_else(|| Status::invalid_argument("native filesystem policy is required"))?;
+        let baseline = crate::compute::filesystem_baseline();
+        let legacy = crate::profile::legacy_filesystem(
+            &fs.read_only.iter().map(PathBuf::from).collect::<Vec<_>>(),
+            &fs.read_write.iter().map(PathBuf::from).collect::<Vec<_>>(),
+        );
+        let virtual_path = |value: &str| Path::new(value).starts_with("/sandbox");
+        if fs
+            .read_only
+            .iter()
+            .any(|path| path != "/" && !baseline.read_only.contains(path) && !virtual_path(path))
+            || fs.read_write.iter().any(|path| {
+                path != "/dev" && !(legacy && path == "/private") && !virtual_path(path)
+            })
+        {
+            self.admission
+                .resource_admission
+                .reject_unlabelable("native host filesystem grants")?;
+        }
+        Ok(())
+    }
+
     fn check_provenance(&self, sandbox: &DriverSandbox) -> Result<(), Status> {
         check_sandbox_driver_config(self.admission.allow_driver_config, sandbox)?;
         let provenance = sandbox
@@ -855,7 +895,8 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
 impl<H: HostRuntime + 'static> RuntimeManager<H> {
     async fn validate_inner(&self, sandbox: &DriverSandbox) -> Result<(), Status> {
         check_sandbox_driver_config(self.admission.allow_driver_config, sandbox)?;
-        validate_specification(sandbox)
+        validate_specification(sandbox)?;
+        self.check_host_resource_admission(sandbox)
     }
 
     async fn create_inner(&self, sandbox: DriverSandbox) -> Result<RuntimeLaunch, Status> {
@@ -1021,6 +1062,16 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                 "start generation does not match launch authentication",
             ));
         }
+        let input = request
+            .launch_policy
+            .as_ref()
+            .ok_or_else(|| Status::failed_precondition("gateway launch policy is required"))?;
+        openshell_core::launch_policy::validate_launch_policy(input, &request.generation_id)
+            .map_err(Status::invalid_argument)?;
+        let admitted_policy = input
+            .policy
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("launch policy is missing"))?;
         let epoch = authentication.supervisor.auth_epoch.get();
         let (operation, mut record) = self
             .lock_sandbox("start", |state| {
@@ -1040,6 +1091,23 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                 "expected runtime identity does not match retained resource",
             ));
         }
+        let mut admitted = record.specification()?;
+        let retained = admitted
+            .spec
+            .as_mut()
+            .ok_or_else(|| Status::data_loss("stored sandbox has no spec"))?;
+        if request.generation_id == record.generation
+            && retained.policy.as_ref() != Some(admitted_policy)
+        {
+            return Err(Status::failed_precondition(
+                "launch policy cannot change within one runtime generation",
+            ));
+        }
+        retained.policy = Some(admitted_policy.clone());
+        validate_specification(&admitted)?;
+        self.check_provenance(&admitted)?;
+        self.check_host_resource_admission(&admitted)?;
+        let admitted_specification = admitted.encode_to_vec();
         if request.generation_id == record.generation {
             if record.lifecycle == Lifecycle::Running {
                 self.update_observation(&operation, record).await?;
@@ -1110,6 +1178,11 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                 "retired runtime generation cannot be replayed",
             ));
         }
+        if epoch <= record.launch_epoch {
+            return Err(Status::failed_precondition(
+                "new runtime generation requires a newer credential epoch",
+            ));
+        }
         if record.used_generations.len() >= MAX_GENERATIONS {
             return Err(Status::resource_exhausted(
                 "sandbox generation history is full; recreate the sandbox",
@@ -1137,6 +1210,7 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
             ));
         }
         let mut candidate = record.clone();
+        candidate.specification = admitted_specification;
         candidate.generation = request.generation_id;
         candidate
             .used_generations
@@ -1489,6 +1563,21 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
 
 #[tonic::async_trait]
 impl<H: HostRuntime + 'static> RuntimeControl for RuntimeManager<H> {
+    fn ingress_admission(
+        &self,
+        sandbox: &DriverSandbox,
+    ) -> Result<openshell_core::proto::SandboxIngressAdmission, Status> {
+        let spec = sandbox
+            .spec
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("sandbox spec is required"))?;
+        let options = native_options_for_spec(spec)?;
+        Ok(openshell_core::proto::SandboxIngressAdmission {
+            scope: openshell_core::proto::IngressScope::SharedHostLoopback as i32,
+            all_ports: false,
+            ports: options.service_ports.into_iter().map(u32::from).collect(),
+        })
+    }
     async fn validate(&self, sandbox: &DriverSandbox) -> Result<(), Status> {
         self.validate_inner(sandbox).await
     }
@@ -1585,9 +1674,12 @@ fn validate_specification(sandbox: &DriverSandbox) -> Result<(), Status> {
         .template
         .as_ref()
         .ok_or_else(|| Status::invalid_argument("sandbox template is required"))?;
-    if template.image != "appsandbox:offline" {
+    if !matches!(
+        template.image.as_str(),
+        "appsandbox:offline" | "appsandbox:native"
+    ) {
         return Err(Status::invalid_argument(
-            "native sandbox image must be appsandbox:offline",
+            "native sandbox image must be appsandbox:native or appsandbox:offline",
         ));
     }
     if !template.agent_socket_path.is_empty() || template.user_namespaces.is_some() {
@@ -1595,16 +1687,24 @@ fn validate_specification(sandbox: &DriverSandbox) -> Result<(), Status> {
             "custom agent sockets and Linux user namespaces are unsupported",
         ));
     }
-    if !spec.environment.is_empty() || !template.environment.is_empty() {
-        return Err(Status::invalid_argument(
-            "caller-provided environment is unsupported",
-        ));
+    // Check both maps before merging so a spec override cannot hide a rejected
+    // template key. Spec values take precedence, as in the Docker driver.
+    for environment in [&template.environment, &spec.environment] {
+        crate::environment::validate_workload_environment(
+            environment
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )
+        .map_err(|error| Status::invalid_argument(error.to_string()))?;
     }
-    if spec.tty || spec.await_main_process_attachment {
-        return Err(Status::invalid_argument(
-            "create requires a detached command without a terminal",
-        ));
-    }
+    let mut environment = template.environment.clone();
+    environment.extend(spec.environment.clone());
+    crate::environment::validate_workload_environment(
+        environment
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+    )
+    .map_err(|error| Status::invalid_argument(error.to_string()))?;
     if spec
         .resource_requirements
         .as_ref()
@@ -1620,17 +1720,20 @@ fn validate_specification(sandbox: &DriverSandbox) -> Result<(), Status> {
             "portable CPU, memory, and GPU resources are unsupported",
         ));
     }
+    openshell_core::resource_contract::validate_request(
+        sandbox,
+        Some(&crate::resources::capabilities()),
+        true,
+    )
+    .map_err(Status::invalid_argument)?;
+    native_options_for_spec(spec)?;
     if template
-        .driver_config
+        .platform_config
         .as_ref()
         .is_some_and(|config| !config.fields.is_empty())
-        || template
-            .platform_config
-            .as_ref()
-            .is_some_and(|config| !config.fields.is_empty())
     {
         return Err(Status::invalid_argument(
-            "native runtime accepts no driver or platform configuration fields",
+            "native runtime accepts no platform configuration fields",
         ));
     }
     if spec
@@ -1648,16 +1751,15 @@ fn validate_specification(sandbox: &DriverSandbox) -> Result<(), Status> {
     ) {
         return Err(Status::invalid_argument("log level is unsupported"));
     }
-    if spec.command.is_empty()
-        || spec.command.len() > 256
-        || spec.command.first().is_none_or(String::is_empty)
+    if spec.command.len() > 256
+        || spec.command.first().is_some_and(String::is_empty)
         || spec
             .command
             .iter()
             .any(|argument| argument.len() > 16 * 1024 || argument.as_bytes().contains(&0))
     {
         return Err(Status::invalid_argument(
-            "command must have a program and bounded arguments without NUL bytes",
+            "command must be empty for a scratch shell or have a program and bounded arguments without NUL bytes",
         ));
     }
     let policy = spec
@@ -1665,7 +1767,90 @@ fn validate_specification(sandbox: &DriverSandbox) -> Result<(), Status> {
         .as_ref()
         .ok_or_else(|| Status::invalid_argument("explicit native offline policy is required"))?;
     crate::descriptor::validate_offline_policy(policy)
-        .map_err(|error| Status::invalid_argument(error.to_string()))
+        .map_err(|error| Status::invalid_argument(error.to_string()))?;
+    if template.image == "appsandbox:offline"
+        && (!policy.network_policies.is_empty()
+            || !native_options_for_spec(spec)?.service_ports.is_empty())
+    {
+        return Err(Status::invalid_argument(
+            "appsandbox:offline does not admit network policy or service ports; select appsandbox:native",
+        ));
+    }
+    Ok(())
+}
+
+fn native_runtime_options(
+    template: &openshell_core::proto::compute::v1::DriverSandboxTemplate,
+) -> Result<crate::profile::NativeRuntimeOptions, Status> {
+    let options = match template.driver_config.as_ref() {
+        None => crate::profile::NativeRuntimeOptions::default(),
+        Some(value) => {
+            let json =
+                openshell_core::proto_struct::struct_to_typed_json_value(value).map_err(|_| {
+                    Status::invalid_argument("native driver config contains non-finite numbers")
+                })?;
+            serde_json::from_value(json).map_err(|_| {
+                Status::invalid_argument(
+                    "native driver config has unsupported fields or invalid types",
+                )
+            })?
+        }
+    };
+    options
+        .validate()
+        .map_err(|error| Status::invalid_argument(error.to_string()))?;
+    Ok(options)
+}
+
+fn native_options_for_spec(
+    spec: &openshell_core::proto::compute::v1::DriverSandboxSpec,
+) -> Result<crate::profile::NativeRuntimeOptions, Status> {
+    let template = spec
+        .template
+        .as_ref()
+        .ok_or_else(|| Status::invalid_argument("sandbox template is required"))?;
+    let mut options = native_runtime_options(template)?;
+    if let Some(budget) = spec
+        .resource_requirements
+        .as_ref()
+        .and_then(|r| r.sampled_budget.as_ref())
+    {
+        openshell_core::resource_contract::validate_sampled_budget(budget)
+            .map_err(Status::invalid_argument)?;
+        if let Some(cpu) = budget.cpu_time {
+            if options.limits.max_cpu_time_millis.is_some() {
+                return Err(Status::invalid_argument(
+                    "CPU budget is specified in both sampled_budget and driver config",
+                ));
+            }
+            if cpu.nanos % 1_000_000 != 0 {
+                return Err(Status::invalid_argument(
+                    "native CPU budgets require millisecond precision",
+                ));
+            }
+            let millis = u64::try_from(cpu.seconds)
+                .ok()
+                .and_then(|seconds| seconds.checked_mul(1000))
+                .and_then(|millis| {
+                    millis.checked_add(u64::from(cpu.nanos.unsigned_abs()) / 1_000_000)
+                });
+            options.limits.max_cpu_time_millis = Some(
+                millis.ok_or_else(|| Status::invalid_argument("native CPU budget is too large"))?,
+            );
+        }
+        if let Some(bytes) = budget.resident_bytes {
+            if options.limits.max_resident_bytes.is_some() {
+                return Err(Status::invalid_argument(
+                    "resident-memory budget is specified in both sampled_budget and driver config",
+                ));
+            }
+            options.limits.max_resident_bytes = Some(bytes);
+        }
+    }
+    options
+        .validate()
+        .map_err(|e| Status::invalid_argument(e.to_string()))?;
+    Ok(options)
 }
 
 fn sanitize(mut sandbox: DriverSandbox) -> DriverSandbox {
@@ -1745,7 +1930,15 @@ fn launch_request(record: &Record, authentication: Vec<u8>) -> Result<HostLaunch
         .ok_or_else(|| Status::data_loss("stored sandbox has no spec"))?;
     let policy = spec
         .policy
+        .as_ref()
         .ok_or_else(|| Status::data_loss("stored sandbox has no policy"))?;
+    let mut environment = spec
+        .template
+        .as_ref()
+        .map(|template| template.environment.clone())
+        .unwrap_or_default();
+    let runtime_options = native_options_for_spec(&spec)?;
+    environment.extend(spec.environment);
     Ok(HostLaunchRequest {
         sandbox_id: record.sandbox_id.clone(),
         sandbox_name: sandbox.name,
@@ -1754,6 +1947,10 @@ fn launch_request(record: &Record, authentication: Vec<u8>) -> Result<HostLaunch
         workspace: sandbox.workspace,
         launch_authentication: authentication,
         command: spec.command,
+        environment: environment.into_iter().collect(),
+        tty: spec.tty,
+        await_main_process_attachment: spec.await_main_process_attachment,
+        runtime_options,
         policy: policy.encode_to_vec(),
         log_level: spec.log_level,
     })
@@ -2173,6 +2370,7 @@ mod tests {
     #[derive(Default)]
     struct FakeHost {
         instances: Mutex<BTreeMap<String, HostInstance>>,
+        launches: Mutex<Vec<HostLaunchRequest>>,
         provisions: AtomicUsize,
         starts: AtomicUsize,
         stops: AtomicUsize,
@@ -2282,6 +2480,7 @@ mod tests {
         }
 
         async fn launch(&self, request: HostLaunchRequest) -> Result<HostInstance, Status> {
+            self.launches.lock().await.push(request.clone());
             let mut instances = self.instances.lock().await;
             if let Some(existing) = instances.get(&request.sandbox_id) {
                 if existing.runtime_identity != request.runtime_identity {
@@ -2492,8 +2691,26 @@ mod tests {
         .await
     }
 
+    fn launch_input(
+        generation: &str,
+        policy: SandboxPolicy,
+    ) -> openshell_core::proto::SandboxLaunchPolicy {
+        openshell_core::proto::SandboxLaunchPolicy {
+            generation_id: generation.into(),
+            policy_hash: openshell_core::policy_identity::deterministic_policy_hash(&policy),
+            policy: Some(policy),
+        }
+    }
+
     fn start_request(generation: &str) -> Result<StartSandboxRequest, Status> {
-        start_request_at(generation, 1)
+        start_request_at(
+            generation,
+            match generation {
+                "generation-one" => 1,
+                "generation-three" => 3,
+                _ => 2,
+            },
+        )
     }
 
     fn start_request_at(generation: &str, epoch: u64) -> Result<StartSandboxRequest, Status> {
@@ -2503,6 +2720,13 @@ mod tests {
             generation_id: generation.into(),
             launch_authentication: authentication_at(generation, epoch)?,
             expected_runtime_identity: String::new(),
+            launch_policy: Some(launch_input(
+                generation,
+                sandbox("one")?
+                    .spec
+                    .and_then(|s| s.policy)
+                    .ok_or_else(|| Status::internal("test policy absent"))?,
+            )),
             isolation_backend: Some(
                 openshell_core::proto::compute::v1::IsolationBackendRegistration {
                     name: crate::compute::ISOLATION_BACKEND.into(),
@@ -2563,6 +2787,170 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn native_options_decode_protobuf_integer_values_and_reject_lossy_numbers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use openshell_core::proto_struct::json_object_to_struct;
+        let mut template = openshell_core::proto::compute::v1::DriverSandboxTemplate::default();
+        let json = serde_json::json!({"service_ports":[8080],"allow_host_network_services":true,"limits":{"max_processes":128,"max_resident_bytes":1073741824}});
+        template.driver_config = Some(json_object_to_struct(
+            json.as_object().ok_or("not object")?.clone(),
+        )?);
+        let parsed = native_runtime_options(&template)?;
+        assert!(parsed.service_ports.contains(&8080));
+        assert_eq!(parsed.limits.max_processes, Some(128));
+        assert_eq!(parsed.limits.max_resident_bytes, Some(1073741824));
+        let mut input = sandbox("offline-services")?;
+        let spec = input.spec.as_mut().ok_or("missing test specification")?;
+        spec.template
+            .as_mut()
+            .ok_or("missing test template")?
+            .driver_config = template.driver_config.clone();
+        let error = validate_specification(&input)
+            .err()
+            .ok_or("offline service admission unexpectedly succeeded")?;
+        assert!(error.message().contains("appsandbox:offline"), "{error}");
+        let mut typed = sandbox("typed-budget")?;
+        let spec = typed.spec.as_mut().ok_or("missing test specification")?;
+        spec.resource_requirements =
+            Some(openshell_core::proto::compute::v1::ResourceRequirements {
+                sampled_budget: Some(openshell_core::proto::sandbox::v1::SampledResourceBudget {
+                    cpu_time: Some(prost_types::Duration {
+                        seconds: 2,
+                        nanos: 3_000_000,
+                    }),
+                    resident_bytes: Some(1_048_576),
+                }),
+                ..Default::default()
+            });
+        let typed_options = native_options_for_spec(spec)?;
+        assert_eq!(typed_options.limits.max_cpu_time_millis, Some(2003));
+        assert_eq!(typed_options.limits.max_resident_bytes, Some(1_048_576));
+        spec.template
+            .as_mut()
+            .ok_or("missing test template")?
+            .driver_config = template.driver_config.clone();
+        assert!(
+            native_options_for_spec(spec).is_err(),
+            "duplicate typed/config memory budgets fail"
+        );
+        for number in [0.5, f64::NAN, f64::INFINITY, 9_007_199_254_740_992.0] {
+            template.driver_config = Some(prost_types::Struct {
+                fields: [(
+                    "limits".into(),
+                    prost_types::Value {
+                        kind: Some(prost_types::value::Kind::StructValue(prost_types::Struct {
+                            fields: [(
+                                "max_processes".into(),
+                                prost_types::Value {
+                                    kind: Some(prost_types::value::Kind::NumberValue(number)),
+                                },
+                            )]
+                            .into(),
+                        })),
+                    },
+                )]
+                .into(),
+            });
+            assert!(native_runtime_options(&template).is_err());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn host_resource_admission_is_independent_from_driver_config_permission()
+    -> Result<(), Status> {
+        for enabled in [true, false] {
+            let directory = temporary()?;
+            let host = Arc::new(FakeHost::default());
+            let mut admission = DriverAdmissionConfig {
+                allow_driver_config: true,
+                ..Default::default()
+            };
+            admission.resource_admission.enabled = enabled;
+            let manager = RuntimeManager::open_with(
+                directory.path().to_path_buf(),
+                Arc::clone(&host),
+                admission.clone(),
+                false,
+                POLL_INTERVAL,
+                POLL_INTERVAL,
+            )
+            .await?;
+            for case in 0..3 {
+                let mut input = sandbox("one")?;
+                let spec = input
+                    .spec
+                    .as_mut()
+                    .ok_or_else(|| Status::internal("test spec absent"))?;
+                let fs = spec
+                    .policy
+                    .as_mut()
+                    .and_then(|p| p.filesystem.as_mut())
+                    .ok_or_else(|| Status::internal("test filesystem absent"))?;
+                match case {
+                    0 => {
+                        let template = spec
+                            .template
+                            .as_mut()
+                            .ok_or_else(|| Status::internal("test template absent"))?;
+                        template.image = "appsandbox:native".into();
+                        template.driver_config = Some(openshell_core::proto_struct::json_object_to_struct(serde_json::Map::from_iter([("mounts".into(), serde_json::json!([{"source":"/Users/Shared/project","destination":"project"}]))])).map_err(|_| Status::internal("test config malformed"))?);
+                    }
+                    1 => fs.read_write.push("/Users/Shared/project".into()),
+                    _ => fs.read_only.push("/sandbox/subdir".into()),
+                }
+                let result = manager.validate(&input).await;
+                assert_eq!(result.is_ok(), !enabled, "case={case}, enabled={enabled}");
+                if enabled {
+                    assert!(manager.create(input).await.is_err());
+                }
+            }
+            assert_eq!(host.provisions.load(Ordering::Relaxed), 0);
+            if !enabled {
+                let mut retained = sandbox("one")?;
+                retained
+                    .spec
+                    .as_mut()
+                    .and_then(|s| s.policy.as_mut())
+                    .and_then(|p| p.filesystem.as_mut())
+                    .ok_or_else(|| Status::internal("test filesystem absent"))?
+                    .read_write
+                    .push("/Users/Shared/project".into());
+                let policy = retained
+                    .spec
+                    .as_ref()
+                    .and_then(|s| s.policy.clone())
+                    .ok_or_else(|| Status::internal("test policy absent"))?;
+                manager.create(retained).await?;
+                drop(manager);
+                admission.resource_admission.enabled = true;
+                let tightened = RuntimeManager::open_with(
+                    directory.path().to_path_buf(),
+                    Arc::clone(&host),
+                    admission,
+                    false,
+                    POLL_INTERVAL,
+                    POLL_INTERVAL,
+                )
+                .await?;
+                tightened
+                    .get(GetSandboxRequest {
+                        sandbox_id: "one".into(),
+                        name: String::new(),
+                    })
+                    .await?;
+                let mut restart = start_request("generation-two")?;
+                restart.launch_policy = Some(launch_input("generation-two", policy));
+                assert!(tightened.start(restart).await.is_err());
+                assert_eq!(host.starts.load(Ordering::Relaxed), 0);
+                tightened.delete(delete_request("one")).await?;
+                assert!(!directory.path().join("sandbox-one.json").exists());
+            }
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn unsafe_input_is_rejected_before_helper_provisioning() -> Result<(), Status> {
         let directory = temporary()?;
@@ -2580,10 +2968,15 @@ mod tests {
                         .insert("DYLD_INSERT_LIBRARIES".into(), "/tmp/evil".into());
                 }
                 1 => {
-                    spec.tty = true;
+                    spec.environment
+                        .insert("HOME".into(), "/Users/operator".into());
                 }
                 2 => {
-                    spec.await_main_process_attachment = true;
+                    spec.template
+                        .as_mut()
+                        .ok_or_else(|| Status::internal("test template absent"))?
+                        .environment
+                        .insert("SSH_AUTH_SOCK".into(), "/tmp/agent".into());
                 }
                 3 => {
                     spec.template
@@ -2598,13 +2991,184 @@ mod tests {
                         .as_mut()
                         .and_then(|policy| policy.filesystem.as_mut())
                         .ok_or_else(|| Status::internal("test policy absent"))?
-                        .read_write = vec!["/tmp".into()];
+                        .read_write = vec!["/tmp/../escape".into()];
                 }
             }
             assert!(manager.create(input).await.is_err());
         }
         assert_eq!(host.provisions.load(Ordering::Relaxed), 0);
         assert!(!directory.path().join("sandbox-one.json").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn create_environment_and_terminal_options_survive_restart() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let first = manager(directory.path(), Arc::clone(&host)).await?;
+        let mut input = sandbox("one")?;
+        let spec = input
+            .spec
+            .as_mut()
+            .ok_or_else(|| Status::internal("test spec absent"))?;
+        let template = spec
+            .template
+            .as_mut()
+            .ok_or_else(|| Status::internal("test template absent"))?;
+        template
+            .environment
+            .insert("PROJECT".into(), "template".into());
+        template
+            .environment
+            .insert("FROM_TEMPLATE".into(), "retained".into());
+        spec.environment.insert("PROJECT".into(), "sandbox".into());
+        spec.tty = true;
+        spec.await_main_process_attachment = true;
+        first.create(input).await?;
+        first
+            .stop(StopSandboxRequest {
+                sandbox_id: "one".into(),
+                name: String::new(),
+            })
+            .await?;
+        drop(first);
+        let reopened = manager(directory.path(), Arc::clone(&host)).await?;
+        reopened.start(start_request("generation-two")?).await?;
+        let launches = host.launches.lock().await;
+        assert_eq!(launches.len(), 2);
+        for launch in launches.iter() {
+            assert_eq!(
+                launch.environment.get("PROJECT").map(String::as_str),
+                Some("sandbox")
+            );
+            assert_eq!(
+                launch.environment.get("FROM_TEMPLATE").map(String::as_str),
+                Some("retained")
+            );
+            assert!(launch.tty);
+            assert!(launch.await_main_process_attachment);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scratch_command_is_empty_rather_than_an_empty_program() -> Result<(), Status> {
+        let mut input = sandbox("one")?;
+        let spec = input
+            .spec
+            .as_mut()
+            .ok_or_else(|| Status::internal("test spec absent"))?;
+        spec.command.clear();
+        validate_specification(&input)?;
+        input
+            .spec
+            .as_mut()
+            .ok_or_else(|| Status::internal("test spec absent"))?
+            .command
+            .push(String::new());
+        assert!(validate_specification(&input).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn restart_uses_fresh_admitted_policy_and_fences_generation_retries() -> Result<(), Status>
+    {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        let mut initial = sandbox("one")?;
+        initial
+            .spec
+            .as_mut()
+            .ok_or_else(|| Status::internal("test spec absent"))?
+            .resource_requirements =
+            Some(openshell_core::proto::compute::v1::ResourceRequirements {
+                sampled_budget: Some(openshell_core::proto::sandbox::v1::SampledResourceBudget {
+                    cpu_time: Some(prost_types::Duration {
+                        seconds: 30,
+                        nanos: 0,
+                    }),
+                    resident_bytes: Some(1_048_576),
+                }),
+                ..Default::default()
+            });
+        manager.create(initial).await?;
+        manager
+            .stop(StopSandboxRequest {
+                sandbox_id: "one".into(),
+                name: String::new(),
+            })
+            .await?;
+        let original = start_request("generation-two")?;
+        let mut fresh = original.clone();
+        let mut policy = fresh
+            .launch_policy
+            .as_ref()
+            .and_then(|i| i.policy.clone())
+            .ok_or_else(|| Status::internal("test policy absent"))?;
+        policy
+            .filesystem
+            .as_mut()
+            .ok_or_else(|| Status::internal("test filesystem absent"))?
+            .read_write = vec!["/dev".into()];
+        fresh.launch_policy = Some(launch_input("generation-two", policy.clone()));
+        let mut corrupted = fresh.clone();
+        corrupted
+            .launch_policy
+            .as_mut()
+            .ok_or_else(|| Status::internal("test input absent"))?
+            .policy_hash = "wrong".into();
+        assert!(manager.start(corrupted).await.is_err());
+        assert_eq!(host.starts.load(Ordering::Relaxed), 0);
+        let mut forbidden = fresh.clone();
+        let mut forbidden_policy = policy.clone();
+        forbidden_policy
+            .filesystem
+            .as_mut()
+            .ok_or_else(|| Status::internal("test filesystem absent"))?
+            .read_only
+            .push("/Users/Shared/project".into());
+        forbidden.launch_policy = Some(launch_input("generation-two", forbidden_policy));
+        assert!(
+            manager.start(forbidden).await.is_err(),
+            "a policy restart must recheck host resource admission"
+        );
+        let stale = start_request_at("generation-stale", 1)?;
+        assert!(manager.start(stale).await.is_err());
+        assert_eq!(host.starts.load(Ordering::Relaxed), 0);
+        manager.start(fresh.clone()).await?;
+        manager.start(fresh).await?;
+        assert_eq!(host.starts.load(Ordering::Relaxed), 1);
+        let launches = host.launches.lock().await;
+        let last = launches
+            .last()
+            .ok_or_else(|| Status::internal("test launch absent"))?;
+        assert_eq!(
+            SandboxPolicy::decode(last.policy.as_slice())
+                .map_err(|_| Status::internal("test launch policy malformed"))?,
+            policy
+        );
+        assert_eq!(
+            last.runtime_options.limits.max_cpu_time_millis,
+            Some(30_000)
+        );
+        assert_eq!(
+            last.runtime_options.limits.max_resident_bytes,
+            Some(1_048_576)
+        );
+        drop(launches);
+
+        assert!(
+            manager.start(original).await.is_err(),
+            "one generation cannot regain its old grant"
+        );
+        let state = manager.state.lock().await;
+        let stored = state
+            .records
+            .get("one")
+            .ok_or_else(|| Status::internal("test record absent"))?
+            .specification()?;
+        assert_eq!(stored.spec.and_then(|s| s.policy), Some(policy));
         Ok(())
     }
 
@@ -3305,7 +3869,9 @@ mod tests {
             instance.running = false;
         }
         manager.refresh_all().await?;
-        manager.start(start_request("generation-two")?).await?;
+        manager
+            .start(start_request_at("generation-two", 3)?)
+            .await?;
         assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Running));
         Ok(())
     }

@@ -2,19 +2,59 @@
 
 # Admitted request profile
 
-The driver admits one request shape:
+`appsandbox:native` selects native macOS execution with optional mediated HTTP(S) networking. `appsandbox:offline` rejects initial network rules and service ports. Neither pulls an OCI image. An explicit version-1 policy is required; `deploy/native-policy.yaml` retains the earlier offline policy as a compatibility example.
 
-- The image is `appsandbox:offline`. No OCI image is pulled.
-- An explicit command runs detached, without a TTY. Exec sessions may request a terminal; the main process can't yet.
-- Commands run under `/bin/sh -c`, and a login-shell request doesn't add `-l`. App Sandbox denies reading `/etc/profile`, so a login shell printed `/bin/sh: /etc/profile: Operation not permitted` on every exec, upload and download, and the `path_helper` it runs would reorder `PATH`. The baseline environment stands in for the login environment; source `~/.profile` in the command if you keep one in the container.
-- The policy is exactly `deploy/native-policy.yaml`. Writes are allowed only under `/private` and `/dev`, mounts are denied, and there's no network. App Sandbox and file permissions restrict access further. Omitting `landlock` is accepted; requiring Linux Landlock is rejected.
+Main and exec commands can use pipes or a controlling PTY, including raw terminal controls and job control. Omitting the command starts `/bin/sh`. Login-shell requests retain the platform environment and do not source `/etc/profile` automatically.
 
-The driver rejects caller-supplied environment variables, workload identity overrides, driver or platform configuration, CPU, memory and GPU requests, network policies and middleware, provider credentials, a terminal for the main process, SFTP and host loopback forwarding. A create without `--policy` is rejected. [Running workloads](workloads.md) describes how admitted workloads differ from Linux sandboxes.
+Filesystem read-only/read-write paths and `include_workdir` become deterministic, root-signed per-generation restrictions. `/sandbox` maps to the app container. Mandatory denials protect supervisor state, other account homes and installed code. Paths must be absolute, bounded and free of traversal/control characters. App Sandbox and DAC can restrict them further. Identity overrides, hard Linux Landlock, Linux namespaces, custom platform config, unregistered middleware and portable CPU/memory/GPU requests are rejected.
 
-The [quick start](../README.md#5-create-a-sandbox) shows a create command that fits this profile.
+With initial network rules, the workload can reach only its root-reserved explicit CONNECT proxy. OpenShell evaluates endpoint/binary rules, TLS and provider rewriting there. The adapter publishes proxy routing, a public CA bundle and prepared provider placeholders for workloads. Caller proxy settings cannot replace the managed route. Direct sockets, UDP, direct DNS and Unix socket bypasses remain denied.
+
+## Native driver options
+
+Both gateway and driver must enable the existing `allow_driver_config` gate. External resource attachments must also satisfy the existing admission labels. The CLI accepts a driver-keyed JSON object; the gateway passes only the `appsandbox` block to this driver:
+
+```json
+{
+  "appsandbox": {
+    "service_ports": [8080],
+    "allow_host_network_services": true,
+    "mounts": [
+      {"source": "/Users/Shared/project", "destination": "project", "read_only": true}
+    ],
+    "limits": {
+      "max_processes": 128,
+      "max_open_files": 1024,
+      "max_resident_bytes": 1073741824,
+      "max_cpu_time_millis": 60000
+    }
+  }
+}
+```
+
+Pass this object with `--driver-config-json`. Keep both admission gates enabled while resources using caller configuration are retained: the driver revalidates those records at startup. Delete those resources and wait for cleanup before disabling the gates. Unknown keys are rejected. At most 32 service ports and 32 nonoverlapping container-relative mount destinations are admitted. Sources must exist and cannot resolve into control-plane paths. These are native path grants with container-relative links, not kernel mounts. Read-only sources carry explicit write denials. Existing unrelated destinations are never overwritten, and publication never follows workload-created directory symlinks.
+
+Service ports require explicit `allow_host_network_services: true` because macOS localhost rules allow wildcard binding and host-interface ingress. Forwarding accepts only configured IPv4 localhost destinations and verifies the connected server socket's UID. The host network namespace remains shared; see [scope limits](parity.md#scope-and-external-gaps). Portable `--cpu`, `--memory` and GPU/CDI requests remain unsupported. Native limits are per-process kernel rlimits plus a sampled workload-account watchdog (supervisor excluded), with the weaker guarantees described in the parity matrix.
 
 ## Workload environment
 
-Every command gets `HOME` set to the account's app container, plus `PATH`, `USER`, `LOGNAME` and `LANG`. The `/usr/bin` developer shims (`clang`, `git`, `python3`, `swift`) run `xcrun`, which refuses to run in App Sandbox. So when the Command Line Tools are installed at `/Library/Developer/CommandLineTools`, `PATH` puts their `usr/bin` first, `DEVELOPER_DIR` names that directory, and `SDKROOT` names its `SDKs/MacOSX.sdk`. Then `clang`, `git`, `python3`, `swift` and `make` resolve to the tools, and clang compiles against the SDK without `xcrun`.
+Create-time `--env` and `--env-from` settings apply to the main process and every exec, including after restart. Sandbox settings override template settings, and exec settings override the create-time settings. Managed proxy routing and trust variables take precedence over caller values; prepared provider placeholders are snapshotted for each new exec. Each caller environment is limited to 128 entries and 32 KiB. Platform identity, home, path, temporary directory, toolchain settings, loader controls, and supervisor/SSH credential namespaces are reserved. Values never appear in admission errors. These settings belong to the workload and are never installed in the supervisor process.
 
-The helper checks at every launch, and the supervisor checks again, that root owns the tools' directory, its ancestors, `usr/bin`, each program there and what each link there points to, and the SDK directory, and that none of them is writable by group or others. If the tools are missing or fail the check, `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin`, and the helper log names the path that failed. Files deeper in the tree, such as SDK headers, aren't checked. An Xcode developer directory chosen with `xcode-select` isn't used.
+Every command gets `HOME` set to the account's app container, plus `PATH`, `USER`, `LOGNAME` and `LANG`. The `/usr/bin` developer shims (`clang`, `git`, `python3`, `swift`) run `xcrun`, which refuses to run in App Sandbox. So when the Command Line Tools are installed at `/Library/Developer/CommandLineTools`, `PATH` puts their `usr/bin` ahead of the system tools, `DEVELOPER_DIR` names that directory, and `SDKROOT` names its `SDKs/MacOSX.sdk`. Then `clang`, `git`, `python3`, `swift` and `make` resolve to the tools, and clang compiles against the SDK without `xcrun`.
+
+The helper checks at every launch, and the supervisor checks again, that root owns the tools' directory, its ancestors, `usr/bin`, each program there and what each link there points to, and the SDK directory, and that none of them is writable by group or others. If the tools are missing or fail the check, `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin`, and the helper log names the path that failed. Files deeper in the tree, such as SDK headers, aren't checked. An Xcode developer directory chosen with `xcode-select` isn't used. Immediately before workload execution, the authenticated runner prepends its sealed bundle directory to this path for `realpath` compatibility. The supervisor and preflight environments retain the fixed system/toolchain path.
+
+## Host resource admission
+
+Native mounts and explicit host filesystem grants have no trusted label resolver.
+They are rejected while `resource_admission.enabled` is true, independently of
+`allow_driver_config`. An administrator must explicitly disable resource admission
+on both gateway and driver to permit those attachments. Native runtime prerequisites,
+container-relative `/sandbox` paths, and the legacy fixed offline envelope do not
+attach a new host resource. Virtual grants that resolve outside the container are
+rejected before signing, including an escaping symlink above a missing path.
+
+Use the common sampled CPU-time/RSS budget fields with the patched gateway for
+portable discovery of the watchdog's actual guarantees. CPU-time budgets use
+millisecond precision; resident-memory budgets must be at least 1 MiB. Supplying
+an axis in both typed resources and driver configuration is rejected.

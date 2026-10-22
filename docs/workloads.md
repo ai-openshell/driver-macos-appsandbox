@@ -2,14 +2,14 @@
 
 # Running workloads
 
-A workload is a native macOS process in App Sandbox, so some things work differently from a Linux OpenShell sandbox. These results are from macOS 26.7.1 (25G241) with the OpenShell v0.1.3 CLI and gateway.
+A workload is a native macOS process in App Sandbox, so some things work differently from a Linux OpenShell sandbox. The base profile was qualified on macOS 26.7.1 (25G241). The parity additions described below also require installing the rebuilt candidate; see [validation status](parity.md#validation).
 
 ## Commands
 
-- `exec --tty`, the automatic TTY when stdin is a terminal, and `ssh -t` get a canonical-mode terminal: line editing, ^C, ^D and window size work. App Sandbox denies changing terminal attributes, so raw mode, job control and full-screen programs don't. `stty` fails even to print the settings, because App Sandbox also denies reading the line discipline (`TIOCGETD`); `tput cols` and `tput lines` work. See [terminal sessions](security-model.md#terminal-sessions).
+- `exec --tty`, automatic TTY selection and `ssh -t` use a controlling PTY. The new signed profile admits raw termios, line discipline reads, foreground process groups and window size controls. TIOCSTI input injection remains denied; see [terminal sessions](security-model.md#terminal-sessions).
 - Commands run under `/bin/sh -c`, and a login-shell request doesn't add `-l`, because App Sandbox denies reading `/etc/profile`. `~/.profile` isn't sourced; source it in the command if you keep one.
 - `exec --workdir DIR` becomes `cd DIR && ...` in the shell. The driver confines only the starting directory to the app container, so any directory App Sandbox lets the account enter works, including `/tmp`. App Sandbox, not the working directory, is the boundary.
-- `sandbox connect` attaches to the main process's stdin and stdout through pipes. There's no terminal, so line editing, full-screen programs and window resizing don't work.
+- `sandbox connect` uses the terminal selected at create. Use `create --tty` for a terminal and resizing, or `--no-tty` for separate stdout/stderr pipes. Foreground create is accepted. An omitted command starts `/bin/sh`.
 - App Sandbox refuses to run setuid programs, so `ps` fails with `Operation not permitted`.
 
 ## Files
@@ -17,14 +17,12 @@ A workload is a native macOS process in App Sandbox, so some things work differe
 - `HOME` is the account's app container, `.../Library/Containers/com.nvidia.openshell.appsandbox.runner/Data`. The workload can write there.
 - Writes to `/tmp` and `/private/tmp` are denied. Use `$TMPDIR`, which points into the container.
 - The operator's home isn't readable. Some system files, such as `/etc/hosts`, are readable; others, such as `/etc/profile`, aren't.
-- `sandbox upload` works. `sandbox download` fails with the v0.1.3 CLI, because it runs GNU `realpath -e`, which macOS `realpath` doesn't support.
-- `scp`, `sftp` and editor remotes need SFTP, which isn't supported.
+- Upload and download use the stock CLI. The signed bundle supplies `realpath -e -- PATH`, which resolves existing paths and symlinks for the CLI's workspace escape check.
+- SFTP runs a bundled server inside the same App Sandbox through the signed runner. `/` is the app container, and file and directory handles are rooted there. Parent traversal and symlink traversal are rejected, including directory symlinks; listing, creating and reading symlinks is supported. Handles and packet sizes are bounded. Modern `scp` can use this SFTP subsystem. Editor remotes may still require networking, executable downloads or raw terminals, subject to the native network and toolchain limits below.
 
-## Files the workload writes can't be executed
+## Generated executables
 
-App Sandbox quarantines every file the workload creates, including files written by `sandbox upload`, and refuses to execute them. A binary compiled in the sandbox, a copied system binary and a `#!` script all fail with `Operation not permitted` (exit 126). The workload can't remove the `com.apple.quarantine` attribute.
-
-Run scripts through their interpreter instead, for example `sh build.sh` or `python3 tool.py`. Every program you run directly must come from the system or the Command Line Tools.
+The signed profile prevents newly created workspace files from acquiring quarantine. A compiled Mach-O executable, a copied binary or a `#!` script can execute and inherits the complete sandbox. Existing quarantine attributes are preserved; uploaded files that already carry quarantine are not silently dequarantined. SFTP never grants a path outside its container root.
 
 ## Apple toolchains
 
@@ -34,14 +32,17 @@ The developer shims in `/usr/bin` (`clang`, `git`, `python3`, `swift`) run `xcru
 openshell --gateway appsandbox sandbox exec demo -- clang -c hello.c -o hello.o
 ```
 
-If the tools are missing or fail the check, `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin` and these commands fail as above; the helper log names the path that failed. See [workload environment](request-profile.md#workload-environment). A binary that clang links can't be run, as described [above](#files-the-workload-writes-cant-be-executed).
+If the tools are missing or fail the check, `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin` and these commands fail as above; the helper log names the path that failed. See [workload environment](request-profile.md#workload-environment). Newly linked programs run under the same inherited App Sandbox.
 
 ## Network and ports
 
-- There's no network: outbound connections and DNS fail, and there's no proxy, so providers and inference routing aren't reachable. A policy with network rules is rejected at create.
-- The workload can't listen on any port.
-- The CLI and gateway accept `forward start`, `create --forward`, `forward service`, `service expose` and `create --expose`, and list the forward or service as running. Every connection through it fails with `native offline boundaries do not support port forwarding`. The gateway handles forwards and exposures without asking the driver, so the driver can't reject them at create. Remove them with `forward stop` and `service delete`.
-- A live `policy update` that adds network rules is recorded but gives the workload no network, and the next start fails until the admitted policy is set again. See [policy revisions](operations.md#policy-revisions).
+`appsandbox:native` with initial network rules publishes authenticated HTTP(S)/CONNECT proxy variables and a public CA bundle. OpenShell policy, TLS inspection and credential rewriting apply in the supervisor. Prepared provider placeholders and provider files are published safely for new commands. Applications must honor an explicit proxy; direct TCP, UDP and DNS remain denied.
+
+Native service ports require `allow_host_network_services: true` in the gated driver configuration. These ports share host interfaces and can be reached by host clients; they are not guest-private loopback. The backend forwards only to an admitted port whose actual server socket belongs to this sandbox. The gateway currently cannot pre-admit the port or scope itself; see the [upstream contract limitations](parity.md#scope-and-external-gaps).
+
+An offline-created generation has no broker envelope. A later network policy cannot manufacture that kernel permission. Filesystem revisions likewise must match the grants signed at create; see [policy revisions](operations.md#policy-revisions).
+
+Native path mappings and explicit resource watchdog budgets are documented in [request admission](request-profile.md). Portable hard CPU/memory limits and GPU/CDI remain unsupported.
 
 ## Accounts
 

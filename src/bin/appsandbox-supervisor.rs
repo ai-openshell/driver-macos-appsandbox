@@ -378,28 +378,45 @@ mod platform {
         Ok(uid)
     }
 
+    fn validate_main_command(command: &[String]) -> Result<()> {
+        let command_bytes = command.iter().try_fold(0usize, |total, argument| {
+            total
+                .checked_add(argument.len())
+                .and_then(|size| size.checked_add(1))
+        });
+        // Empty is the versioned scratch sentinel, not an empty program name.
+        if command.first().is_some_and(String::is_empty)
+            || command.iter().any(|argument| argument.contains('\0'))
+            || command_bytes.is_none_or(|bytes| bytes > MAX_COMMAND_BYTES)
+        {
+            return Err(miette!(
+                "native supervisor requires a bounded command or scratch sentinel"
+            ));
+        }
+        Ok(())
+    }
+
+    fn main_process_config(
+        command: Vec<String>,
+        interactive: bool,
+        await_attachment: bool,
+    ) -> sandbox_env::MainProcessConfig {
+        let mut main = sandbox_env::MainProcessConfig::scratch();
+        if !command.is_empty() {
+            main.command = command;
+            main.tty = interactive;
+            main.await_main_process_attachment = await_attachment;
+        }
+        main
+    }
+
     fn validate_gateway_launch(config: &SupervisorLaunchConfig) -> Result<()> {
         if !config.endpoint.starts_with("https://") {
             return Err(miette!(
                 "native supervisor requires an HTTPS gateway endpoint"
             ));
         }
-        let command_bytes = config.command.iter().try_fold(0usize, |total, argument| {
-            total
-                .checked_add(argument.len())
-                .and_then(|size| size.checked_add(1))
-        });
-        if config.command.first().is_none_or(String::is_empty)
-            || config
-                .command
-                .iter()
-                .any(|argument| argument.contains('\0'))
-            || command_bytes.is_none_or(|bytes| bytes > MAX_COMMAND_BYTES)
-        {
-            return Err(miette!(
-                "native supervisor requires a bounded direct command vector"
-            ));
-        }
+        validate_main_command(&config.command)?;
         if !clean_absolute(Path::new(&config.workdir)) {
             return Err(miette!("native workdir must be a canonical absolute path"));
         }
@@ -582,6 +599,7 @@ mod platform {
     async fn supervise(
         config: SupervisorLaunchConfig,
         launch_proof: AuthenticatedNativeLaunchProof,
+        proxy_listener: Option<Arc<std::net::TcpListener>>,
     ) -> Result<i32> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         if config.descriptor.sandbox_id != config.sandbox_id
@@ -596,13 +614,42 @@ mod platform {
             .gateway
             .clone()
             .ok_or_else(|| miette!("sandbox launch has no gateway verification keys"))?;
+        let proxy_token = uuid::Uuid::new_v4().simple().to_string();
+        let proxy = openshell_driver_appsandbox::network::proxy_config(
+            proxy_listener,
+            config.expected_uid,
+            &proxy_token,
+        )
+        .map_err(|error| miette!(error.to_string()))?;
+        let mut managed_environment = std::collections::BTreeMap::new();
+        if proxy.is_some() {
+            let endpoint = config
+                .proxy_addr
+                .ok_or_else(|| miette!("native proxy endpoint missing"))?;
+            let url = format!("http://openshell:{proxy_token}@{endpoint}");
+            for name in [
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "http_proxy",
+                "https_proxy",
+                "all_proxy",
+            ] {
+                managed_environment.insert(name.to_owned(), url.clone());
+            }
+            for name in ["NO_PROXY", "no_proxy"] {
+                managed_environment.insert(name.to_owned(), String::new());
+            }
+        }
         let boundary = AppSandboxBoundary::new(BoundaryInputs {
+            managed_environment,
             descriptor: config.descriptor.clone(),
             operator_uid: config.operator_uid,
             collector: preflight_collector(&config, &launch_proof)?,
             launch_proof,
             auth: config.auth_bundle.clone(),
             gateway,
+            workload_environment: config.workload_environment.clone(),
         })
         .map_err(|error| miette!(error.to_string()))?;
         // The supervisor reaches this process's backend like any registered
@@ -628,6 +675,10 @@ mod platform {
                 trust_anchor_pem: tls.trust_anchor_pem.clone(),
             }),
         )?;
+        let setup = openshell_driver_appsandbox::network::NativeBackendSetup {
+            inner: setup,
+            proxy,
+        };
         let _ = openshell_core::grpc_client::install_supervisor_auth_bundle(&config.auth_bundle)?;
         tokio::spawn(report_gateway_attachment(
             config.health_socket_path.clone(),
@@ -662,14 +713,27 @@ mod platform {
             .with(push_layer)
             .try_init()
             .into_diagnostic()?;
-        let result = openshell_supervisor::run_sandbox_with_backend(
+        let limits = config
+            .descriptor
+            .execution
+            .as_ref()
+            .map(|profile| profile.options.limits.clone())
+            .unwrap_or_default();
+        let dedicated_uid =
+            DedicatedUid::new(config.expected_uid, config.operator_uid).into_diagnostic()?;
+        let main = main_process_config(
+            config.command,
+            config.interactive,
+            config.await_main_process_attachment,
+        );
+        let run = openshell_supervisor::run_sandbox_with_backend(
             &setup,
             SandboxRunConfig {
-                command: config.command,
+                command: main.command,
                 workdir: Some(config.workdir),
                 timeout_secs: config.timeout_secs,
-                interactive: false,
-                await_main_process_attachment: config.await_main_process_attachment,
+                interactive: main.tty,
+                await_main_process_attachment: main.await_main_process_attachment,
                 sandbox_id: Some(config.sandbox_id),
                 sandbox: Some(config.sandbox_name),
                 openshell_endpoint: Some(config.endpoint),
@@ -698,8 +762,14 @@ mod platform {
                 admitted_isolation_backend: Some(BACKEND_NAME.to_owned()),
                 main_exit_marker: Some(config.main_exit_marker),
             },
-        )
-        .await;
+        );
+        let result = tokio::select! {
+            result = run => result,
+            result = async {
+                while !boundary.workload_started().await {tokio::time::sleep(std::time::Duration::from_millis(10)).await;}
+                openshell_driver_appsandbox::resources::watch(dedicated_uid,limits).await
+            } => Err(miette!(result.err().unwrap_or_else(||"native resource watchdog stopped".to_owned()))),
+        };
         server.abort();
         result
     }
@@ -745,14 +815,34 @@ mod platform {
         )
         .map_err(|error| miette!(error.to_string()))?;
         install_environment(&config);
-        close_unexpected_descriptors(&[pipe.as_raw_fd(), launch_proof.as_raw_fd()])?;
+        let proxy_listener =
+            openshell_driver_appsandbox::network::inherited_listener(config.proxy_addr)
+                .map_err(|error| miette!(error.to_string()))?;
+        if config
+            .descriptor
+            .execution
+            .as_ref()
+            .and_then(|profile| profile.proxy_addr)
+            != config.proxy_addr
+        {
+            return Err(miette!(
+                "native proxy differs from signed execution profile"
+            ));
+        }
+        let mut retained = vec![pipe.as_raw_fd(), launch_proof.as_raw_fd()];
+        if let Some(listener) = &proxy_listener {
+            retained.push(listener.as_raw_fd());
+        }
+        close_unexpected_descriptors(&retained)?;
         helper::arm_parent_liveness(pipe, uid).into_diagnostic()?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .into_diagnostic()?;
         let result = match launch_mode(&config) {
-            LaunchMode::Sandbox => runtime.block_on(supervise(config, launch_proof)),
+            LaunchMode::Sandbox => {
+                runtime.block_on(supervise(config, launch_proof, proxy_listener))
+            }
             LaunchMode::Qualify => runtime.block_on(qualify(config, launch_proof)),
         };
         // A finished main process can leave detached descendants. Terminate
@@ -786,6 +876,33 @@ mod platform {
             for fd in [-1, 0, 1, 2] {
                 assert!(inherited_file(fd).is_err());
             }
+        }
+
+        #[test]
+        fn scratch_sentinel_matches_upstream_and_explicit_commands_keep_attachment() -> Result<()> {
+            validate_main_command(&[])?;
+            let scratch = main_process_config(Vec::new(), false, true);
+            let expected = sandbox_env::MainProcessConfig::scratch();
+            assert_eq!(scratch.command, expected.command);
+            assert_eq!(scratch.tty, expected.tty);
+            assert_eq!(
+                scratch.await_main_process_attachment,
+                expected.await_main_process_attachment
+            );
+            let command = vec!["/bin/sh".to_owned(), "-c".to_owned(), "exit 7".to_owned()];
+            validate_main_command(&command)?;
+            let explicit = main_process_config(command.clone(), false, true);
+            assert_eq!(explicit.command, command);
+            assert!(!explicit.tty);
+            assert!(explicit.await_main_process_attachment);
+            for invalid in [
+                vec![String::new()],
+                vec!["/bin/sh\0".to_owned()],
+                vec!["x".repeat(MAX_COMMAND_BYTES)],
+            ] {
+                assert!(validate_main_command(&invalid).is_err());
+            }
+            Ok(())
         }
 
         #[test]

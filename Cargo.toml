@@ -12,7 +12,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace]
-exclude = [".upstream/OpenShell"]
+exclude = [".upstream/OpenShell", ".upstream/OpenShell-native"]
 
 [features]
 default = ["runtime"]
@@ -21,6 +21,7 @@ runtime = [
     "dep:openshell-supervisor-process", "dep:openshell-ocsf",
     "dep:openshell-policy", "dep:miette", "dep:plist", "dep:quick-xml", "dep:rustls",
     "dep:rustls-pemfile", "dep:tokio-rustls",
+    "dep:russh-sftp", "dep:rustix",
 ]
 # Also admit macOS 14 and 15, for the e2e workflow only. See docs/development.md.
 unqualified-macos-majors = []
@@ -40,19 +41,27 @@ name = "appsandbox-helper"
 path = "src/bin/appsandbox-helper.rs"
 required-features = ["runtime"]
 
+[[bin]]
+name = "appsandbox-sftp"
+path = "src/bin/appsandbox-sftp.rs"
+required-features = ["runtime"]
+
 [dependencies]
 async-trait = "0.1"
-openshell-core = { path = ".upstream/OpenShell/crates/openshell-core", default-features = false, features = ["jwt"] }
-openshell-isolation-interface = { path = ".upstream/OpenShell/crates/openshell-isolation-interface" }
-openshell-sandbox-backend = { path = ".upstream/OpenShell/crates/openshell-sandbox-backend", optional = true }
-openshell-supervisor = { path = ".upstream/OpenShell/crates/openshell-supervisor", default-features = false, optional = true }
-openshell-supervisor-network = { path = ".upstream/OpenShell/crates/openshell-supervisor-network", default-features = false, optional = true }
-openshell-supervisor-process = { path = ".upstream/OpenShell/crates/openshell-supervisor-process", optional = true }
-openshell-ocsf = { path = ".upstream/OpenShell/crates/openshell-ocsf", optional = true }
-openshell-policy = { path = ".upstream/OpenShell/crates/openshell-policy", optional = true }
+base64 = "0.22"
+openshell-core = { path = ".upstream/OpenShell-native/crates/openshell-core", default-features = false, features = ["jwt"] }
+openshell-isolation-interface = { path = ".upstream/OpenShell-native/crates/openshell-isolation-interface" }
+openshell-sandbox-backend = { path = ".upstream/OpenShell-native/crates/openshell-sandbox-backend", optional = true }
+openshell-supervisor = { path = ".upstream/OpenShell-native/crates/openshell-supervisor", default-features = false, optional = true }
+openshell-supervisor-network = { path = ".upstream/OpenShell-native/crates/openshell-supervisor-network", default-features = false, optional = true }
+openshell-supervisor-process = { path = ".upstream/OpenShell-native/crates/openshell-supervisor-process", optional = true }
+openshell-ocsf = { path = ".upstream/OpenShell-native/crates/openshell-ocsf", optional = true }
+openshell-policy = { path = ".upstream/OpenShell-native/crates/openshell-policy", optional = true }
 miette = { version = "7", optional = true }
 plist = { version = "1", optional = true }
 quick-xml = { version = "0.42", optional = true }
+russh-sftp = { version = "3.0", optional = true }
+rustix = { version = "1.1", features = ["fs"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "logging", "tls12", "aws_lc_rs"], optional = true }
 rustls-pemfile = { version = "2", optional = true }
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "aws_lc_rs"], optional = true }
@@ -71,6 +80,9 @@ uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[build-dependencies]
+cc = "1"
 
 [dev-dependencies]
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }

@@ -67,10 +67,10 @@ native=$(resolve_path "$native_dir")
 assurance=$(resolve_path "$assurance_dir")
 output=$(resolve_path "$output_dir")
 identity=${signing_identity--}
-for name in appsandbox-helper appsandbox-supervisor openshell-driver-appsandbox; do
+for name in appsandbox-helper appsandbox-supervisor openshell-driver-appsandbox appsandbox-sftp; do
     appsandbox_require_executable "$runtime/$name" || exit 1
 done
-for name in runner appsandbox-preflight-control; do
+for name in runner realpath appsandbox-preflight-control; do
     appsandbox_require_executable "$native/$name" || exit 1
 done
 for name in assurance-probe assurance-ls assurance-capabilities AssuranceProbe AssuranceLS AssuranceCapabilities; do
@@ -91,6 +91,8 @@ done
 /bin/cp "$native/appsandbox-preflight-control" "$output/appsandbox-preflight-control" || exit 1
 /bin/cp "$native/runner" "$bundle/Contents/MacOS/runner" || exit 1
 /bin/cp "$native/runner" "$bundle/Contents/MacOS/helper" || exit 1
+/bin/cp "$native/realpath" "$bundle/Contents/MacOS/realpath" || exit 1
+/bin/cp "$runtime/appsandbox-sftp" "$bundle/Contents/MacOS/appsandbox-sftp" || exit 1
 /bin/cp "$root/RunnerInfo.plist" "$bundle/Contents/Info.plist" || exit 1
 for name in assurance-probe assurance-ls assurance-capabilities; do
     /bin/cp "$assurance/$name" "$output/$name" || exit 1
@@ -103,7 +105,7 @@ done
 /usr/bin/codesign --force --sign "$identity" --timestamp=none \
     --identifier com.nvidia.openshell.appsandbox.runner.helper \
     --entitlements "$root/helper-entitlements.plist" "$bundle/Contents/MacOS/helper" || exit 1
-for name in AssuranceProbe AssuranceLS AssuranceCapabilities; do
+for name in AssuranceProbe AssuranceLS AssuranceCapabilities realpath appsandbox-sftp; do
     /usr/bin/codesign --force --sign "$identity" --timestamp=none --identifier "$name" \
         --entitlements "$root/helper-entitlements.plist" "$bundle/Contents/MacOS/$name" || exit 1
 done

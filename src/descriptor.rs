@@ -28,7 +28,7 @@ use crate::uid::{DedicatedUid, MAX_DEDICATED_ID, MIN_DEDICATED_ID};
 /// Registry identity of the separately maintained macOS isolation backend.
 pub const BACKEND_NAME: &str = crate::compute::ISOLATION_BACKEND;
 /// Native descriptor format accepted by this release.
-pub const DESCRIPTOR_VERSION: u32 = 5;
+pub const DESCRIPTOR_VERSION: u32 = 6;
 /// macOS major versions whose `application.sb` was reviewed against the strict
 /// forms. Adding one takes a reviewed profile diff and a recorded passing e2e run.
 #[cfg(not(feature = "unqualified-macos-majors"))]
@@ -44,8 +44,10 @@ pub const QUALIFICATION_ID: &str = "host-qualification";
 pub const RUNNER_RELATIVE_PATH: &str = "AppSandboxRunner.app/Contents/MacOS/runner";
 /// Apple's base profile, measured at host qualification.
 pub const APPLICATION_PROFILE_PATH: &str = "/System/Library/Sandbox/Profiles/application.sb";
-/// Deny-only forms read during the main runner's single App Sandbox initialization.
-pub const STRICT_SBPL_FORMS: [&str; 8] = [
+/// Fixed forms read during the runner's single App Sandbox initialization.
+/// Terminal grants are limited to the ioctls needed by a controlling PTY;
+/// input injection remains explicitly denied on every device.
+pub const STRICT_SBPL_FORMS: [&str; 11] = [
     "(deny network*)",
     "(deny lsopen)",
     "(deny mach-lookup)",
@@ -59,6 +61,11 @@ pub const STRICT_SBPL_FORMS: [&str; 8] = [
     "(deny file-write* file-link (require-all (subpath \"/\") (require-not (require-any (subpath \"/private\") (subpath \"/dev\")))))",
     // A workload must not introduce a mounted alias for a denied path.
     "(deny file-mount file-unmount (subpath \"/\"))",
+    // Generated executables still inherit this process's complete sandbox.
+    // This does not grant filesystem access or remove existing quarantine.
+    "(allow qtn-exec-no-quarantine (subpath \"/private\"))",
+    "(allow file-ioctl (require-all (vnode-type TTY) (require-any (ioctl-command 1078490131) (ioctl-command 2152231956) (ioctl-command 2152231957) (ioctl-command 2152231958) (ioctl-command 1074033690) (ioctl-command 1074033783) (ioctl-command 2147775606) (ioctl-command 1074295912) (ioctl-command 2148037735))))",
+    "(deny file-ioctl (ioctl-command 2147578994))",
 ];
 /// Exact read-only request shape supported by the signed native profile.
 pub(crate) const NATIVE_READ_ONLY_ROOTS: [&str; 1] = ["/"];
@@ -72,7 +79,10 @@ const MAX_RUNNER_BYTES: u64 = 64 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeProfileMode {
+    /// Historical lease evidence only. Validation never admits this profile
+    /// for a new launch; recovery must retain its account and generation fence.
     StrictOfflineTaskgatedV1,
+    StrictOfflineTaskgatedV2,
 }
 
 /// Measured platform identity; another build requires new host qualification.
@@ -371,6 +381,8 @@ pub struct NativeProfileIdentity {
     pub platform: NativePlatform,
     pub application_profile_sha256: String,
     pub sbpl_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_sbpl_sha256: Option<String>,
     pub taskgated: NativeTaskgatedContract,
 }
 
@@ -382,10 +394,11 @@ impl NativeProfileIdentity {
         application_profile_sha256: String,
     ) -> Result<Self, BackendError> {
         Ok(Self {
-            mode: NativeProfileMode::StrictOfflineTaskgatedV1,
+            mode: NativeProfileMode::StrictOfflineTaskgatedV2,
             platform,
             application_profile_sha256,
             sbpl_sha256: NativeMainEntitlements::strict().sbpl_digest()?,
+            execution_sbpl_sha256: None,
             taskgated: NativeTaskgatedContract::pinned(),
         })
     }
@@ -397,10 +410,15 @@ impl NativeProfileIdentity {
         let profile =
             read_protected_file(Path::new(APPLICATION_PROFILE_PATH), MAX_POLICY_BYTES, false)?;
         Ok(Self {
-            mode: NativeProfileMode::StrictOfflineTaskgatedV1,
+            mode: NativeProfileMode::StrictOfflineTaskgatedV2,
             platform: NativePlatform::current()?,
             application_profile_sha256: sha256_hex(&profile),
-            sbpl_sha256: entitlements.sbpl_digest()?,
+            sbpl_sha256: NativeMainEntitlements::strict().sbpl_digest()?,
+            execution_sbpl_sha256: if entitlements == &NativeMainEntitlements::strict() {
+                None
+            } else {
+                Some(entitlements.sbpl_digest()?)
+            },
             taskgated: NativeTaskgatedContract::pinned(),
         })
     }
@@ -408,8 +426,16 @@ impl NativeProfileIdentity {
     /// Reject an unsupported platform and any change to the fixed policy inputs.
     /// The measured values themselves are bound by the host qualification.
     pub fn validate(&self) -> Result<(), BackendError> {
+        if self.mode != NativeProfileMode::StrictOfflineTaskgatedV2 {
+            return Err(invalid(
+                "historical native profile cannot authorize a launch",
+            ));
+        }
         self.platform.validate()?;
         validate_digest(&self.application_profile_sha256)?;
+        if let Some(digest) = &self.execution_sbpl_sha256 {
+            validate_digest(digest)?;
+        }
         if self.sbpl_sha256 != NativeMainEntitlements::strict().sbpl_digest()? {
             return Err(invalid("strict SBPL forms differ from this driver"));
         }
@@ -567,12 +593,30 @@ pub struct NativeDescriptor {
     pub policy_path: PathBuf,
     pub policy_sha256: String,
     pub environment: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<crate::profile::NativeExecutionProfile>,
 }
 
 impl NativeDescriptor {
     /// Derive the protected installation root from the fixed runner location.
     pub fn installation_root(&self) -> Result<&Path, BackendError> {
         validate_canonical_path(&self.runner)?;
+        if let Some(execution) = &self.execution {
+            execution.validate()?;
+            validate_canonical_path(&execution.template_root)?;
+            let bundle = self.bundle_path()?;
+            if !bundle.starts_with(
+                execution
+                    .state_root
+                    .join("run/leases")
+                    .join(self.uid.to_string()),
+            ) {
+                return Err(invalid(
+                    "generated runner is outside the protected runtime root",
+                ));
+            }
+            return Ok(&execution.template_root);
+        }
         let root = self
             .runner
             .ancestors()
@@ -582,6 +626,27 @@ impl NativeDescriptor {
             return Err(invalid("runner differs from the fixed installation path"));
         }
         Ok(root)
+    }
+
+    pub fn bundle_path(&self) -> Result<&Path, BackendError> {
+        let bundle = self
+            .runner
+            .ancestors()
+            .nth(3)
+            .ok_or_else(|| invalid("runner bundle missing"))?;
+        if bundle.file_name().and_then(|s| s.to_str()) != Some("AppSandboxRunner.app")
+            || bundle.join("Contents/MacOS/runner") != self.runner
+        {
+            return Err(invalid("invalid native runner bundle layout"));
+        }
+        Ok(bundle)
+    }
+
+    pub fn main_entitlements(&self) -> Result<NativeMainEntitlements, BackendError> {
+        match &self.execution {
+            Some(execution) => execution.entitlements(&self.container_dir, self.bundle_path()?),
+            None => Ok(NativeMainEntitlements::strict()),
+        }
     }
 
     /// Encode the common backend envelope. Validation still requires a trusted
@@ -639,8 +704,8 @@ impl NativeDescriptor {
         validate_digest(&self.policy_sha256)?;
         self.installation_root()?;
         self.profile.validate()?;
-        if let Some(difference) = NativeProfileIdentity::measure(&NativeMainEntitlements::strict())?
-            .difference(&self.profile)
+        if let Some(difference) =
+            NativeProfileIdentity::measure(&self.main_entitlements()?)?.difference(&self.profile)
         {
             return Err(invalid(format!(
                 "current native platform differs from the launch descriptor: {difference}"
@@ -767,6 +832,11 @@ fn validate_platform_environment(
 /// translate caller paths into profile rules. The workdir is the assigned
 /// container below `/private`, and Linux Landlock requirements remain invalid.
 pub fn validate_offline_policy(policy: &SandboxPolicy) -> Result<(), BackendError> {
+    crate::profile::validate_policy(policy)
+}
+
+#[cfg(test)]
+fn validate_legacy_offline_policy(policy: &SandboxPolicy) -> Result<(), BackendError> {
     let filesystem_supported = policy.filesystem.as_ref().is_some_and(|filesystem| {
         filesystem.include_workdir
             && filesystem.read_only == NATIVE_READ_ONLY_ROOTS
@@ -948,14 +1018,14 @@ network_middlewares: {}
         let policy = openshell_policy::parse_sandbox_policy(yaml)?;
         assert_eq!(policy.filesystem, supported_policy().filesystem);
         let canonical = openshell_policy::validate_and_canonicalize_sandbox_policy(policy)?;
-        validate_offline_policy(&canonical)?;
+        validate_legacy_offline_policy(&canonical)?;
         Ok(())
     }
 
     #[test]
     fn offline_profile_requires_exact_fixed_filesystem_policy() {
         let supported = supported_policy();
-        assert!(validate_offline_policy(&supported).is_ok());
+        assert!(validate_legacy_offline_policy(&supported).is_ok());
         for (read_only, read_write, include_workdir) in [
             (vec![], vec!["/"], true),
             (vec![], vec!["/private", "/dev"], true),
@@ -977,47 +1047,47 @@ network_middlewares: {}
                 include_workdir,
             });
             assert!(
-                validate_offline_policy(&policy).is_err(),
+                validate_legacy_offline_policy(&policy).is_err(),
                 "accepted {policy:?}"
             );
         }
         let mut missing = supported;
         missing.filesystem = None;
-        assert!(validate_offline_policy(&missing).is_err());
+        assert!(validate_legacy_offline_policy(&missing).is_err());
     }
 
     #[test]
     fn offline_profile_rejects_network_identity_and_landlock_overrides() {
         let mut policy = supported_policy();
-        assert!(validate_offline_policy(&policy).is_ok());
+        assert!(validate_legacy_offline_policy(&policy).is_ok());
         policy
             .network_policies
             .insert("provider".to_owned(), NetworkPolicyRule::default());
-        assert!(validate_offline_policy(&policy).is_err());
+        assert!(validate_legacy_offline_policy(&policy).is_err());
         policy.network_policies.clear();
         policy
             .network_middlewares
             .insert("unused".to_owned(), Default::default());
-        assert!(validate_offline_policy(&policy).is_err());
+        assert!(validate_legacy_offline_policy(&policy).is_err());
         policy.network_middlewares.clear();
         for (user, group) in [("root", ""), ("", "wheel")] {
             policy.process = Some(ProcessPolicy {
                 run_as_user: user.to_owned(),
                 run_as_group: group.to_owned(),
             });
-            assert!(validate_offline_policy(&policy).is_err());
+            assert!(validate_legacy_offline_policy(&policy).is_err());
         }
         policy.process = None;
         policy.landlock = Some(LandlockPolicy {
             compatibility: "hard_requirement".to_owned(),
         });
-        assert!(validate_offline_policy(&policy).is_err());
+        assert!(validate_legacy_offline_policy(&policy).is_err());
         policy.landlock = Some(LandlockPolicy {
             compatibility: "best_effort".to_owned(),
         });
-        assert!(validate_offline_policy(&policy).is_ok());
+        assert!(validate_legacy_offline_policy(&policy).is_ok());
         policy.version = 2;
-        assert!(validate_offline_policy(&policy).is_err());
+        assert!(validate_legacy_offline_policy(&policy).is_err());
     }
 
     #[test]
@@ -1039,7 +1109,7 @@ network_middlewares: {}
         // A profile change must invalidate receipts for the preceding input.
         assert_eq!(
             expected_digest,
-            "483d33ce3561d22a6b7c6ab1e88825f9fd48d44ee13f6157c327a8c56e650e5f"
+            "0b35347c7c28037f4132a06d16c52632024eecb91753190f213514889076704e"
         );
 
         let mut former_profile = expected.clone();
@@ -1180,6 +1250,10 @@ network_middlewares: {}
         let mut taskgated = profile.taskgated.clone();
         taskgated.require_platform_responder = false;
         for changed in [
+            NativeProfileIdentity {
+                mode: NativeProfileMode::StrictOfflineTaskgatedV1,
+                ..profile.clone()
+            },
             NativeProfileIdentity {
                 platform: NativePlatform {
                     architecture: "x86_64".to_owned(),

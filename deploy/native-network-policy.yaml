@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Native explicit-proxy example. Use appsandbox:native.
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/]
+  read_write: [/sandbox, /dev]
+landlock:
+  compatibility: best_effort
+network_policies:
+  example_https:
+    name: example-https
+    endpoints:
+      - {host: example.com, port: 443}
+    binaries:
+      - {path: /usr/bin/curl}
+network_middlewares: {}

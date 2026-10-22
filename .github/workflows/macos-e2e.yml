@@ -116,7 +116,7 @@ jobs:
           # The gateway's policy prover links the system Z3.
           z3=$(brew --prefix z3)
           export Z3_SYS_Z3_HEADER="$z3/include/z3.h" Z3_LIBRARY_PATH_OVERRIDE="$z3/lib"
-          cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell/Cargo.toml \
+          cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell-native/Cargo.toml \
             --target-dir "$RUNNER_TEMP/openshell-target" -p openshell-cli -p openshell-gateway
           mkdir "$RUNNER_TEMP/openshell-bin"
           cp "$RUNNER_TEMP/openshell-target/release/openshell" \

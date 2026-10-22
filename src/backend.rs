@@ -403,12 +403,22 @@ impl NativePreflightEvidence {
             ));
         }
         validate_probe_pair(&self.control, &self.sandboxed, &self.nonce, descriptor)?;
-        self.signature.entitlements.validate()?;
+        if self.signature.entitlements != descriptor.main_entitlements()? {
+            return Err(confirmation_error(
+                "signed entitlements differ from admitted execution profile",
+            ));
+        }
         if self.signature.runner_sha256 != descriptor.runner_sha256
             || self.signature.identifier != "com.nvidia.openshell.appsandbox.runner"
             || self.signature.verification_exit_code != 0
             || !is_digest(&self.signature.entitlements_sha256)
-            || self.signature.entitlements.sbpl_digest()? != self.profile.sbpl_sha256
+            || self.signature.entitlements.sbpl_digest()?
+                != self
+                    .profile
+                    .execution_sbpl_sha256
+                    .as_ref()
+                    .unwrap_or(&self.profile.sbpl_sha256)
+                    .as_str()
             || self.signature.inherit_helper.sha256 != descriptor.inherit_helper_sha256
             || self.signature.inherit_helper.identifier
                 != "com.nvidia.openshell.appsandbox.runner.helper"
@@ -826,6 +836,38 @@ pub fn validate_runtime_policy(
     Ok(())
 }
 
+/// The root signed exactly the create-time filesystem grants. Supervisor-added
+/// The supervisor must attach with exactly those admitted grants.
+pub fn validate_execution_policy(
+    descriptor: &NativeDescriptor,
+    policy: &openshell_core::policy::SandboxPolicy,
+) -> Result<(), BackendError> {
+    let Some(execution) = &descriptor.execution else {
+        return validate_runtime_policy(policy);
+    };
+    let same_paths = |actual: &[PathBuf], admitted: &[PathBuf]| {
+        actual.iter().collect::<std::collections::BTreeSet<_>>()
+            == admitted.iter().collect::<std::collections::BTreeSet<_>>()
+    };
+    if policy.version != 1
+        || matches!(policy.network.mode, NetworkMode::Allow)
+        || !same_paths(&policy.filesystem.read_only, &execution.read_only)
+        || !same_paths(&policy.filesystem.read_write, &execution.read_write)
+        || policy.filesystem.include_workdir != execution.include_workdir
+        || policy.process.run_as_user.is_some()
+        || policy.process.run_as_group.is_some()
+        || matches!(
+            policy.landlock.compatibility,
+            LandlockCompatibility::HardRequirement
+        )
+    {
+        return Err(BackendError::Denied(
+            "runtime policy differs from the root-signed native execution policy".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// A launch descriptor for tests. It validates only as a value: none of its
 /// files exist.
 #[cfg(test)]
@@ -875,6 +917,7 @@ pub(crate) fn test_descriptor() -> Result<NativeDescriptor, Box<dyn std::error::
         policy_path: PathBuf::from("/Library/OpenShell/policy.yaml"),
         policy_sha256: "b".repeat(64),
         environment: BTreeMap::new(),
+        execution: None,
     })
 }
 

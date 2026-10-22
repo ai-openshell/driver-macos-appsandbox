@@ -1,0 +1,75 @@
+<!-- rumdl-disable MD013 -->
+
+# Native macOS feature parity
+
+The reference is the Docker driver and Sandbox Protocol at `UPSTREAM_REVISION`. This backend continues to run native macOS processes under App Sandbox. The checkout implements the four previously prioritized areas: mediated networking and forwarding, executable workspaces, terminal controls, and filesystem/resource enforcement. Installing and qualifying the complete rebuilt candidate is required to use them.
+
+| Capability | macOS implementation |
+|---|---|
+| Lifecycle, main process, exec, signal, wait and exit status | Dedicated accounts, generation fencing and whole-account cleanup |
+| Foreground creation, scratch shell, main and exec PTYs | `/bin/sh` default, raw termios, foreground process groups and resizing; input injection denied |
+| Create and exec environment | Template < sandbox < exec; platform and credential namespaces reserved; persisted across restart |
+| Upload/download, SFTP and SCP | Sealed `realpath -e --` and container-rooted SFTP v3; no SFTP symlink traversal |
+| Generated executables and scripts | New workspace files avoid quarantine; all descendants inherit App Sandbox; existing quarantine is retained |
+| Network policy and inference | Explicit authenticated HTTP(S)/CONNECT proxy using OpenShell OPA, TLS interception, provider rewriting and audits; direct TCP/UDP/DNS and Unix sockets denied |
+| Connection identity | Kernel socket tuple, UID, PID birth and executable path; digests only for immutable root-owned executables; unavailable or ambiguous evidence fails closed |
+| Ports and services | Explicitly opted-in host service ports and authenticated localhost forwarding; verifies the actual connected server socket belongs to the sandbox |
+| Filesystem policy | Deterministic per-generation entitlements, root-owned copied bundle, signature verification and measured execution-profile digest |
+| Host resource paths | Explicit read-only/read-write source grants and container-relative links, with control-plane exclusions and symlink-safe publication |
+| Native resource budgets | Inherited PID/file/CPU rlimits and a sampled workload RSS/CPU/process watchdog |
+| Portable CPU/memory reservations and hard aggregate limits, GPU/CDI | Rejected; these guarantees cannot be supplied by the native watchdog |
+| Linux images, syscalls, namespace and guest kernel | Platform differences; no Linux guest is introduced |
+
+## Scope and external gaps
+
+- The root broker port spans every IPv4 interface. A per-launch bind probe from the dropped UID must prove the reservation before workload execution; rootless same-UID sockets deliberately fail that proof. Its resolver rejects non-loopback requests. Applications must support explicit HTTP(S) proxies. Arbitrary direct TCP, UDP, transparent DNS and Linux networking syscalls are not emulated. Direct networking remains denied even if a caller replaces its proxy environment.
+- A dedicated account shares the host network namespace. Configured service ports are host resources, can conflict with host services, and may bind wildcard/host interfaces. Other host or network clients can reach these services; `allow_host_network_services: true` is required. Forwarding rejects a listener or accepted server socket belonging to another UID. This is not private guest loopback.
+- Mutable workspace executables have no trusted content digest. They cannot satisfy a digest-requiring binary-scoped rule. Same-UID executable ancestors are resolved from kernel parent edges, rechecked for changes, and stop before the unsandboxed supervisor. Mutable ancestors likewise have no invented digest. Endpoint rules without binary restrictions can still use the proxy.
+- The watchdog excludes the unsandboxed supervisor and samples the other account processes every 100 ms, may overshoot budgets, and can miss work completed between samples. Startup and boundary-probe processes consume these account budgets, so configured budgets must cover their cost. It terminates the sandbox on an exceeded budget or unavailable live counters. Kernel PID limits include supervisor overhead; CPU rlimits are per process and round up to whole seconds. None of these are advertised as portable hard CPU/memory quotas or reservations.
+- Filesystem grants and the broker envelope are fixed when root signs a generation. Network policy can reload within that envelope. Stop/update/start captures a fresh admitted policy for the next generation; same-generation retries cannot change its grants. The `appsandbox:offline` image continues to reject network policy.
+- This checkout backports the shared OpenShell contracts for early port admission, backend filesystem prerequisites, generation-bound restart policy, startup failure status, typed configuration and explicit sampled budgets. Build the CLI and gateway from the same derived source. The [patch inventory](../patches/OpenShell/README.md) records the upstream proposals; these changes are not a claim that an upstream release contains them.
+
+## Usage
+
+Follow the normal [upgrade workflow](operations.md#upgrade). Launch/descriptor version 6 requires matching driver, helper, supervisor and runner artifacts. Use `appsandbox:native` for network rules and `appsandbox:offline` for an explicitly offline workload. Both require an explicit policy.
+
+```bash
+openshell --gateway appsandbox --workspace default sandbox create --name demo \
+    --from appsandbox:native --policy deploy/native-policy.yaml \
+    --label openshell.ai/sandbox-attachable=true \
+    --label openshell.ai/sandbox-attachable-workspace=default \
+    --no-auto-providers --env PROJECT=example --detach --tty
+openshell --gateway appsandbox sandbox exec demo --no-tty -- /usr/bin/printenv PROJECT
+openshell --gateway appsandbox sandbox upload demo ./input.txt input.txt
+openshell --gateway appsandbox sandbox download demo input.txt ./output.txt
+```
+
+Native driver options are described in [request admission](request-profile.md). The gateway and driver must both enable `allow_driver_config` before mounts, service ports or driver-specific budgets can be supplied. Host mounts and explicit host filesystem grants additionally require an administrator to disable resource admission because native host paths have no trusted label resolver. Typed sampled CPU/RSS budgets use the common resource contract and require the patched gateway acknowledgement; they do not require driver configuration access. Duplicate typed and driver-specific budgets are rejected. Unknown fields and unsafe paths are rejected.
+
+## Validation
+
+What each kind of check covers, and what it doesn't. Nothing below the first row proves the installed flows on another host.
+
+| Check | Where it runs | What it shows | What it doesn't show |
+|---|---|---|---|
+| Rootless suite (`scripts/test.sh`) | Any Apple silicon Mac, and `macos-15` in CI on every push | Signed profiles against the live kernel, network bypass denials, socket ownership, safe publication, SFTP, environment, resource accounting, installer and manifest checks | Anything that needs the root helper, a qualified host or the gateway |
+| Installed lifecycle (`scripts/e2e-lifecycle.sh`) | A Mac with SIP on and the helper installed | Create, exec, terminal exec, stop, start, restart from Completed, policy revision and recovery, delete, UID and cleanup | Provider rewriting, service forwarding |
+| Installed parity (`scripts/e2e-parity.py [--network]`) | The same host, with the matching patched CLI and gateway | Environment, terminals, transfers, SFTP, restart persistence, explicit HTTPS policy | Hosts other than the one it ran on |
+| Nightly `macos-e2e` | GitHub-hosted `macos-14`, `15`, `26` | The helper installs, and qualification refuses a host without SIP | The lifecycle. Hosted runners lack SIP, so the lifecycle step never runs there. A green nightly is not lifecycle evidence |
+
+Host coverage:
+
+| macOS | Rootless suite | Nightly: qualification refuses a no-SIP host | Installed lifecycle |
+|---|---|---|---|
+| 26.7.1 (25G241), a physical Mac | Pass | Not applicable | Pass for the earlier candidate; the current candidate is not yet installed and qualified |
+| 26, hosted runner | Not run | Pass | Not run |
+| 15, hosted runner | Pass (CI) | Pass | Not run; not admitted |
+| 14, hosted runner | Not run | Pass | Not run; not admitted |
+
+`ci/reviewed-application-sb.txt` records which builds' base profiles a person has read (26: 25G241 and 25G83, 15: 24G830, 14: 23J631). That review is not a lifecycle run.
+
+Intel Macs are not supported. The newest features (network proxy, service forwarding, resource watchdog, SFTP, environment) have source and rootless coverage. Their installed acceptance on the current candidate is outstanding, so treat them as unproven until it is recorded. No independent security review has been done; see [Before you rely on this](security-model.md#before-you-rely-on-this).
+
+To validate a build, record the candidate manifest digest, the host qualification result, the macOS build and the logs of each row you ran. Keep host-specific receipts and privileged logs outside the source checkout.
+
+Installed acceptance requires a qualified root helper and the matching driver, supervisor and runner. Run `python3 scripts/e2e-parity.py --network --cli /path/to/pinned/openshell` after installing and qualifying the complete candidate. It checks lifecycle, terminals, transfers and explicit HTTPS policy. Provider rewriting and admitted service forwarding require additional installed checks. Passing rootless probes is not evidence that these installed flows have passed; consult the validation receipt for their actual status.

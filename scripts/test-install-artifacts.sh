@@ -34,7 +34,7 @@ for name in appsandbox-helper appsandbox-supervisor appsandbox-preflight-control
     { printf '%s\n' 'inert executable fixture' >"$fixture/$name" &&
         /bin/chmod 0755 "$fixture/$name"; } || exit 1
 done
-for name in runner helper AssuranceProbe AssuranceLS AssuranceCapabilities; do
+for name in runner helper realpath appsandbox-sftp AssuranceProbe AssuranceLS AssuranceCapabilities; do
     { printf '%s\n' 'inert executable fixture' >"$fixture/AppSandboxRunner.app/Contents/MacOS/$name" &&
         /bin/chmod 0755 "$fixture/AppSandboxRunner.app/Contents/MacOS/$name"; } || exit 1
 done
@@ -45,6 +45,8 @@ require_both "$fixture" || exit 1
 # Every assurance artifact is required before installation reaches its first
 # destination write. Test each missing file against that exact shared guard.
 for name in assurance-probe assurance-ls assurance-capabilities \
+    AppSandboxRunner.app/Contents/MacOS/realpath \
+    AppSandboxRunner.app/Contents/MacOS/appsandbox-sftp \
     AppSandboxRunner.app/Contents/MacOS/AssuranceProbe \
     AppSandboxRunner.app/Contents/MacOS/AssuranceLS \
     AppSandboxRunner.app/Contents/MacOS/AssuranceCapabilities \

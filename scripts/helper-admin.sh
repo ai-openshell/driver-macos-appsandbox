@@ -65,7 +65,9 @@ appsandbox_artifact_files() {
         AppSandboxRunner.app/Contents/MacOS/AssuranceCapabilities \
         AppSandboxRunner.app/Contents/MacOS/AssuranceLS \
         AppSandboxRunner.app/Contents/MacOS/AssuranceProbe \
+        AppSandboxRunner.app/Contents/MacOS/appsandbox-sftp \
         AppSandboxRunner.app/Contents/MacOS/helper \
+        AppSandboxRunner.app/Contents/MacOS/realpath \
         AppSandboxRunner.app/Contents/MacOS/runner \
         AppSandboxRunner.app/Contents/_CodeSignature/CodeResources \
         AssuranceHandler.app/Contents/Info.plist \
@@ -187,7 +189,7 @@ appsandbox_require_bundle() {
 appsandbox_require_installation_artifacts() {
     local name
     for name in appsandbox-helper appsandbox-supervisor appsandbox-preflight-control assurance-probe assurance-ls assurance-capabilities openshell-driver-appsandbox \
-        AppSandboxRunner.app/Contents/MacOS/runner AppSandboxRunner.app/Contents/MacOS/helper \
+        AppSandboxRunner.app/Contents/MacOS/runner AppSandboxRunner.app/Contents/MacOS/helper AppSandboxRunner.app/Contents/MacOS/realpath AppSandboxRunner.app/Contents/MacOS/appsandbox-sftp \
         AppSandboxRunner.app/Contents/MacOS/AssuranceProbe AppSandboxRunner.app/Contents/MacOS/AssuranceLS \
         AppSandboxRunner.app/Contents/MacOS/AssuranceCapabilities AssuranceHandler.app/Contents/MacOS/AssuranceHandler; do
         appsandbox_require_executable "$1/$name" || return 1
@@ -259,10 +261,10 @@ appsandbox_verify_artifact_manifest() {
     done <<EOF
 ${content%?}
 EOF
-    # 17 files, 8 directories and the manifest. Every listed member exists, so
+    # 19 files, 8 directories and the manifest. Every listed member exists, so
     # any extra member, including a newline-containing name, raises the count.
     members=$(find "$root" -mindepth 1 | wc -l | tr -d ' ')
-    if [ "$members" != 26 ]; then
+    if [ "$members" != 28 ]; then
         printf '%s\n' 'Artifact tree has extra or missing members.' >&2
         return 1
     fi

@@ -12,5 +12,8 @@
     <string>(deny mach-lookup mach-register (global-name-prefix "") (local-name-prefix ""))</string>
     <string>(deny file-write* file-link (require-all (subpath "/") (require-not (require-any (subpath "/private") (subpath "/dev")))))</string>
     <string>(deny file-mount file-unmount (subpath "/"))</string>
+    <string>(allow qtn-exec-no-quarantine (subpath "/private"))</string>
+    <string>(allow file-ioctl (require-all (vnode-type TTY) (require-any (ioctl-command 1078490131) (ioctl-command 2152231956) (ioctl-command 2152231957) (ioctl-command 2152231958) (ioctl-command 1074033690) (ioctl-command 1074033783) (ioctl-command 2147775606) (ioctl-command 1074295912) (ioctl-command 2148037735))))</string>
+    <string>(deny file-ioctl (ioctl-command 2147578994))</string>
   </array>
 </dict></plist>

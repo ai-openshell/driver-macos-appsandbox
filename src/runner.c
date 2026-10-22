@@ -207,7 +207,7 @@ static int native_protected_path(const char *path) {
         *cursor = '\0';
         struct stat metadata;
         if (lstat(prefix, &metadata) != 0) return -1;
-        if (metadata.st_uid != 0 || metadata.st_gid != 0 || (metadata.st_mode & 022) != 0 ||
+        if (metadata.st_uid != 0 || (saved == '\0' && metadata.st_gid != 0) || (metadata.st_mode & 022) != 0 ||
             (saved != '\0' ? !S_ISDIR(metadata.st_mode) : !S_ISREG(metadata.st_mode))) {
             errno = EPERM;
             return -1;
@@ -815,6 +815,26 @@ static bool inside_directory(const char *path, const char *directory) {
            (path[length] == '\0' || path[length] == '/');
 }
 
+/* Only the authenticated inheritance trampoline adds its sealed bundle's
+ * tools to PATH, immediately before workload exec. The runner and trampoline
+ * still receive the fixed platform PATH validated by sanitize_environment. */
+static int install_workload_path(void) {
+    char directory[PATH_MAX];
+    if (resolve_bundled_executable("", directory) != 0) return -1;
+    size_t length = strlen(directory);
+    if (length == 0 || directory[length - 1] != '/') { errno = EINVAL; return -1; }
+    directory[length - 1] = '\0';
+    const char *baseline = getenv("PATH");
+    if (baseline == NULL || (strcmp(baseline, SYSTEM_PATH) != 0 && strcmp(baseline, TOOLCHAIN_PATH) != 0)) {
+        errno = EPERM;
+        return -1;
+    }
+    char path[PATH_MAX + sizeof(TOOLCHAIN_PATH)];
+    int written = snprintf(path, sizeof(path), "%s:%s", directory, baseline);
+    if (written < 0 || (size_t)written >= sizeof(path)) { errno = ENAMETOOLONG; return -1; }
+    return setenv("PATH", path, 1);
+}
+
 static int run_command(int argc, char **argv, bool inherited, bool terminal) {
     if (argc < 6 || strcmp(argv[2], "--workdir") != 0 || strcmp(argv[4], "--") != 0 ||
         argv[3][0] != '/' || argv[5][0] == '\0') {
@@ -837,6 +857,7 @@ static int run_command(int argc, char **argv, bool inherited, bool terminal) {
     /* The workload never receives proof authority or any supervisor descriptor,
      * including descriptors above a subsequently lowered descriptor limit. */
     if (close_extra_descriptors() != 0) return fail("close workload descriptors");
+    if (install_workload_path() != 0) return fail("install sealed workload tools");
     execvp(argv[5], &argv[5]);
     return fail("exec sandbox workload");
 }

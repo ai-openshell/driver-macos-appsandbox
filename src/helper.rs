@@ -77,8 +77,8 @@ const LEASE_VERSION: u32 = 2;
 const DARWIN_SOCKET_PATH_BYTES: usize = 104;
 /// The helper never reads configuration from an operator-selected path.
 pub const CONFIG_PATH: &str = "/Library/Application Support/OpenShellAppSandbox/helper.json";
-/// Launch document format; version 3 added `mode`, version 4 `gateway`.
-pub const LAUNCH_VERSION: u32 = 4;
+/// Launch format 6 binds native execution options, broker address and per-generation policy.
+pub const LAUNCH_VERSION: u32 = 6;
 /// The supervisor serves its isolation backend on this socket in its private
 /// runtime directory, next to the health and SSH sockets.
 pub const BACKEND_SOCKET_NAME: &str = "backend.sock";
@@ -99,8 +99,60 @@ pub struct HostLaunchRequest {
     pub workspace: String,
     pub launch_authentication: Vec<u8>,
     pub command: Vec<String>,
+    #[serde(default)]
+    pub environment: BTreeMap<String, String>,
+    #[serde(default)]
+    pub tty: bool,
+    #[serde(default)]
+    pub await_main_process_attachment: bool,
+    #[serde(default)]
+    pub runtime_options: crate::profile::NativeRuntimeOptions,
     pub policy: Vec<u8>,
     pub log_level: String,
+}
+
+impl HostLaunchRequest {
+    /// Preserve fingerprints of retained pre-v5 leases for their default
+    /// environment and pipe launch; bind every new non-default launch input.
+    fn digest(&self) -> Result<String, Status> {
+        let policy = SandboxPolicy::decode(self.policy.as_slice())
+            .map_err(|_| Status::invalid_argument("invalid launch policy"))?;
+        let policy_identity =
+            if policy.network_policies.is_empty() && policy.network_middlewares.is_empty() {
+                self.policy.clone()
+            } else {
+                format!(
+                    "native-policy-v1:{}",
+                    openshell_core::policy_identity::deterministic_policy_hash(&policy)
+                )
+                .into_bytes()
+            };
+        let mut bytes = serde_json::to_vec(&(
+            &self.sandbox_id,
+            &self.sandbox_name,
+            &self.runtime_identity,
+            &self.workspace,
+            &self.generation_id,
+            &self.command,
+            &policy_identity,
+            &self.log_level,
+        ))
+        .map_err(|_| Status::internal("fingerprint launch request"))?;
+        if !self.environment.is_empty() || self.tty || self.await_main_process_attachment {
+            bytes = serde_json::to_vec(&(
+                bytes,
+                &self.environment,
+                self.tty,
+                self.await_main_process_attachment,
+            ))
+            .map_err(|_| Status::internal("fingerprint workload launch options"))?;
+        }
+        if self.runtime_options != crate::profile::NativeRuntimeOptions::default() {
+            bytes = serde_json::to_vec(&(bytes, &self.runtime_options))
+                .map_err(|_| Status::internal("fingerprint native runtime options"))?;
+        }
+        Ok(sha256(&bytes))
+    }
 }
 
 /// A sandbox and its immutable, independently checked runtime lease identity.
@@ -159,6 +211,9 @@ pub struct SupervisorLaunchConfig {
     pub sandbox_name: String,
     pub endpoint: String,
     pub command: Vec<String>,
+    pub workload_environment: BTreeMap<String, String>,
+    pub interactive: bool,
+    pub proxy_addr: Option<std::net::SocketAddr>,
     pub workdir: String,
     pub timeout_secs: u64,
     pub await_main_process_attachment: bool,
@@ -1537,6 +1592,7 @@ pub(crate) fn inherit_lease_fence(command: &mut Command, fence: &LeaseFence) -> 
 struct LiveProcess {
     child: Child,
     _liveness: File,
+    _proxy_listener: Option<std::net::TcpListener>,
     supervisor: ProcessIdentity,
     cleanup: HelperCleanupConfig,
     /// The host qualification's receipt, which `cleanup.receipt_sha256` names.
@@ -1558,6 +1614,8 @@ struct Engine {
     config: HelperConfig,
     leases: BTreeMap<String, Lease>,
     live: BTreeMap<String, LiveProcess>,
+    // Retain root socket credentials through failed cleanup and quarantine.
+    proxy_reservations: BTreeMap<String, std::net::TcpListener>,
     last_recovery_attempt: std::time::Instant,
     // A flock on this root-owned descriptor excludes another helper daemon.
     _ownership: Arc<File>,
@@ -1681,6 +1739,7 @@ impl EngineRegistry {
                     config: engine.config.clone(),
                     leases: BTreeMap::from([(id, lease)]),
                     live: BTreeMap::new(),
+                    proxy_reservations: BTreeMap::new(),
                     last_recovery_attempt: std::time::Instant::now(),
                     _ownership: engine._ownership.clone(),
                     reserved_uids: engine.reserved_uids.clone(),
@@ -1705,6 +1764,7 @@ impl EngineRegistry {
             config: self.config.clone(),
             leases: BTreeMap::new(),
             live: BTreeMap::new(),
+            proxy_reservations: BTreeMap::new(),
             last_recovery_attempt: std::time::Instant::now(),
             _ownership: self.ownership.clone(),
             reserved_uids: self.reserved_uids.clone(),
@@ -1760,6 +1820,11 @@ fn generation_is_retry(
         }
         return Err(Status::already_exists(
             "native generation was already consumed",
+        ));
+    }
+    if epoch <= lease.launch_epoch {
+        return Err(Status::failed_precondition(
+            "new runtime generation requires a newer credential epoch",
         ));
     }
     Ok(false)
@@ -3625,6 +3690,7 @@ fn launch_descriptor(
         policy_path,
         policy_sha256: sha256(policy),
         environment,
+        execution: None,
         profile: crate::descriptor::NativeProfileIdentity::strict(
             inputs.platform(),
             inputs.application_profile_sha256.clone(),
@@ -3637,6 +3703,166 @@ fn launch_descriptor(
         preflight_control_sha256: config.preflight_control.sha256.clone(),
         assurance: config.assurance.clone(),
     })
+}
+
+fn prepare_execution_bundle(
+    config: &HelperConfig,
+    generation_directory: &Path,
+    descriptor: &mut NativeDescriptor,
+    policy: &SandboxPolicy,
+    options: crate::profile::NativeRuntimeOptions,
+    proxy_addr: Option<std::net::SocketAddr>,
+) -> Result<(), Status> {
+    let control_root = config
+        .socket
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| Status::failed_precondition("control socket root missing"))?;
+    let mut options = options;
+    for mount in &mut options.mounts {
+        mount.source = std::fs::canonicalize(&mount.source).map_err(|_| {
+            Status::invalid_argument("native mount source must exist and be accessible")
+        })?;
+    }
+    options.validate().map_err(|_| {
+        Status::invalid_argument("native mount source resolves into a protected control path")
+    })?;
+    let execution = crate::profile::NativeExecutionProfile::from_policy(
+        policy,
+        PathBuf::from(INSTALL_ROOT),
+        control_root.to_owned(),
+        proxy_addr,
+        options,
+    )
+    .map_err(|error| Status::invalid_argument(error.to_string()))?;
+    let bundle = generation_directory.join("AppSandboxRunner.app");
+    let entitlements = execution
+        .entitlements(&descriptor.container_dir, &bundle)
+        .map_err(|error| Status::invalid_argument(error.to_string()))?;
+    let mut xml = Vec::new();
+    plist::to_writer_xml(&mut xml, &entitlements)
+        .map_err(|_| Status::internal("encode native execution entitlements"))?;
+    if xml.len() > 64 * 1024 {
+        return Err(Status::resource_exhausted(
+            "native execution profile is oversized",
+        ));
+    }
+    let entitlement_file = generation_directory.join("execution-entitlements.plist");
+    write_new(&entitlement_file, &xml, descriptor.gid, 0o640)?;
+    copy_protected_bundle(&config.runner_bundle, &bundle)?;
+    fixed_command(
+        "/usr/bin/codesign",
+        &[
+            "--force".into(),
+            "--sign".into(),
+            "-".into(),
+            "--timestamp=none".into(),
+            "--entitlements".into(),
+            entitlement_file.into_os_string(),
+            bundle.clone().into_os_string(),
+        ],
+    )?;
+    verify_bundle(&bundle)?;
+    descriptor.runner = bundle.join("Contents/MacOS/runner");
+    descriptor.runner_sha256 = sha256(&bounded_file(&descriptor.runner, 64 * 1024 * 1024)?);
+    descriptor.profile = crate::descriptor::NativeProfileIdentity::measure(&entitlements)
+        .map_err(|error| Status::failed_precondition(error.to_string()))?;
+    descriptor.execution = Some(execution);
+    Ok(())
+}
+
+fn copy_protected_bundle(source: &Path, destination: &Path) -> Result<(), Status> {
+    let mut pending = vec![(source.to_path_buf(), destination.to_path_buf())];
+    let mut entries = 0;
+    let mut bytes = 0_u64;
+    while let Some((source, destination)) = pending.pop() {
+        entries += 1;
+        let meta = std::fs::symlink_metadata(&source)
+            .map_err(io_status("inspect signed template member"))?;
+        if meta.uid() != 0
+            || meta.mode() & 0o022 != 0
+            || meta.file_type().is_symlink()
+            || entries > 64
+            || (!meta.is_dir() && (!meta.is_file() || meta.nlink() != 1))
+        {
+            return Err(Status::failed_precondition(
+                "native template member is mutable, linked or outside bounds",
+            ));
+        }
+        if meta.is_dir() {
+            create_directory(&destination, 0, 0o755)?;
+            for item in
+                std::fs::read_dir(&source).map_err(io_status("enumerate signed template"))?
+            {
+                let item = item.map_err(io_status("read signed template member"))?;
+                pending.push((item.path(), destination.join(item.file_name())));
+            }
+        } else {
+            bytes = bytes
+                .checked_add(meta.len())
+                .ok_or_else(|| Status::resource_exhausted("native template size overflow"))?;
+            if bytes > 128 * 1024 * 1024 {
+                return Err(Status::resource_exhausted(
+                    "native template exceeds size limit",
+                ));
+            }
+            let mut input = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&source)
+                .map_err(io_status("open signed template member"))?;
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(if meta.mode() & 0o111 != 0 {
+                    0o755
+                } else {
+                    0o644
+                })
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&destination)
+                .map_err(io_status("create execution bundle member"))?;
+            std::io::copy(&mut input, &mut output)
+                .map_err(io_status("copy signed template member"))?;
+            output
+                .sync_all()
+                .map_err(io_status("sync execution bundle member"))?;
+            std::fs::set_permissions(
+                &destination,
+                std::fs::Permissions::from_mode(if meta.mode() & 0o111 != 0 {
+                    0o755
+                } else {
+                    0o644
+                }),
+            )
+            .map_err(io_status("protect execution bundle member"))?;
+        }
+    }
+    Ok(())
+}
+
+fn inherit_proxy_listener(
+    command: &mut Command,
+    socket: &std::net::TcpListener,
+) -> Result<(), Status> {
+    // Duplicate high first so stdio/config/fence installation cannot alias it.
+    let borrowed = unsafe { std::os::fd::BorrowedFd::borrow_raw(socket.as_raw_fd()) };
+    let file = File::from(
+        borrowed
+            .try_clone_to_owned()
+            .map_err(io_status("clone proxy guard"))?,
+    );
+    let file = duplicate_high(&file)?;
+    // SAFETY: the retained source is owned and dup2 is async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::dup2(file.as_raw_fd(), crate::profile::PROXY_LISTENER_FD) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(())
 }
 
 /// Consume a generation for a new launch. Its supervisor has not attached yet,
@@ -3779,6 +4005,7 @@ impl Engine {
             config,
             leases,
             live: BTreeMap::new(),
+            proxy_reservations: BTreeMap::new(),
             last_recovery_attempt: std::time::Instant::now(),
             _ownership: Arc::new(ownership),
             reserved_uids: Arc::new(std::sync::Mutex::new(claimed_uids)),
@@ -4075,9 +4302,8 @@ impl Engine {
             || !logical_name(&request.runtime_identity)
             || !logical_name(&request.workspace)
             || request.generation_id.len() > 256
-            || request.command.is_empty()
             || request.command.len() > 256
-            || request.command.first().is_none_or(String::is_empty)
+            || request.command.first().is_some_and(String::is_empty)
             || request
                 .command
                 .iter()
@@ -4088,6 +4314,17 @@ impl Engine {
         {
             return Err(Status::invalid_argument("invalid native launch request"));
         }
+        crate::environment::validate_workload_environment(
+            request
+                .environment
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )
+        .map_err(|error| Status::invalid_argument(error.to_string()))?;
+        request
+            .runtime_options
+            .validate()
+            .map_err(|error| Status::invalid_argument(error.to_string()))?;
         let authentication: SandboxLaunchAuthentication =
             serde_json::from_slice(&request.launch_authentication)
                 .map_err(|_| Status::invalid_argument("invalid launch authentication"))?;
@@ -4103,19 +4340,7 @@ impl Engine {
             .map_err(|_| Status::invalid_argument("unsupported native policy"))?;
         let policy_yaml = openshell_policy::serialize_sandbox_policy(&policy)
             .map_err(|_| Status::invalid_argument("cannot serialize native policy"))?;
-        let request_digest = sha256(
-            &serde_json::to_vec(&(
-                &request.sandbox_id,
-                &request.sandbox_name,
-                &request.runtime_identity,
-                &request.workspace,
-                &request.generation_id,
-                &request.command,
-                &request.policy,
-                &request.log_level,
-            ))
-            .map_err(|_| Status::internal("fingerprint launch request"))?,
-        );
+        let request_digest = request.digest()?;
         let target = HostTarget {
             sandbox_id: request.sandbox_id.clone(),
             runtime_identity: request.runtime_identity.clone(),
@@ -4296,6 +4521,10 @@ impl Engine {
             launch_authentication: Vec::new(),
             // The qualification supervisor never starts a workload.
             command: vec!["/usr/bin/true".to_owned()],
+            environment: BTreeMap::new(),
+            tty: false,
+            await_main_process_attachment: false,
+            runtime_options: Default::default(),
             policy: Vec::new(),
             log_level: "info".to_owned(),
         };
@@ -4400,7 +4629,7 @@ impl Engine {
             }
         }
         let container = container_path(&lease.account);
-        let descriptor = launch_descriptor(
+        let mut descriptor = launch_descriptor(
             &self.config,
             lease,
             &bundle,
@@ -4408,6 +4637,43 @@ impl Engine {
             policy,
             qualification,
         )?;
+        let policy_proto = openshell_policy::parse_sandbox_policy(
+            std::str::from_utf8(policy)
+                .map_err(|_| Status::invalid_argument("policy must be UTF-8"))?,
+        )
+        .map_err(|_| Status::invalid_argument("invalid native policy"))?;
+        let proxy_listener = if mode == LaunchMode::Sandbox
+            && (!policy_proto.network_policies.is_empty()
+                || !request.runtime_options.service_ports.is_empty())
+        {
+            let socket = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
+                .map_err(io_status("reserve native proxy socket"))?;
+            socket
+                .set_nonblocking(true)
+                .map_err(io_status("configure native proxy socket"))?;
+            Some(socket)
+        } else {
+            None
+        };
+        let proxy_addr = proxy_listener
+            .as_ref()
+            .map(|listener| {
+                listener.local_addr().map(|address| {
+                    std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, address.port()))
+                })
+            })
+            .transpose()
+            .map_err(io_status("inspect native proxy socket"))?;
+        if mode == LaunchMode::Sandbox {
+            prepare_execution_bundle(
+                &self.config,
+                &generation_directory,
+                &mut descriptor,
+                &policy_proto,
+                request.runtime_options.clone(),
+                proxy_addr,
+            )?;
+        }
         descriptor
             .validate(self.config.operator_uid)
             .map_err(|error| {
@@ -4471,9 +4737,12 @@ impl Engine {
             sandbox_name: request.sandbox_name,
             endpoint: self.config.endpoint.clone(),
             command: request.command,
+            workload_environment: request.environment,
+            interactive: request.tty,
+            proxy_addr,
             workdir: container.to_string_lossy().into_owned(),
             timeout_secs: 0,
-            await_main_process_attachment: false,
+            await_main_process_attachment: request.await_main_process_attachment,
             policy_rules: None,
             policy_data: None,
             ssh_socket_path: Some(runtime_paths.ssh),
@@ -4526,6 +4795,9 @@ impl Engine {
             .stderr(Stdio::inherit());
         inherit_fds(&mut command, &launch_file, &life_read, &ack_write)?;
         inherit_lease_fence(&mut command, self.fence()?)?;
+        if let Some(socket) = &proxy_listener {
+            inherit_proxy_listener(&mut command, socket)?;
+        }
         let mut child = spawn_launch_command(command)?;
         drop(launch_file);
         drop(life_read);
@@ -4567,6 +4839,7 @@ impl Engine {
         Ok(LiveProcess {
             child,
             _liveness: life_write,
+            _proxy_listener: proxy_listener,
             supervisor,
             cleanup,
             receipt,
@@ -4638,6 +4911,10 @@ impl Engine {
         log_cleanup_step(&lease.sandbox_id, "persist quarantine", step);
         let step = std::time::Instant::now();
         if let Some(mut process) = self.live.remove(&lease.sandbox_id) {
+            if let Some(socket) = process._proxy_listener.take() {
+                self.proxy_reservations
+                    .insert(lease.sandbox_id.clone(), socket);
+            }
             drop(process._liveness);
             if process
                 .child
@@ -4653,6 +4930,7 @@ impl Engine {
         log_cleanup_step(&lease.sandbox_id, "end launcher", step);
         let step = std::time::Instant::now();
         self.clean_account(&lease)?;
+        self.proxy_reservations.remove(&lease.sandbox_id);
         log_cleanup_step(&lease.sandbox_id, "clean account", step);
         let step = std::time::Instant::now();
         lease.phase = Phase::Stopped;
@@ -4905,6 +5183,7 @@ impl Engine {
                 // permits persisting revocation before any cleanup worker runs.
                 persist(&self.config, &lease)?;
                 if self.clean_account(&lease).is_ok() {
+                    self.proxy_reservations.remove(&lease.sandbox_id);
                     lease.phase = Phase::Stopped;
                     persist(&self.config, &lease)?;
                     self.leases.insert(lease.sandbox_id.clone(), lease);
@@ -6176,7 +6455,10 @@ pub fn launch_child() -> Result<(), Status> {
     }
     std::mem::forget(input);
     // Keep 3 and4 across exec, but close acknowledgement5 only on exec success.
-    for fd in [3, 4] {
+    for fd in [3, 4]
+        .into_iter()
+        .chain(launch.proxy_addr.map(|_| crate::profile::PROXY_LISTENER_FD))
+    {
         // SAFETY: these live descriptors are the authenticated launch inputs.
         if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } < 0 {
             return Err(io_status("retain launch descriptor")(
@@ -6278,6 +6560,99 @@ pub(crate) fn drop_credentials(uid: DedicatedUid, gid: u32) -> Result<(), Status
 #[allow(clippy::panic)] // Closures assert that a forbidden recovery path is never reached.
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_fingerprint_preserves_legacy_leases_and_binds_new_options() -> Result<(), Status> {
+        let request = HostLaunchRequest {
+            sandbox_id: "id".into(),
+            sandbox_name: "name".into(),
+            runtime_identity: "runtime".into(),
+            generation_id: "generation".into(),
+            workspace: "default".into(),
+            launch_authentication: vec![99],
+            command: vec!["/bin/sh".into()],
+            policy: Vec::new(),
+            log_level: "info".into(),
+            environment: BTreeMap::new(),
+            tty: false,
+            await_main_process_attachment: false,
+            runtime_options: Default::default(),
+        };
+        let legacy =
+            sha256(br#"["id","name","runtime","default","generation",["/bin/sh"],[],"info"]"#);
+        assert_eq!(request.digest()?, legacy);
+        let mut credentials = request.clone();
+        credentials.launch_authentication = vec![1, 2, 3];
+        assert_eq!(credentials.digest()?, legacy);
+        let mut hashes = BTreeSet::from([legacy]);
+        let mut environment = request.clone();
+        environment
+            .environment
+            .insert("PROJECT".into(), "one".into());
+        assert!(hashes.insert(environment.digest()?));
+        environment
+            .environment
+            .insert("PROJECT".into(), "two".into());
+        assert!(hashes.insert(environment.digest()?));
+        let mut terminal = request.clone();
+        terminal.tty = true;
+        assert!(hashes.insert(terminal.digest()?));
+        let mut foreground = request.clone();
+        foreground.await_main_process_attachment = true;
+        assert!(hashes.insert(foreground.digest()?));
+        let mut policy = SandboxPolicy {
+            version: 1,
+            ..Default::default()
+        };
+        policy.network_policies.insert(
+            "alpha".into(),
+            openshell_core::proto::NetworkPolicyRule {
+                name: "alpha".into(),
+                ..Default::default()
+            },
+        );
+        policy.network_policies.insert(
+            "beta".into(),
+            openshell_core::proto::NetworkPolicyRule {
+                name: "beta".into(),
+                ..Default::default()
+            },
+        );
+        let ordered = |keys: [&str; 2]| {
+            let mut bytes = SandboxPolicy {
+                version: 1,
+                ..Default::default()
+            }
+            .encode_to_vec();
+            for key in keys {
+                bytes.extend(
+                    SandboxPolicy {
+                        network_policies: [(key.into(), policy.network_policies[key].clone())]
+                            .into(),
+                        ..Default::default()
+                    }
+                    .encode_to_vec(),
+                );
+            }
+            bytes
+        };
+        let mut first = request.clone();
+        first.policy = ordered(["alpha", "beta"]);
+        let mut second = request;
+        second.policy = ordered(["beta", "alpha"]);
+        assert_ne!(first.policy, second.policy);
+        assert_eq!(
+            first.digest()?,
+            second.digest()?,
+            "map wire order is not a new launch"
+        );
+        policy.network_policies.remove("beta");
+        second.policy = policy.encode_to_vec();
+        assert_ne!(first.digest()?, second.digest()?);
+        second.policy = vec![1];
+        assert!(second.digest().is_err());
+        Ok(())
+    }
 
     #[test]
     fn taskgated_match_rejects_unrelated_dead_and_mixed_rights() {
@@ -6904,6 +7279,7 @@ mod tests {
             policy_path: PathBuf::from("/Library/OpenShell/policy.yaml"),
             policy_sha256: "f".repeat(64),
             environment: BTreeMap::new(),
+            execution: None,
         };
         let mut receipt = CleanupReceipt {
             version: 1,
@@ -7206,6 +7582,44 @@ mod tests {
     }
 
     #[test]
+    fn historical_profile_leases_preserve_recovery_evidence_without_launch_authority()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut descriptor, _) = cleanup_fixture()?;
+        descriptor.version = 5;
+        descriptor.profile.mode = crate::descriptor::NativeProfileMode::StrictOfflineTaskgatedV1;
+        let original = serde_json::to_value(&descriptor)?;
+        for phase in [
+            Phase::Stopped,
+            Phase::Running,
+            Phase::Quarantined,
+            Phase::Retired,
+        ] {
+            let mut historical = lease(phase);
+            historical.descriptor = Some(descriptor.clone());
+            let decoded = decode_lease(
+                Path::new("/state/leases/sandbox.json"),
+                &serde_json::to_vec(&historical)?,
+            )?;
+            assert_eq!(decoded.phase, phase);
+            assert_eq!(decoded.account.uid, historical.account.uid);
+            assert_eq!(
+                decoded.account.generated_uid,
+                historical.account.generated_uid
+            );
+            assert_eq!(decoded.generation, historical.generation);
+            assert_eq!(decoded.generations, historical.generations);
+            let evidence = decoded
+                .descriptor
+                .as_ref()
+                .ok_or("lost historical descriptor")?;
+            assert_eq!(serde_json::to_value(evidence)?, original);
+            assert!(evidence.validate(502).is_err());
+            assert!(evidence.profile.validate().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn attachment_is_persisted_once_and_reported_on_the_wire()
     -> Result<(), Box<dyn std::error::Error>> {
         let (descriptor, _) = cleanup_fixture()?;
@@ -7215,6 +7629,7 @@ mod tests {
             config: installed_config(),
             leases: BTreeMap::from([(lease.sandbox_id.clone(), lease.clone())]),
             live: BTreeMap::new(),
+            proxy_reservations: BTreeMap::new(),
             last_recovery_attempt: std::time::Instant::now(),
             _ownership: Arc::new(tempfile::tempfile()?),
             reserved_uids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
@@ -7879,9 +8294,12 @@ mod tests {
             assert!(generation_is_retry(&lease(phase), "old", 1, "digest").is_err());
         }
         assert!(matches!(
-            generation_is_retry(&lease(Phase::Stopped), "fresh", 1, "digest"),
+            generation_is_retry(&lease(Phase::Stopped), "fresh", 2, "digest"),
             Ok(false)
         ));
+        for epoch in [0, 1] {
+            assert!(generation_is_retry(&lease(Phase::Stopped), "fresh", epoch, "digest").is_err());
+        }
         // A start after stop keeps the generation with a strictly newer epoch.
         assert!(matches!(
             generation_is_retry(&lease(Phase::Stopped), "current", 2, "digest"),
@@ -8495,6 +8913,10 @@ mod tests {
                 workspace: "default".to_owned(),
                 launch_authentication: Vec::new(),
                 command: Vec::new(),
+                environment: BTreeMap::new(),
+                tty: false,
+                await_main_process_attachment: false,
+                runtime_options: Default::default(),
                 policy: Vec::new(),
                 log_level: String::new(),
             });
@@ -8620,6 +9042,7 @@ mod tests {
         let process = LiveProcess {
             child: Command::new("/bin/sleep").arg("30").spawn()?,
             _liveness: tempfile::tempfile()?,
+            _proxy_listener: None,
             supervisor: supervisor.clone(),
             cleanup: HelperCleanupConfig {
                 socket: PathBuf::from("/private/var/lib/test/assurance.sock"),
@@ -8637,6 +9060,7 @@ mod tests {
             config: installed_config(),
             leases: BTreeMap::from([(lease.sandbox_id.clone(), lease.clone())]),
             live: BTreeMap::from([(lease.sandbox_id.clone(), process)]),
+            proxy_reservations: BTreeMap::new(),
             last_recovery_attempt: std::time::Instant::now(),
             _ownership: Arc::new(tempfile::tempfile()?),
             reserved_uids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
@@ -8696,6 +9120,7 @@ mod tests {
         let process = LiveProcess {
             child,
             _liveness: tempfile::tempfile()?,
+            _proxy_listener: None,
             supervisor: supervisor.clone(),
             cleanup: HelperCleanupConfig {
                 socket: PathBuf::from("/private/var/lib/test/assurance.sock"),
@@ -8713,6 +9138,7 @@ mod tests {
             config: installed_config(),
             leases: BTreeMap::from([(lease.sandbox_id.clone(), lease.clone())]),
             live: BTreeMap::from([(lease.sandbox_id.clone(), process)]),
+            proxy_reservations: BTreeMap::new(),
             last_recovery_attempt: std::time::Instant::now(),
             _ownership: Arc::new(tempfile::tempfile()?),
             reserved_uids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),

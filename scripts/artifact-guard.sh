@@ -40,7 +40,7 @@ appsandbox_require_installation_artifacts() {
     for name in appsandbox-helper appsandbox-supervisor appsandbox-preflight-control assurance-probe assurance-ls assurance-capabilities openshell-driver-appsandbox; do
         appsandbox_require_executable "$artifacts/$name" || return 1
     done
-    appsandbox_require_bundle "$artifacts/AppSandboxRunner.app" runner helper AssuranceProbe AssuranceLS AssuranceCapabilities || return 1
+    appsandbox_require_bundle "$artifacts/AppSandboxRunner.app" runner helper realpath appsandbox-sftp AssuranceProbe AssuranceLS AssuranceCapabilities || return 1
     appsandbox_require_bundle "$artifacts/AssuranceHandler.app" AssuranceHandler
 }
 
@@ -53,7 +53,9 @@ appsandbox_artifact_files() {
         AppSandboxRunner.app/Contents/MacOS/AssuranceCapabilities \
         AppSandboxRunner.app/Contents/MacOS/AssuranceLS \
         AppSandboxRunner.app/Contents/MacOS/AssuranceProbe \
+        AppSandboxRunner.app/Contents/MacOS/appsandbox-sftp \
         AppSandboxRunner.app/Contents/MacOS/helper \
+        AppSandboxRunner.app/Contents/MacOS/realpath \
         AppSandboxRunner.app/Contents/MacOS/runner \
         AppSandboxRunner.app/Contents/_CodeSignature/CodeResources \
         AssuranceHandler.app/Contents/Info.plist \

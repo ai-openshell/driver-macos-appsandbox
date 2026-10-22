@@ -98,7 +98,7 @@ developer_id_sign() {
 bundle="$output/AppSandboxRunner.app"
 developer_id_sign "$identity" --identifier com.nvidia.openshell.appsandbox.runner.helper \
     --entitlements "$root/helper-entitlements.plist" "$bundle/Contents/MacOS/helper" || exit 1
-for name in AssuranceProbe AssuranceLS AssuranceCapabilities; do
+for name in AssuranceProbe AssuranceLS AssuranceCapabilities realpath appsandbox-sftp; do
     developer_id_sign "$identity" --identifier "$name" \
         --entitlements "$root/helper-entitlements.plist" "$bundle/Contents/MacOS/$name" || exit 1
 done

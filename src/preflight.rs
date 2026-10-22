@@ -133,7 +133,7 @@ impl InstalledNetworkCollector {
         log: &mut NetworkTranscript,
     ) -> Result<AssurancePrograms, BackendError> {
         let installation = descriptor.installation_root()?;
-        let bundle = installation.join("AppSandboxRunner.app");
+        let bundle = descriptor.bundle_path()?.to_path_buf();
         let helpers = descriptor
             .runner
             .parent()
@@ -1779,11 +1779,7 @@ impl LocalPreflightCollector {
         verify_current_credentials(uid, descriptor.gid)
             .map_err(|_| denied("preflight caller does not own the dedicated account"))?;
         validate_runtime_directory(&self.runtime_directory, descriptor)?;
-        let installation = descriptor
-            .runner
-            .ancestors()
-            .nth(4)
-            .ok_or_else(|| denied("signed runner is not inside the installed app bundle"))?;
+        let installation = descriptor.installation_root()?;
         let control = installation.join("appsandbox-preflight-control");
         validate_trusted_executable(&control)?;
         Ok(control)
@@ -2768,8 +2764,7 @@ async fn collect_signature(
     evidence_directory: &Path,
     nonce: &str,
 ) -> Result<(NativeSignatureEvidence, NativeProfileIdentity), BackendError> {
-    let installation = descriptor.installation_root()?;
-    let bundle = installation.join("AppSandboxRunner.app");
+    let bundle = descriptor.bundle_path()?.to_path_buf();
     let inherit_helper = descriptor
         .runner
         .parent()
@@ -2806,8 +2801,11 @@ async fn collect_signature(
     if main_display.exit_code != Some(0) {
         return Err(denied("native main signing metadata is unavailable"));
     }
-    let (identifier, entitlements) =
-        parse_main_signing_metadata(&main_display.stderr, &main_display.stdout)?;
+    let (identifier, entitlements) = parse_main_signing_metadata_for(
+        &main_display.stderr,
+        &main_display.stdout,
+        &descriptor.main_entitlements()?,
+    )?;
     let inherit_display = display_signature(&inherit_helper).await?;
     record_process_output(
         evidence_directory,
@@ -3014,14 +3012,27 @@ fn parse_signing_identifier(metadata: &[u8]) -> Result<String, BackendError> {
     }
 }
 
+#[cfg(test)]
 fn parse_main_signing_metadata(
     metadata: &[u8],
     bytes: &[u8],
 ) -> Result<(String, NativeMainEntitlements), BackendError> {
+    parse_main_signing_metadata_for(metadata, bytes, &NativeMainEntitlements::strict())
+}
+
+fn parse_main_signing_metadata_for(
+    metadata: &[u8],
+    bytes: &[u8],
+    expected: &NativeMainEntitlements,
+) -> Result<(String, NativeMainEntitlements), BackendError> {
     // Deserialize from the event stream directly. An intermediate plist::Value
     // dictionary would discard duplicate keys before serde could reject them.
     let entitlements: NativeMainEntitlements = parse_entitlement_plist(bytes)?;
-    entitlements.validate()?;
+    if &entitlements != expected {
+        return Err(denied(
+            "main entitlements differ from the admitted execution profile",
+        ));
+    }
     let identifier = parse_signing_identifier(metadata)?;
     if identifier != "com.nvidia.openshell.appsandbox.runner" {
         return Err(denied(
@@ -4144,6 +4155,9 @@ mod tests {
 <string>(deny mach-lookup mach-register (global-name-prefix "") (local-name-prefix ""))</string>
 <string>(deny file-write* file-link (require-all (subpath "/") (require-not (require-any (subpath "/private") (subpath "/dev")))))</string>
 <string>(deny file-mount file-unmount (subpath "/"))</string>
+<string>(allow qtn-exec-no-quarantine (subpath "/private"))</string>
+<string>(allow file-ioctl (require-all (vnode-type TTY) (require-any (ioctl-command 1078490131) (ioctl-command 2152231956) (ioctl-command 2152231957) (ioctl-command 2152231958) (ioctl-command 1074033690) (ioctl-command 1074033783) (ioctl-command 2147775606) (ioctl-command 1074295912) (ioctl-command 2148037735))))</string>
+<string>(deny file-ioctl (ioctl-command 2147578994))</string>
 </array></dict></plist>"#;
     const INHERIT_ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict></dict></plist>"#;
@@ -4155,19 +4169,7 @@ mod tests {
         let (_, parsed) =
             parse_main_signing_metadata(MAIN_IDENTIFIER, MAIN_ENTITLEMENTS.as_bytes())
                 .expect("exact strict main entitlements");
-        assert_eq!(
-            parsed.sbpl,
-            [
-                "(deny network*)",
-                "(deny lsopen)",
-                "(deny mach-lookup)",
-                "(deny mach-register)",
-                "(deny network-bind network-outbound (subpath \"/\"))",
-                "(deny mach-lookup mach-register (global-name-prefix \"\") (local-name-prefix \"\"))",
-                "(deny file-write* file-link (require-all (subpath \"/\") (require-not (require-any (subpath \"/private\") (subpath \"/dev\")))))",
-                "(deny file-mount file-unmount (subpath \"/\"))"
-            ]
-        );
+        assert_eq!(parsed.sbpl, crate::descriptor::STRICT_SBPL_FORMS);
         let with_doctype = MAIN_ENTITLEMENTS.replace(
             "<plist version=\"1.0\">",
             "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\">",

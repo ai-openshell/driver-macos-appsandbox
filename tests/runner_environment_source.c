@@ -56,6 +56,18 @@ int main(void) {
         CHECK(strcmp(getenv("PATH"), SYSTEM_PATH) == 0);
         CHECK(getenv("DYLD_INSERT_LIBRARIES") == NULL);
     }
+    reset(TOOLCHAIN_PATH);
+    CHECK(sanitize_environment() == 0);
+    CHECK(install_workload_path() == 0);
+    char directory[PATH_MAX];
+    CHECK(resolve_bundled_executable("", directory) == 0);
+    directory[strlen(directory) - 1] = '\0';
+    char expected[PATH_MAX + sizeof(TOOLCHAIN_PATH)];
+    CHECK(snprintf(expected, sizeof(expected), "%s:%s", directory, TOOLCHAIN_PATH) > 0);
+    CHECK(strcmp(getenv("PATH"), expected) == 0);
+    reset("/private/tmp:" SYSTEM_PATH);
+    CHECK(install_workload_path() != 0);
+    CHECK(errno == EPERM);
     puts("runner environment source tests passed");
     return 0;
 }

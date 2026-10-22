@@ -63,13 +63,14 @@ if [ -e "$inputs" ] || [ -L "$inputs" ]; then
 fi
 # shellcheck source=scripts/artifact-guard.sh
 source "$root/scripts/artifact-guard.sh" || exit 1
-for name in appsandbox-helper appsandbox-supervisor openshell-driver-appsandbox; do
+for name in appsandbox-helper appsandbox-supervisor openshell-driver-appsandbox appsandbox-sftp; do
     appsandbox_require_executable "$runtime_dir/$name" || exit 1
 done
 identity=${signing_identity--}
 /bin/mkdir "$inputs" || exit 1
 /bin/mkdir "$inputs/native" || exit 1
 /usr/bin/clang -O2 -Wall -Wextra -Werror "$root/src/runner.c" -o "$inputs/native/runner" || exit 1
+/usr/bin/clang -O2 -Wall -Wextra -Werror "$root/src/realpath.c" -o "$inputs/native/realpath" || exit 1
 /usr/bin/clang -O2 -Wall -Wextra -Werror -DAPPSANDBOX_PREFLIGHT_CONTROL \
     "$root/src/runner.c" -o "$inputs/native/appsandbox-preflight-control" || exit 1
 /bin/bash "$root/scripts/build-assurance-probes.sh" --output-dir "$inputs/assurance" --signing-identity "$identity" || exit 1

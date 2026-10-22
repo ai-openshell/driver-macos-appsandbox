@@ -57,6 +57,8 @@ jobs:
           shasum -a 256 "$RELEASE_NAME.tar.gz" > "$RELEASE_NAME.tar.gz.sha256"
           cp "$GITHUB_WORKSPACE/scripts/helper-admin.sh" helper-admin.sh
           shasum -a 256 helper-admin.sh | cut -c 1-64 > helper-admin.sh.sha256
+          # An MDM privacy profile that grants this build's helper Full Disk Access.
+          "$GITHUB_WORKSPACE/scripts/fda-profile.sh" --helper "$RELEASE_NAME/appsandbox-helper" --output "$RELEASE_NAME.fda.mobileconfig"
 
       - name: Attest the release assets
         uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
@@ -64,6 +66,7 @@ jobs:
           subject-path: |
             ${{ runner.temp }}/dist/${{ env.RELEASE_NAME }}.tar.gz
             ${{ runner.temp }}/dist/helper-admin.sh
+            ${{ runner.temp }}/dist/${{ env.RELEASE_NAME }}.fda.mobileconfig
 
       # A draft lets a maintainer review the notes and assets before publishing.
       - name: Upload to a draft GitHub release
@@ -76,4 +79,4 @@ jobs:
             --notes "$(printf 'Installation manifest SHA-256: %s\nhelper-admin.sh SHA-256: %s\n\nAd hoc signed. Verify with: gh attestation verify FILE --repo %s\n' \
               "$(cat "$RELEASE_NAME.manifest-sha256")" "$(cat helper-admin.sh.sha256)" "$GITHUB_REPOSITORY")" \
             "$RELEASE_NAME.tar.gz" "$RELEASE_NAME.tar.gz.sha256" "$RELEASE_NAME.manifest-sha256" \
-            helper-admin.sh helper-admin.sh.sha256
+            helper-admin.sh helper-admin.sh.sha256 "$RELEASE_NAME.fda.mobileconfig"

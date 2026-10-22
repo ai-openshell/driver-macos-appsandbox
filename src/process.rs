@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use openshell_isolation_interface::contract::{
     BackendError, BoundaryExitStatus, BoundaryInput, BoundaryOutput, BoundarySignal, ExecSpec,
+    RuntimeHelper,
 };
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -63,6 +64,11 @@ pub struct NativeLaunchConfig {
     pub container_dir: PathBuf,
     /// Explicit workload environment; the supervisor environment is discarded.
     pub environment: BTreeMap<String, String>,
+    /// Admitted create-time settings, applied only to workload processes.
+    pub workload_environment: BTreeMap<String, String>,
+    /// Supervisor-prepared proxy routing, trust and provider placeholders.
+    pub managed_environment: BTreeMap<String, String>,
+    pub limits: crate::resources::NativeLimits,
 }
 
 impl NativeLaunchConfig {
@@ -101,7 +107,11 @@ impl NativeLaunchConfig {
                     .into(),
             ));
         }
-        Ok(())
+        crate::environment::validate_workload_environment(
+            self.workload_environment
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )
     }
 
     fn check_identity(&self) -> Result<(), BackendError> {
@@ -131,20 +141,25 @@ impl NativeLaunchConfig {
     }
 
     fn prepare(&self, spec: &ExecSpec) -> Result<PreparedExec, BackendError> {
-        if spec.runtime_helper.is_some() {
-            return Err(BackendError::Unsupported(
-                "App Sandbox runtime helpers are not implemented".into(),
-            ));
-        }
-        for (name, value) in &spec.env {
-            validate_environment_entry(name, value)?;
-            if reserved_environment_name(name) {
-                return Err(BackendError::Denied(format!(
-                    "exec cannot replace platform environment key {name}"
-                )));
+        crate::environment::validate_workload_environment(
+            spec.env
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )?;
+        let (program, args) = if let Some(RuntimeHelper::Sftp) = spec.runtime_helper {
+            if spec.pty || spec.shell.is_some() || !spec.program.is_empty() || !spec.args.is_empty()
+            {
+                return Err(BackendError::Unsupported(
+                    "native SFTP requires a pipe session without a caller command or shell".into(),
+                ));
             }
-        }
-        let (program, args) = if let Some(shell) = &spec.shell {
+            let helper = self
+                .runner
+                .parent()
+                .ok_or_else(|| BackendError::Descriptor("runner has no bundle directory".into()))?
+                .join("appsandbox-sftp");
+            (helper.to_string_lossy().into_owned(), Vec::new())
+        } else if let Some(shell) = &spec.shell {
             // A login request runs as a non-login shell. App Sandbox denies
             // reading /private/etc/profile, so `sh -l` printed an error on every
             // exec, and the path_helper it runs would reorder the baseline PATH.
@@ -239,13 +254,13 @@ pub struct NativeExecutor {
 struct LaunchState {
     closing: bool,
     processes: Vec<Arc<NativeProcess>>,
+    provider_environment: BTreeMap<String, String>,
 }
 
 impl NativeExecutor {
     /// Construct an executor using inputs from an already confirmed boundary.
     ///
-    /// Workloads get no provider environment: the boundary rejects every
-    /// nonempty provider snapshot before it reaches this executor.
+    /// Prepared provider placeholders are published atomically for later execs.
     ///
     /// # Errors
     ///
@@ -257,6 +272,19 @@ impl NativeExecutor {
             config,
             launches: Mutex::new(LaunchState::default()),
         })
+    }
+
+    pub async fn update_provider_environment(
+        &self,
+        environment: BTreeMap<String, String>,
+    ) -> Result<(), BackendError> {
+        crate::environment::validate_workload_environment(
+            environment.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        )?;
+        let mut launches = self.launches.lock().await;
+        ensure_active(&launches)?;
+        launches.provider_environment = environment;
+        Ok(())
     }
 
     /// Start a process through the signed runner, retaining its standard I/O
@@ -302,13 +330,19 @@ impl NativeExecutor {
             .arg(&prepared.program)
             .args(&prepared.args)
             .env_clear()
-            .envs(&self.config.environment);
-        if prepared.terminal {
+            .envs(&self.config.environment)
+            .envs(&self.config.workload_environment)
+            .envs(&launches.provider_environment);
+        if prepared.terminal
+            && !self.config.workload_environment.contains_key("TERM")
+            && !self.config.environment.contains_key("TERM")
+        {
             // The request's TERM (from the SSH pty-req) replaces this default.
             command.env("TERM", DEFAULT_TERMINAL_TYPE);
         }
         command
             .envs(spec.env.iter().map(|(name, value)| (name, value)))
+            .envs(&self.config.managed_environment)
             .current_dir(&self.config.container_dir)
             .kill_on_drop(true);
         let master = if prepared.terminal {
@@ -326,6 +360,9 @@ impl NativeExecutor {
             command.as_std_mut().process_group(0);
             None
         };
+
+        #[cfg(target_os = "macos")]
+        crate::resources::configure(command.as_std_mut(), &self.config.limits);
 
         // No await separates this final identity check from spawn. The runner
         // applies App Sandbox before resolving the user program or its workdir.
@@ -1030,9 +1067,9 @@ impl NativePty {
     }
 }
 
-/// Canonical mode with UTF-8 erase. Suspend characters are disabled: App
-/// Sandbox denies TIOCSPGRP, so no shell inside can take terminal job control,
-/// and ^Z would leave a stopped foreground job that nothing can continue.
+/// Start in canonical mode with UTF-8 erase. The measured profile permits
+/// termios and foreground-group changes; preserve the PTY's suspend keys so
+/// shells can implement job control and programs can switch to raw mode.
 #[cfg(target_os = "macos")]
 fn configure_terminal(slave: &OwnedFd) -> Result<(), BackendError> {
     // SAFETY: zero is a valid termios; tcgetattr overwrites it entirely.
@@ -1045,8 +1082,6 @@ fn configure_terminal(slave: &OwnedFd) -> Result<(), BackendError> {
         )));
     }
     attributes.c_iflag |= libc::IUTF8;
-    attributes.c_cc[libc::VSUSP] = libc::_POSIX_VDISABLE;
-    attributes.c_cc[libc::VDSUSP] = libc::_POSIX_VDISABLE;
     if unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &attributes) } != 0 {
         return Err(BackendError::Process(format!(
             "set terminal attributes: {}",
@@ -1199,16 +1234,7 @@ fn validate_absolute_path(path: &Path, field: &str) -> Result<(), BackendError> 
 }
 
 fn validate_environment_entry(name: &str, value: &str) -> Result<(), BackendError> {
-    if name.is_empty()
-        || name.as_bytes().contains(&0)
-        || name.contains('=')
-        || value.as_bytes().contains(&0)
-    {
-        return Err(BackendError::Denied(
-            "environment keys and values must be valid process environment entries".into(),
-        ));
-    }
-    Ok(())
+    crate::environment::validate_entry(name, value)
 }
 
 fn baseline_name_allowed(name: &str) -> bool {
@@ -1216,26 +1242,6 @@ fn baseline_name_allowed(name: &str) -> bool {
         name,
         "HOME" | "PATH" | "TMPDIR" | "USER" | "LOGNAME" | "SHELL" | "LANG" | "TERM" | "TZ"
     ) || name.starts_with("LC_")
-        || crate::toolchain::toolchain_key(name)
-}
-
-fn reserved_environment_name(name: &str) -> bool {
-    matches!(
-        name,
-        "HOME" | "PATH" | "TMPDIR" | "USER" | "LOGNAME" | "SHELL" | "SECURITYSESSIONID"
-    ) || [
-        "LD_",
-        "DYLD_",
-        "OPENSHELL_",
-        "SUPERVISOR_",
-        "GATEWAY_",
-        "SSH_",
-        "XPC_",
-        "__XPC_",
-        "__CF_",
-    ]
-    .iter()
-    .any(|prefix| name.starts_with(prefix))
         || crate::toolchain::toolchain_key(name)
 }
 
@@ -1271,6 +1277,9 @@ mod tests {
             expected_uid: 1001,
             expected_gid: 1001,
             container_dir: PathBuf::from("/Users/native/Library/Containers/example.native/Data"),
+            workload_environment: BTreeMap::new(),
+            managed_environment: BTreeMap::new(),
+            limits: Default::default(),
             environment: BTreeMap::from([
                 (
                     "HOME".into(),
@@ -1403,6 +1412,35 @@ mod tests {
                 Err(BackendError::Unsupported(_))
             ));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn sftp_resolves_to_the_bundled_server_and_rejects_other_launch_modes()
+    -> Result<(), BackendError> {
+        let config = launch_config();
+        let mut spec = exec_spec();
+        spec.program.clear();
+        spec.runtime_helper = Some(RuntimeHelper::Sftp);
+        let prepared = config.prepare(&spec)?;
+        assert_eq!(
+            Path::new(&prepared.program),
+            config.runner.with_file_name("appsandbox-sftp")
+        );
+        assert!(prepared.args.is_empty());
+        assert!(!prepared.terminal);
+        assert_eq!(prepared.workdir, config.container_dir);
+        spec.pty = true;
+        assert!(config.prepare(&spec).is_err());
+        spec.pty = false;
+        spec.shell = Some(ShellSpec {
+            command: None,
+            login: false,
+        });
+        assert!(config.prepare(&spec).is_err());
+        spec.shell = None;
+        spec.args.push("-d /Users/operator".into());
+        assert!(config.prepare(&spec).is_err());
         Ok(())
     }
 

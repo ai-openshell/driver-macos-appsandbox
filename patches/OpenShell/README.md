@@ -5,7 +5,7 @@ Keep them here while the pinned upstream commit lacks the required contracts.
 Remove each backport when the pin includes its upstream implementation.
 
 - `0001-native-proxy-listeners.patch`: PR #4806, commit `e03394d122bdced2ed10a8e3d91de7cefdb52b5d`; reserved listeners and per-connection executable identity.
-- `0002-shared-compute-contracts.patch`: the Attach-refusal change from PR #4791 plus independent proposals for typed configuration, bounded startup status, backend filesystem prerequisites, generation-bound launch policy, ingress admission, resource enforcement and client forward-target validation. Includes the resolutions needed to compose their contracts. CLI and gateway builds must use this derived source too.
+- `0002-shared-compute-contracts.patch`: the Attach-refusal change from PR #4791 plus independent proposals for typed configuration, bounded startup status, backend filesystem prerequisites, generation-bound launch policy, ingress admission, resource enforcement and client forward-target validation. Includes consistent effective-policy identity for endpoint-status reports and the resolutions needed to compose these contracts. CLI and gateway builds must use this derived source too.
 - `0003-source-version-metadata.patch`: separate source-version proposal; source archives use the package version instead of discovering an enclosing repository's revision. Regular checkouts and linked Git metadata remain supported.
 
 `prepare-upstream.sh` verifies the pristine source inventory. Then

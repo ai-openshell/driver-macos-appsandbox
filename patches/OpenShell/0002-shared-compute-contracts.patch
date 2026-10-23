@@ -4371,10 +4371,18 @@ index 35f16c044..6948e6ad0 100644
              !capabilities
                  .memory
 diff --git a/crates/openshell-server/src/grpc/policy.rs b/crates/openshell-server/src/grpc/policy.rs
-index 0e3dc96a2..67a02d7a6 100644
+index 0e3dc96a2..99ed3a681 100644
 --- a/crates/openshell-server/src/grpc/policy.rs
 +++ b/crates/openshell-server/src/grpc/policy.rs
-@@ -1998,6 +1998,9 @@ async fn current_effective_policy_from_records(
+@@ -34,6 +34,7 @@ use crate::auth::workspace_authz::{
+ };
+ use crate::compute::MutationScope;
+ use crate::pagination::Pagination;
++#[cfg(test)]
+ use crate::persistence::ObjectType;
+ use crate::persistence::{
+     DraftChunkRecord, ObjectId, ObjectListQuery, ObjectName, ObjectWorkspace, PolicyRecord, Store,
+@@ -1998,6 +1999,9 @@ async fn current_effective_policy_from_records(
              .await
              .map_err(|e| Status::internal(format!("fetch latest policy failed: {e}")))?
      };
@@ -4384,7 +4392,7 @@ index 0e3dc96a2..67a02d7a6 100644
      effective_policy_from_captured_inputs(
          catalog,
          records,
-@@ -3018,6 +3021,10 @@ pub async fn build_sandbox_config_snapshot_from_inputs(
+@@ -3018,6 +3022,10 @@ pub async fn build_sandbox_config_snapshot_from_inputs(
          policy = Some(effective_policy);
      }
  
@@ -4395,7 +4403,7 @@ index 0e3dc96a2..67a02d7a6 100644
      let policy_credential_bindings = policy_static_credential_endpoint_bindings(policy.as_ref())?;
      extend_credentialed_scopes_from_policy_bindings(
          &mut provider_policy_context.credentialed_scopes,
-@@ -3036,6 +3043,7 @@ pub async fn build_sandbox_config_snapshot_from_inputs(
+@@ -3036,6 +3044,7 @@ pub async fn build_sandbox_config_snapshot_from_inputs(
          if let Err(error) = validate_uninspected_credentialed_endpoints(effective_policy) {
              configuration_error = bounded_configuration_diagnostic(error.message());
          }
@@ -4403,7 +4411,15 @@ index 0e3dc96a2..67a02d7a6 100644
          policy_hash = deterministic_policy_hash(effective_policy);
      }
  
-@@ -3755,6 +3763,44 @@ pub(super) async fn handle_get_gateway_config(
+@@ -3278,6 +3287,7 @@ pub(super) async fn compute_provider_env_revision_with_catalog(
+     .await
+ }
+ 
++#[cfg(test)]
+ async fn compute_provider_env_revision_with_catalog_and_policy_bindings(
+     store: &Store,
+     catalog: &EffectiveProviderProfileCatalog,
+@@ -3755,6 +3765,44 @@ pub(super) async fn handle_get_gateway_config(
      }))
  }
  
@@ -4448,7 +4464,7 @@ index 0e3dc96a2..67a02d7a6 100644
  /// Resolve the effective create-time policy without exporting credential state.
  /// Provider refresh and secret delivery remain in the supervisor session.
  pub(super) async fn resolve_sandbox_create_runtime_inputs(
-@@ -3778,7 +3824,7 @@ pub(super) async fn resolve_sandbox_create_runtime_inputs(
+@@ -3778,7 +3826,7 @@ pub(super) async fn resolve_sandbox_create_runtime_inputs(
          provider_names,
      )
      .await?;
@@ -4457,7 +4473,7 @@ index 0e3dc96a2..67a02d7a6 100644
          state,
          &provider_profile_catalog,
          sandbox,
-@@ -3786,6 +3832,7 @@ pub(super) async fn resolve_sandbox_create_runtime_inputs(
+@@ -3786,6 +3834,7 @@ pub(super) async fn resolve_sandbox_create_runtime_inputs(
          &provider_records,
      )
      .await?;
@@ -4465,7 +4481,7 @@ index 0e3dc96a2..67a02d7a6 100644
      let policy_credential_bindings =
          policy_static_credential_endpoint_bindings(Some(&effective_policy))?;
      validate_policy_credential_binding_context(
-@@ -3869,9 +3916,10 @@ struct ProviderEnvironmentTarget<'a> {
+@@ -3869,9 +3918,10 @@ struct ProviderEnvironmentTarget<'a> {
      provider_env_revision: u64,
  }
  
@@ -4479,7 +4495,7 @@ index 0e3dc96a2..67a02d7a6 100644
      let sandbox = &inputs.sandbox;
      let spec = sandbox
          .spec
-@@ -3879,13 +3927,14 @@ fn provider_environment_target(
+@@ -3879,13 +3929,14 @@ fn provider_environment_target(
          .ok_or_else(|| Status::internal("sandbox has no spec"))?;
      let provider_profile_catalog = &inputs.catalog;
      let provider_records = &inputs.provider_records;
@@ -4495,7 +4511,7 @@ index 0e3dc96a2..67a02d7a6 100644
      let policy_credential_bindings =
          policy_static_credential_endpoint_bindings(Some(&effective_policy))?;
      validate_policy_credential_binding_context(
-@@ -3924,7 +3973,7 @@ pub async fn build_provider_environment_snapshot_from_inputs(
+@@ -3924,7 +3975,7 @@ pub async fn build_provider_environment_snapshot_from_inputs(
          policy_source,
          policy_credential_bindings,
          provider_env_revision,
@@ -4504,7 +4520,7 @@ index 0e3dc96a2..67a02d7a6 100644
  
      let provider_names = &spec.providers;
      let provider_profile_catalog = &inputs.catalog;
-@@ -4554,6 +4603,26 @@ async fn handle_update_config_inner(
+@@ -4554,6 +4605,26 @@ async fn handle_update_config_inner(
          .map_err(|error| {
              super::persistence_error_to_status(error, "acquire policy mutation lock")
          })?;
@@ -4531,7 +4547,7 @@ index 0e3dc96a2..67a02d7a6 100644
      if has_merge_ops {
          let global_settings = load_global_settings(state.store.as_ref()).await?;
          if global_settings.settings.contains_key(POLICY_SETTING_KEY) {
-@@ -4681,9 +4750,12 @@ async fn handle_update_config_inner(
+@@ -4681,9 +4752,12 @@ async fn handle_update_config_inner(
      }
  
      let startup_blocked = crate::policy_store::permits_initial_static_policy_repair(&sandbox);
@@ -4547,7 +4563,7 @@ index 0e3dc96a2..67a02d7a6 100644
          true
      } else if let Some(baseline_policy) = spec.policy.as_ref() {
          let comparable_baseline = baseline_policy.clone();
-@@ -5009,6 +5081,26 @@ fn configuration_failure_diagnostic(error: &Status) -> &'static str {
+@@ -5009,6 +5083,26 @@ fn configuration_failure_diagnostic(error: &Status) -> &'static str {
      }
  }
  
@@ -4574,7 +4590,7 @@ index 0e3dc96a2..67a02d7a6 100644
  fn configuration_generation_matches(
      admission: &openshell_core::proto::SandboxConfigurationAdmission,
      config: &GetSandboxConfigResponse,
-@@ -5046,6 +5138,15 @@ pub(super) async fn handle_report_sandbox_configuration(
+@@ -5046,6 +5140,15 @@ pub(super) async fn handle_report_sandbox_configuration(
      if reported == ConfigurationAdmissionState::Unspecified {
          return Err(Status::invalid_argument("admission state is required"));
      }
@@ -4590,7 +4606,7 @@ index 0e3dc96a2..67a02d7a6 100644
      let Some(_mutation_guard) = state
          .compute
          .sandbox_mutation_guard_by_id(&sandbox_id)
-@@ -5127,13 +5228,22 @@ pub(super) async fn handle_report_sandbox_configuration(
+@@ -5127,13 +5230,22 @@ pub(super) async fn handle_report_sandbox_configuration(
              Ok(config) if !config.get_ref().configuration_error.is_empty() => config.into_inner().configuration_error,
              _ => "Effective configuration could not be activated; replace the policy or repair attached providers".to_string(),
          };
@@ -4620,7 +4636,7 @@ index 0e3dc96a2..67a02d7a6 100644
          }
      } else {
          admission.error.clear();
-@@ -8665,6 +8775,7 @@ mod tests {
+@@ -8665,6 +8777,7 @@ mod tests {
                      sandbox_id: sandbox_id.to_string(),
                      admission: Some(admission),
                      expected_instance_id: String::new(),
@@ -4628,7 +4644,7 @@ index 0e3dc96a2..67a02d7a6 100644
                  }),
                  sandbox_id,
              )
-@@ -8802,6 +8913,149 @@ mod tests {
+@@ -8802,6 +8915,149 @@ mod tests {
          }
      }
  
@@ -4778,7 +4794,7 @@ index 0e3dc96a2..67a02d7a6 100644
      #[test]
      fn configuration_diagnostic_is_bounded_and_removes_control_characters() {
          let diagnostic = bounded_configuration_diagnostic(&format!("rule\n{}", "é".repeat(1000)));
-@@ -8843,6 +9097,7 @@ mod tests {
+@@ -8843,6 +9099,7 @@ mod tests {
                          state: Admission::Pending.into(),
                          ..Default::default()
                      }),
@@ -4786,7 +4802,7 @@ index 0e3dc96a2..67a02d7a6 100644
                  }),
                  sandbox_id,
              ),
-@@ -9046,6 +9301,120 @@ mod tests {
+@@ -9046,6 +9303,202 @@ mod tests {
          assert!(inputs.launch_authentication.is_none());
      }
  
@@ -4842,8 +4858,22 @@ index 0e3dc96a2..67a02d7a6 100644
 +            Vec::new(),
 +        );
 +        state.store.put_message(&sandbox).await.unwrap();
++        let policy = sandbox.spec.as_ref().unwrap().policy.as_ref().unwrap();
++        state
++            .store
++            .put_policy_revision(
++                "baseline-v1",
++                "baseline",
++                "default",
++                1,
++                &policy.encode_to_vec(),
++                &deterministic_policy_hash(policy),
++            )
++            .await
++            .unwrap();
 +
 +        for global in [false, true] {
++            state.store.put_message(&sandbox).await.unwrap();
 +            if global {
 +                install_test_global_policy(&state).await;
 +            }
@@ -4863,6 +4893,74 @@ index 0e3dc96a2..67a02d7a6 100644
 +            let admitted = create.effective_policy.unwrap();
 +            assert_eq!(snapshot.policy.as_ref(), Some(&admitted));
 +            assert_eq!(snapshot.policy_hash, deterministic_policy_hash(&admitted));
++            let session_id = if global {
++                "baseline-global"
++            } else {
++                "baseline-local"
++            };
++            let (session_tx, _session_rx) = tokio::sync::mpsc::channel(1);
++            let (shutdown_tx, _shutdown_rx) = tokio::sync::oneshot::channel();
++            state.supervisor_sessions.register(
++                "baseline".into(),
++                session_id.into(),
++                session_tx,
++                shutdown_tx,
++            );
++            reset_endpoint_status_for_supervisor_session(&state, "baseline", session_id)
++                .await
++                .unwrap();
++            assert!(
++                state
++                    .supervisor_sessions
++                    .initialize_endpoint_status_authority("baseline", session_id)
++            );
++            for loaded in [false, true] {
++                if loaded {
++                    handle_report_policy_status(
++                        &state,
++                        with_sandbox(
++                            Request::new(ReportPolicyStatusRequest {
++                                sandbox_id: "baseline".into(),
++                                version: 1,
++                                status: PolicyStatus::Loaded as i32,
++                                ..Default::default()
++                            }),
++                            "baseline",
++                        ),
++                    )
++                    .await
++                    .unwrap();
++                }
++                let observations = admitted
++                    .network_policies
++                    .values()
++                    .flat_map(|rule| &rule.endpoints)
++                    .map(|endpoint| openshell_core::proto::EndpointObservation {
++                        endpoint_id: openshell_core::endpoint_status::endpoint_id(endpoint),
++                        result: openshell_core::proto::EndpointResult::NoObservedExchange as i32,
++                        failure: None,
++                    })
++                    .collect();
++                handle_report_endpoint_status(
++                    &state,
++                    with_sandbox(
++                        Request::new(openshell_core::proto::ReportEndpointStatusRequest {
++                            sandbox_id: "baseline".into(),
++                            policy_hash: snapshot.policy_hash.clone(),
++                            provider_env_revision: snapshot.provider_env_revision,
++                            observations,
++                            supervisor_session_id: session_id.into(),
++                            report_sequence: if loaded { 2 } else { 1 },
++                            ..Default::default()
++                        }),
++                        "baseline",
++                    ),
++                )
++                .await
++                .expect(
++                    "runtime endpoint report matches the admitted config before and after load",
++                );
++            }
 +            let filesystem = admitted.filesystem.unwrap();
 +            assert!(filesystem.read_only.contains(&baseline.read_only[0]));
 +            assert!(filesystem.read_write.contains(&baseline.read_write[0]));
@@ -4907,6 +5005,136 @@ index 0e3dc96a2..67a02d7a6 100644
      #[tokio::test]
      async fn list_sandbox_policies_traverses_multiple_pages_exactly_once() {
          let state = test_server_state().await;
+diff --git a/crates/openshell-server/src/grpc/policy/endpoint_status.rs b/crates/openshell-server/src/grpc/policy/endpoint_status.rs
+index 680aa369d..eb4b13c27 100644
+--- a/crates/openshell-server/src/grpc/policy/endpoint_status.rs
++++ b/crates/openshell-server/src/grpc/policy/endpoint_status.rs
+@@ -4,13 +4,15 @@
+ //! Passive network results for configured tool server endpoints.
+ 
+ use super::{
+-    apply_effective_policy_context, canonical_policy_record_identity,
+-    compute_provider_env_revision_with_catalog_and_policy_bindings,
+-    current_effective_policy_for_sandbox, decode_policy_from_global_settings,
++    apply_backend_proxy_baseline, apply_captured_policy_context, canonical_policy_record_identity,
++    compute_provider_env_revision_from_records_and_policy_bindings,
++    current_effective_policy_from_records, decode_policy_from_global_settings,
+     deterministic_policy_hash, load_global_settings, policy_static_credential_endpoint_bindings,
++    provider_policy_context_from_records,
+ };
+ use crate::ServerState;
+ use crate::compute::MutationScope;
++use crate::grpc::provider::{ProviderEnvironmentRecord, load_provider_environment_records};
+ use crate::persistence::{
+     ObjectCursor, ObjectId, ObjectListQuery, ObjectWorkspace, PersistenceError,
+ };
+@@ -263,15 +265,23 @@ async fn current_endpoint_context(
+         .provider_profile_sources
+         .snapshot_catalog(state.store.as_ref(), workspace)
+         .await?;
+-    let policy = current_effective_policy_for_sandbox(
++    let provider_names = sandbox
++        .spec
++        .as_ref()
++        .map(|spec| spec.providers.clone())
++        .unwrap_or_default();
++    let records =
++        load_provider_environment_records(state.store.as_ref(), workspace, &provider_names).await?;
++    let (mut policy, source) = current_effective_policy_from_records(
+         state,
+         &catalog,
+-        workspace,
+         sandbox,
+         sandbox.object_id(),
++        &records,
+     )
+     .await?;
+-    derive_endpoint_context(state, sandbox, &catalog, policy).await
++    apply_backend_proxy_baseline(state, &mut policy, source)?;
++    derive_endpoint_context(&catalog, &records, policy, source)
+ }
+ 
+ async fn active_endpoint_context(
+@@ -328,16 +338,10 @@ async fn endpoint_context_for_loaded_policy_with_inputs(
+         .as_ref()
+         .map(|spec| spec.providers.clone())
+         .unwrap_or_default();
+-    let policy = if let Some(global_policy) = global_policy {
+-        apply_effective_policy_context(
+-            state,
+-            catalog,
+-            workspace,
+-            &provider_names,
+-            global_policy.clone(),
+-            PolicySource::Global,
+-        )
+-        .await?
++    let records =
++        load_provider_environment_records(state.store.as_ref(), workspace, &provider_names).await?;
++    let (policy, source) = if let Some(global_policy) = global_policy {
++        (global_policy.clone(), PolicySource::Global)
+     } else {
+         let record = state
+             .store
+@@ -345,42 +349,33 @@ async fn endpoint_context_for_loaded_policy_with_inputs(
+             .await
+             .map_err(|error| Status::internal(format!("fetch policy revision failed: {error}")))?
+             .ok_or_else(|| Status::not_found("policy revision not found"))?;
+-        let policy = canonical_policy_record_identity(&record)?.0;
+-        apply_effective_policy_context(
+-            state,
+-            catalog,
+-            workspace,
+-            &provider_names,
+-            policy,
++        (
++            canonical_policy_record_identity(&record)?.0,
+             PolicySource::Sandbox,
+         )
+-        .await?
+     };
+-    derive_endpoint_context(state, sandbox, catalog, policy).await
++    let mut policy = apply_captured_policy_context(
++        provider_policy_context_from_records(catalog, &records),
++        policy,
++        source,
++    )?;
++    apply_backend_proxy_baseline(state, &mut policy, source)?;
++    derive_endpoint_context(catalog, &records, policy, source)
+ }
+ 
+-async fn derive_endpoint_context(
+-    state: &ServerState,
+-    sandbox: &Sandbox,
++fn derive_endpoint_context(
+     catalog: &EffectiveProviderProfileCatalog,
++    records: &[ProviderEnvironmentRecord],
+     policy: ProtoSandboxPolicy,
++    source: PolicySource,
+ ) -> Result<EndpointContext, Status> {
+-    let workspace = sandbox.object_workspace();
+-    let provider_names = sandbox
+-        .spec
+-        .as_ref()
+-        .map(|spec| spec.providers.clone())
+-        .unwrap_or_default();
+     let bindings = policy_static_credential_endpoint_bindings(Some(&policy))?;
+-    let provider_env_revision = compute_provider_env_revision_with_catalog_and_policy_bindings(
+-        state.store.as_ref(),
++    let provider_env_revision = compute_provider_env_revision_from_records_and_policy_bindings(
+         catalog,
+-        workspace,
+-        &provider_names,
++        records,
+         &bindings,
+-    )
+-    .await?;
+-
++        matches!(source, PolicySource::Global).then_some(&policy),
++    )?;
+     Ok(EndpointContext {
+         policy_hash: deterministic_policy_hash(&policy),
+         provider_env_revision,
 diff --git a/crates/openshell-server/src/grpc/sandbox.rs b/crates/openshell-server/src/grpc/sandbox.rs
 index cac481b14..725c213a9 100644
 --- a/crates/openshell-server/src/grpc/sandbox.rs

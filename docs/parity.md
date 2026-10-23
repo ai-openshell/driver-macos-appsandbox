@@ -61,14 +61,18 @@ Host coverage:
 
 | macOS | Rootless suite | Nightly: qualification refuses a no-SIP host | Installed lifecycle |
 |---|---|---|---|
-| 26.7.1 (25G241), a physical Mac | Pass | Not applicable | Pass for the earlier candidate; the current candidate is not yet installed and qualified |
+| 26.7.1 (25G241), a physical Mac | Pass | Not applicable | Current candidate installed and qualified; parity, workspace, provider rewriting and admitted forwarding pass |
 | 26, hosted runner | Not run | Pass | Not run |
 | 15, hosted runner | Pass (CI) | Pass | Not run; not admitted |
 | 14, hosted runner | Not run | Pass | Not run; not admitted |
 
 `ci/reviewed-application-sb.txt` records which builds' base profiles a person has read (26: 25G241 and 25G83, 15: 24G830, 14: 23J631). That review is not a lifecycle run.
 
-Intel Macs are not supported. The newest features (network proxy, service forwarding, resource watchdog, SFTP, environment) have source and rootless coverage. Their installed acceptance on the current candidate is outstanding, so treat them as unproven until it is recorded. No independent security review has been done; see [Before you rely on this](security-model.md#before-you-rely-on-this).
+Intel Macs are not supported. Installed acceptance on the physical Mac covers the explicit HTTPS proxy, synthetic provider credential rewriting, admitted service forwarding, host path mappings, SFTP/SCP, native compilation and generated programs, environment overrides, terminals, and stop/start persistence. These results do not establish coverage on another host. No independent security review has been done; see [Before you rely on this](security-model.md#before-you-rely-on-this).
+
+Typed sampled CPU-time and RSS budgets also terminate active workloads on this host while idle controls remain ready. Unsupported portable CPU-rate and hard-memory requests are refused. These observations do not strengthen the sampling guarantees described above.
+
+Static filesystem narrowing still has installed validation gaps. A policy that removes the root read grant failed supervisor startup; its cause is unresolved. A policy that disables `include_workdir` and allows writes only below a container subdirectory also fails: preflight requires its positive-control file at the container root. Keep the documented example policies while evaluating this alpha; arbitrary narrower policies are not qualified by these results.
 
 To validate a build, record the candidate manifest digest, the host qualification result, the macOS build and the logs of each row you ran. Keep host-specific receipts and privileged logs outside the source checkout.
 

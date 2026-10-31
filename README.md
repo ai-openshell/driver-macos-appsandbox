@@ -17,6 +17,37 @@ There's no VM and no Linux guest. Workloads are Mach-O processes on the host's D
 | Supervisor, `appsandbox-supervisor` | The sandbox account | OpenShell's pinned supervisor with the tracked native listener patch, plus the App Sandbox isolation backend it drives over OpenShell's isolation backend protocol. Both run in this one process: the backend listens on a private TLS socket in the account's runtime directory, and the supervisor reaches it as a registered backend named `macos-appsandbox`. |
 | Runner, `AppSandboxRunner.app` | The sandbox account, in App Sandbox | Starts every workload command. It's a signed App Sandbox app. |
 
+## App Sandbox and Seatbelt
+
+Seatbelt is macOS's underlying sandbox enforcement mechanism. App Sandbox configures that mechanism through a signed executable's entitlements and Apple's base `application.sb` profile. A direct Seatbelt launcher instead supplies a custom Sandbox Profile Language (SBPL) policy, for example through `sandbox-exec` or the `sandbox_init` family. Apple confirms that [App Sandbox uses the same underlying implementation](https://developer.apple.com/forums/thread/777509).
+
+This driver already uses Seatbelt through App Sandbox. It also embeds custom SBPL in the private `com.apple.security.temporary-exception.sbpl` entitlement: see the [runner entitlements](strict-runner-entitlements.plist) and [per-generation policy compiler](src/profile.rs). Its account isolation, launch checks, proxy and cleanup are additional driver features.
+
+| Area | This App Sandbox driver | Rootless Seatbelt native subset |
+|---|---|---|
+| Workload launch | A signed app bundle with per-generation entitlements. | A CLI launcher that applies a standalone SBPL profile before running workload code. |
+| Policy baseline | Apple's `application.sb`, with this driver's custom rules. | A separately maintained deny-by-default profile with explicit grants. |
+| Unix identity | A dedicated account per sandbox, adding filesystem permission separation. | The operator's UID, with sandbox rules enforcing workload restrictions. |
+| Installation | A root helper, account provisioning and Full Disk Access for account deletion. | Confinement can run without root, account provisioning or a Full Disk Access grant. |
+| Stop and delete | Whole-UID cleanup with verification that no processes remain. | Not provided; command exit does not prove descendants exited. Whole-UID cleanup cannot target the operator. |
+| Account lifetime | At most 1,000 sandboxes per installation. | No dedicated-account allocation or corresponding lifetime limit. |
+
+Both approaches run native processes on the host kernel and share its network stack. A standalone profile could be narrower or broader than this driver's policy; the rules and launch hygiene determine that. Dedicated accounts add a separate layer of protection and simplify cleanup, while the root helper adds privileged code to trust.
+
+Apple documents [App Sandbox](https://developer.apple.com/documentation/security/app-sandbox), but deprecates `sandbox-exec` and `sandbox_init`; [custom SBPL is not a supported third-party API](https://developer.apple.com/forums/thread/777509). This driver's private SBPL entitlement also depends on implementation details, so App Sandbox does not remove its compatibility risk. Both designs need validation on each admitted macOS build. Developer ID signing and notarization of this driver's private entitlement remain [unvalidated](docs/development.md#releases).
+
+### Rootless Seatbelt native subset
+
+The sibling [openshell-driver-seatbelt](https://github.com/NVIDIA-dev/openshell-driver-seatbelt) repository provides a rootless native subset for standalone offline commands, private workspaces, explicit read-only grants and environment settings, inherited per-process CPU/file limits, and live qualification. Its [parity matrix](https://github.com/NVIDIA-dev/openshell-driver-seatbelt/blob/main/docs/parity.md) compares it with a pinned microVM reference. OpenShell gateway integration, verified detached-descendant cleanup, mediated networking and remote terminal/file workflows remain disabled. This repository retains the dedicated-account model.
+
+The native suite checks offline confinement, child inheritance, descriptor cleanup and Mach entry points. Future gateway integration still needs complete launch evidence, protection of supervisor credentials and verified detached-descendant cleanup, using OpenShell's actual driver and isolation interfaces. Networking needs a separate design: this driver's authenticated proxy relies on dedicated UIDs and root-owned port reservations, which a driver sharing the operator UID cannot assume. Expose only capabilities that the backend has demonstrated, and keep this repository's [alpha limitations](docs/security-model.md#before-you-rely-on-this) in mind when comparing them.
+
+### Where should it live?
+
+The native subset lives in the separate sibling repository `openshell-driver-seatbelt`, with its own binary and validation. Its future backend registration, installation, state directories and capability declarations should also remain separate. This repository's lifecycle and launch evidence depend on a privileged helper, dedicated accounts and signed app bundles. A rootless driver needs a different launcher, credential boundary and cleanup strategy; keeping those implementations separate makes their guarantees and release requirements easier to review.
+
+Share OpenShell's protocol contracts and move generic fixes upstream. Extract a small shared Rust crate only after both drivers demonstrate code with the same semantics; keep policy compilation, launch evidence, identity checks, network attribution and cleanup specific to each backend. Coordinate compatible OpenShell revisions while the tracked upstream patches remain necessary. Driver selection should be explicit, with no automatic switch to the rootless driver when App Sandbox setup or qualification fails.
+
 ## Status and support
 
 | Area | Support |

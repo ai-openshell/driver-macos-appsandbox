@@ -1,0 +1,245 @@
+{
+  "format_version": 1,
+  "checked_at": "2026-11-01T01:14:21+05:30",
+  "repository": "NVIDIA/OpenShell",
+  "driver_pin": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
+  "inspected_upstream_main": "42671c2dd2c02b744850e0bda72b99d5509969c1",
+  "template_revision": "42671c2dd2c02b744850e0bda72b99d5509969c1",
+  "templates": {
+    ".github/PULL_REQUEST_TEMPLATE.md": {
+      "git_blob": "85a27e38f7dd24ff2959553cb628101d25af4d1d",
+      "sha256": "4bfc5a3382b87ff2185a8fdafa1deb7ad64e2e40696874a9b5c75500a101219b"
+    },
+    ".github/ISSUE_TEMPLATE/feature_request.yml": {
+      "git_blob": "32d59380dc7e2e29f754ffcbfb4759a403d52939",
+      "sha256": "d4abaa05b2bfef06dcc6e09ab9afd1b1105817185a0660c88a6228a11b6e1444"
+    },
+    ".github/ISSUE_TEMPLATE/bug_report.yml": {
+      "git_blob": "ff180c6ea58d54d366944c2972ee469c7f9e1c80",
+      "sha256": "1d1c326e7df50cf86a33d650f79f58d379823343f1d8fd4bf527fc8c64eb9c11"
+    }
+  },
+  "published_prs": [
+    {
+      "number": 4806,
+      "title": "feat(network): support prebound proxy listeners and per-connection identity",
+      "url": "https://github.com/NVIDIA/OpenShell/pull/4806",
+      "state": "open",
+      "merged_at": null,
+      "head": "e83defdf9301c25008226614157a1be59656ad09",
+      "head_ref": "feat/4804-proxy-listener-composition/shiju-nv",
+      "base_ref": "main",
+      "coverage": "direct"
+    },
+    {
+      "number": 4791,
+      "title": "fix(supervisor): report isolation backend Attach refusals to the gateway",
+      "url": "https://github.com/NVIDIA/OpenShell/pull/4791",
+      "state": "open",
+      "merged_at": null,
+      "head": "068509f756815a7c764953326fe94b2b89345259",
+      "head_ref": "fix/4739-attach-refusal-report/shiju-nv",
+      "base_ref": "main",
+      "coverage": "direct"
+    },
+    {
+      "number": 3844,
+      "title": "fix(core): complete Git version tracking for ref and archive edge cases",
+      "url": "https://github.com/NVIDIA/OpenShell/pull/3844",
+      "state": "open",
+      "merged_at": null,
+      "head": "5666be9da4426e295e180b1b9878b715cc715940",
+      "head_ref": "fix/git-watch-invalidation",
+      "base_ref": "main",
+      "coverage": "direct"
+    },
+    {
+      "number": 3012,
+      "title": "feat(api)!: model CPU and memory as typed compute resource requirements",
+      "url": "https://github.com/NVIDIA/OpenShell/pull/3012",
+      "state": "open",
+      "merged_at": null,
+      "head": "c26ca9cc1514af46b38b75c47cef2a50c074824c",
+      "head_ref": "feat/2838-portable-compute-requirements/elezar",
+      "base_ref": "main",
+      "coverage": "partial_or_reconciliation"
+    },
+    {
+      "number": 4735,
+      "title": "feat(policy): freeze a sandbox's effective policy for its lifetime",
+      "url": "https://github.com/NVIDIA/OpenShell/pull/4735",
+      "state": "open",
+      "merged_at": null,
+      "head": "00a410d680b46c2115a53a9f57afcccea9ce8f5c",
+      "head_ref": "feat/frozen-sandbox-policy/shiju-nv",
+      "base_ref": "main",
+      "coverage": "partial_or_reconciliation"
+    },
+    {
+      "number": 4267,
+      "title": "docs(rfc): propose sandbox service exposure architecture",
+      "url": "https://github.com/NVIDIA/OpenShell/pull/4267",
+      "state": "closed",
+      "merged_at": "2026-10-13T23:37:38Z",
+      "head": "96a63630680aad1ce2b2e4841f72c747f069a17e",
+      "head_ref": "codex/4266-sandbox-service-exposure-rfc",
+      "base_ref": "main",
+      "coverage": "related_design"
+    }
+  ],
+  "local_proposals": [
+    {
+      "draft_id": "02-port-admission",
+      "title": "feat(compute): admit forwarded service ports before provisioning",
+      "worktree_name": "port-admission",
+      "branch": "feat/port-admission/shiju-nv",
+      "head": "9a327658c3674c1d7c89d23ce100db52d33d24a2",
+      "merge_base_with_inspected_main": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
+      "state": "local_draft_not_published",
+      "source_state": "clean",
+      "staged_files": [],
+      "staged_diff_sha256": null,
+      "working_tree_diff_sha256": "4fdd76dd9c16e4319f4a3d86ff58e840d14aab00884d58d9f3dc87a60caac876",
+      "related_upstream": [
+        4310,
+        4267
+      ],
+      "reconciliation": "Coordinate the declared-service portion with service exposure (#4310 / RFC 0017). The RFC explicitly leaves CLI forwarding outside its scope, so retain the missing control-plane admission contract rather than claiming the RFC implements it."
+    },
+    {
+      "draft_id": "03-resource-enforcement",
+      "title": "feat(compute): distinguish hard resource limits from sampled budgets",
+      "worktree_name": "resource-enforcement",
+      "branch": "feat/resource-enforcement/shiju-nv",
+      "head": "c2dc9c41c59a01f325ae935d902aac35b1602d2e",
+      "merge_base_with_inspected_main": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
+      "state": "local_draft_not_published",
+      "source_state": "clean",
+      "staged_files": [],
+      "staged_diff_sha256": null,
+      "working_tree_diff_sha256": "3f6add33c69b320039662d3ee62b7ca664e6f8c2482f0484f80374026c6b074b",
+      "related_upstream": [
+        3012
+      ],
+      "reconciliation": "Extend the typed resource shape from PR #3012. Reconcile this branch's overlapping resource/protobuf changes before publication; do not publish a competing typed-requirements model. Enforcement kind/scope, sampled budgets and acknowledgement checks are the additional scope."
+    },
+    {
+      "draft_id": "04-backend-filesystem-baseline",
+      "title": "feat(policy): admit backend filesystem prerequisites before launch",
+      "worktree_name": "backend-filesystem-baseline",
+      "branch": "feat/backend-filesystem-baseline/shiju-nv",
+      "head": "0701fc3b1e435a5d3dc775b3707d60448b110c32",
+      "merge_base_with_inspected_main": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
+      "state": "local_draft_not_published",
+      "source_state": "staged_changes",
+      "staged_files": [
+        "crates/openshell-server/src/grpc/policy.rs",
+        "crates/openshell-server/src/grpc/policy/endpoint_status.rs"
+      ],
+      "staged_diff_sha256": "38e2700a4449f16a0be33675ba08d215f98cc3770152d250acf70328e8a5a4b3",
+      "working_tree_diff_sha256": "c4af23572f838fab1dbc2cda268579fd0cdd1f6ed3b02bf5224636ba802d2c42",
+      "related_upstream": [],
+      "reconciliation": "This worktree also has two staged endpoint-policy corrections. Preserve and include them in the final scoped implementation; the committed HEAD alone does not contain them."
+    },
+    {
+      "draft_id": "05-restart-policy-inputs",
+      "title": "feat(compute): bind the admitted policy to each launch generation",
+      "worktree_name": "restart-policy-inputs",
+      "branch": "feat/restart-policy-inputs/shiju-nv",
+      "head": "415215239b93051b9bfd3e017d692d7add611222",
+      "merge_base_with_inspected_main": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
+      "state": "local_draft_not_published",
+      "source_state": "clean",
+      "staged_files": [],
+      "staged_diff_sha256": null,
+      "working_tree_diff_sha256": "1b287716fae56f0a6e97c52166e2e5baa926ee541d6a3c8843947057e6562d66",
+      "related_upstream": [
+        4735
+      ],
+      "reconciliation": "Reconcile with frozen policy in PR #4735 before publication. Frozen sandboxes must retain their creation snapshot and digest on start/retry/recovery and reject policy mutation; only live sandboxes may capture a new admitted policy. Combined frozen/live verification is still required."
+    },
+    {
+      "draft_id": "06-attachment-error-status",
+      "title": "fix(supervisor): report bounded isolation backend startup failures",
+      "worktree_name": "attachment-error-status",
+      "branch": "fix/attachment-error-status/shiju-nv",
+      "head": "ebad0e3d8e5f117a09e30ec0d1e25a9240a9e51c",
+      "merge_base_with_inspected_main": "d22394370d2d8b27859ffa772cac3aaaa79feb2c",
+      "state": "local_draft_not_published",
+      "source_state": "clean",
+      "staged_files": [],
+      "staged_diff_sha256": null,
+      "working_tree_diff_sha256": "cc9fea60f5a4f4e8b12a891eeba7203c1eafbf5cb0730c95efd614c4e51bd516",
+      "related_upstream": [
+        4791
+      ],
+      "reconciliation": "This is a bounded Build/Attach/Confirm follow-up to PR #4791, not a replacement. The local history includes a parent Attach-refusal commit; rebase onto the landed parent without duplicating it."
+    },
+    {
+      "draft_id": "07-protobuf-config-integers",
+      "title": "fix(core): preserve integers in typed protobuf configuration",
+      "worktree_name": "typed-driver-config",
+      "branch": "fix/typed-driver-config/shiju-nv",
+      "head": "2876edb6df579051eec01d97d63a120313692260",
+      "merge_base_with_inspected_main": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
+      "state": "local_draft_not_published",
+      "source_state": "clean",
+      "staged_files": [],
+      "staged_diff_sha256": null,
+      "working_tree_diff_sha256": "1630e2fbddd48d1515639d9cf3eaaa1ca9783051a2f1bcfb3aa40fd641cbb642",
+      "related_upstream": [],
+      "reconciliation": "Keep the typed conversion fix separate from unrelated forwarding behavior; shared protobuf configuration is used by all compute-driver factories."
+    },
+    {
+      "draft_id": "08-forward-target-preflight",
+      "title": "fix(forward): validate TCP targets before opening local listeners",
+      "worktree_name": "forward-target-preflight",
+      "branch": "fix/forward-target-preflight/shiju-nv",
+      "head": "3a8045e6c2f04db7dd9f9fbefa2f4dc258288453",
+      "merge_base_with_inspected_main": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
+      "state": "local_draft_not_published",
+      "source_state": "clean",
+      "staged_files": [],
+      "staged_diff_sha256": null,
+      "working_tree_diff_sha256": "8cc96740507789a3dcd8c4c7116915aa604cb8cc5e707f2bb1795f6fa4a8e184",
+      "related_upstream": [],
+      "reconciliation": "Keep client-side TCP-target preflight separate from the generic ingress envelope and from the HTTP/WebSocket service-exposure design."
+    }
+  ],
+  "patches": [
+    {
+      "file": "0001-native-proxy-listeners.patch",
+      "sha256": "ccf952899b66148a8db9327d10d47b49efa21cfb721f7476ebd510e2fa74b2e4",
+      "sources": [
+        "pr:4806"
+      ],
+      "remove_when": "The pin contains and validates the reserved listener and per-connection identity implementation."
+    },
+    {
+      "file": "0002-shared-compute-contracts.patch",
+      "sha256": "f8261d963127782fd29af0da0d003b1756116cb1147b404f0c34b1e2d4df2a59",
+      "sources": [
+        "pr:4791",
+        "local:02-port-admission",
+        "local:03-resource-enforcement",
+        "local:04-backend-filesystem-baseline",
+        "local:05-restart-policy-inputs",
+        "local:06-attachment-error-status",
+        "local:07-protobuf-config-integers",
+        "local:08-forward-target-preflight"
+      ],
+      "remove_when": "Every included contract and composition correction is in the pin, with combined schema identity, client/gateway compatibility and installed qualification validated."
+    },
+    {
+      "file": "0003-source-version-metadata.patch",
+      "sha256": "6f8f31139130a92000790021d1861e63fe2fd3957f936f10ac450214f2e07430",
+      "sources": [
+        "pr:3844"
+      ],
+      "remove_when": "The pin includes the source-root ownership guard and preserves regular/linked-worktree metadata and source-archive package-version fallback."
+    }
+  ],
+  "runtime_changed": false,
+  "pin_advanced": false,
+  "publication_note": "Local proposal bodies and review evidence remain private workspace artifacts. This snapshot neither publishes them nor makes current-main compatibility or fresh runtime-test claims."
+}

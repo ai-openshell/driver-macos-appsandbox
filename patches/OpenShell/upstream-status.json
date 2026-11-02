@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "checked_at": "2026-11-01T01:14:21+05:30",
+  "checked_at": "2026-11-02T19:01:55+05:30",
   "repository": "NVIDIA/OpenShell",
   "driver_pin": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
   "inspected_upstream_main": "42671c2dd2c02b744850e0bda72b99d5509969c1",
@@ -37,7 +37,7 @@
       "url": "https://github.com/NVIDIA/OpenShell/pull/4791",
       "state": "open",
       "merged_at": null,
-      "head": "068509f756815a7c764953326fe94b2b89345259",
+      "head": "dc584695a2877c6c637dc907e8240e627d987b91",
       "head_ref": "fix/4739-attach-refusal-report/shiju-nv",
       "base_ref": "main",
       "coverage": "direct"
@@ -70,7 +70,7 @@
       "url": "https://github.com/NVIDIA/OpenShell/pull/4735",
       "state": "open",
       "merged_at": null,
-      "head": "00a410d680b46c2115a53a9f57afcccea9ce8f5c",
+      "head": "899e88467e545f92241b43c08b7bb3320d6243ba",
       "head_ref": "feat/frozen-sandbox-policy/shiju-nv",
       "base_ref": "main",
       "coverage": "partial_or_reconciliation"
@@ -90,120 +90,208 @@
   "local_proposals": [
     {
       "draft_id": "02-port-admission",
-      "title": "feat(compute): admit forwarded service ports before provisioning",
+      "title": "feat(compute)!: admit service ports before provisioning",
       "worktree_name": "port-admission",
-      "branch": "feat/port-admission/shiju-nv",
-      "head": "9a327658c3674c1d7c89d23ce100db52d33d24a2",
-      "merge_base_with_inspected_main": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
-      "state": "local_draft_not_published",
-      "source_state": "clean",
+      "branch": "feat/5110-service-port-admission/shiju-nv",
+      "head": "441d22c996ec42d085f980218ccd7df9a3650f06",
+      "merge_base_with_inspected_main": "42671c2dd2c02b744850e0bda72b99d5509969c1",
+      "state": "pushed_branch_local_pr_draft",
+      "source_state": "committed_clean",
       "staged_files": [],
-      "staged_diff_sha256": null,
-      "working_tree_diff_sha256": "4fdd76dd9c16e4319f4a3d86ff58e840d14aab00884d58d9f3dc87a60caac876",
+      "staged_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "working_tree_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "related_upstream": [
         4310,
         4267
       ],
-      "reconciliation": "Coordinate the declared-service portion with service exposure (#4310 / RFC 0017). The RFC explicitly leaves CLI forwarding outside its scope, so retain the missing control-plane admission contract rather than claiming the RFC implements it."
+      "reconciliation": "Coordinate the declared-service portion with service exposure (#4310 / RFC 0017). The RFC explicitly leaves CLI forwarding outside its scope, so retain the missing control-plane admission contract rather than claiming the RFC implements it.",
+      "original_source": {
+        "branch": "feat/port-admission/shiju-nv",
+        "head": "9a327658c3674c1d7c89d23ce100db52d33d24a2",
+        "merge_base": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97"
+      },
+      "issue_number": 5110,
+      "issue_url": "https://github.com/NVIDIA/OpenShell/issues/5110",
+      "candidate_tree": "fdbe014b46f8945dc6384a85fccf37fc633d227c",
+      "signed_commit_pending": false,
+      "push_pending": false,
+      "signature_verified": true,
+      "remote_sha_verified": true,
+      "source_url": "https://github.com/shiju-nv/OpenShell/tree/feat/5110-service-port-admission/shiju-nv"
     },
     {
       "draft_id": "03-resource-enforcement",
-      "title": "feat(compute): distinguish hard resource limits from sampled budgets",
+      "title": "feat(compute)!: distinguish hard limits from sampled budgets",
       "worktree_name": "resource-enforcement",
-      "branch": "feat/resource-enforcement/shiju-nv",
-      "head": "c2dc9c41c59a01f325ae935d902aac35b1602d2e",
-      "merge_base_with_inspected_main": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
-      "state": "local_draft_not_published",
-      "source_state": "clean",
+      "branch": "feat/5111-resource-enforcement/shiju-nv",
+      "head": "9f85846aaa74948b3bb04aaf34658153804c6565",
+      "merge_base_with_inspected_main": "42671c2dd2c02b744850e0bda72b99d5509969c1",
+      "state": "pushed_branch_local_pr_draft",
+      "source_state": "committed_clean",
       "staged_files": [],
-      "staged_diff_sha256": null,
-      "working_tree_diff_sha256": "3f6add33c69b320039662d3ee62b7ca664e6f8c2482f0484f80374026c6b074b",
+      "staged_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "working_tree_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "related_upstream": [
         3012
       ],
-      "reconciliation": "Extend the typed resource shape from PR #3012. Reconcile this branch's overlapping resource/protobuf changes before publication; do not publish a competing typed-requirements model. Enforcement kind/scope, sampled budgets and acknowledgement checks are the additional scope."
+      "reconciliation": "Extend the typed resource shape from PR #3012. Reconcile this branch's overlapping resource/protobuf changes before publication; do not publish a competing typed-requirements model. Enforcement kind/scope, sampled budgets and acknowledgement checks are the additional scope.",
+      "original_source": {
+        "branch": "feat/resource-enforcement/shiju-nv",
+        "head": "c2dc9c41c59a01f325ae935d902aac35b1602d2e",
+        "merge_base": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97"
+      },
+      "issue_number": 5111,
+      "issue_url": "https://github.com/NVIDIA/OpenShell/issues/5111",
+      "candidate_tree": "ffc64cd8d2180a974ae67c98a1eeac5e7923f133",
+      "signed_commit_pending": false,
+      "push_pending": false,
+      "signature_verified": true,
+      "remote_sha_verified": true,
+      "source_url": "https://github.com/shiju-nv/OpenShell/tree/feat/5111-resource-enforcement/shiju-nv"
     },
     {
       "draft_id": "04-backend-filesystem-baseline",
       "title": "feat(policy): admit backend filesystem prerequisites before launch",
       "worktree_name": "backend-filesystem-baseline",
-      "branch": "feat/backend-filesystem-baseline/shiju-nv",
-      "head": "0701fc3b1e435a5d3dc775b3707d60448b110c32",
-      "merge_base_with_inspected_main": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
-      "state": "local_draft_not_published",
-      "source_state": "staged_changes",
-      "staged_files": [
-        "crates/openshell-server/src/grpc/policy.rs",
-        "crates/openshell-server/src/grpc/policy/endpoint_status.rs"
-      ],
-      "staged_diff_sha256": "38e2700a4449f16a0be33675ba08d215f98cc3770152d250acf70328e8a5a4b3",
-      "working_tree_diff_sha256": "c4af23572f838fab1dbc2cda268579fd0cdd1f6ed3b02bf5224636ba802d2c42",
+      "branch": "feat/5108-backend-filesystem-baseline/shiju-nv",
+      "head": "a2fd33824b9f4ad3f046385d0134d49f0409da38",
+      "merge_base_with_inspected_main": "42671c2dd2c02b744850e0bda72b99d5509969c1",
+      "state": "pushed_branch_local_pr_draft",
+      "source_state": "committed_clean",
+      "staged_files": [],
+      "staged_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "working_tree_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "related_upstream": [],
-      "reconciliation": "This worktree also has two staged endpoint-policy corrections. Preserve and include them in the final scoped implementation; the committed HEAD alone does not contain them."
+      "reconciliation": "The signed implementation includes both original endpoint-policy corrections. One provider snapshot and enriched policy identity are retained across create, configuration delivery and endpoint evidence.",
+      "original_source": {
+        "branch": "feat/backend-filesystem-baseline/shiju-nv",
+        "head": "0701fc3b1e435a5d3dc775b3707d60448b110c32",
+        "merge_base": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97"
+      },
+      "issue_number": 5108,
+      "issue_url": "https://github.com/NVIDIA/OpenShell/issues/5108",
+      "candidate_tree": "709e3579bb8c2687aaf06caf004f9679a05177c9",
+      "signed_commit_pending": false,
+      "push_pending": false,
+      "signature_verified": true,
+      "remote_sha_verified": true,
+      "source_url": "https://github.com/shiju-nv/OpenShell/tree/feat/5108-backend-filesystem-baseline/shiju-nv"
     },
     {
       "draft_id": "05-restart-policy-inputs",
-      "title": "feat(compute): bind the admitted policy to each launch generation",
+      "title": "feat(compute)!: bind admitted policy to launch generations",
       "worktree_name": "restart-policy-inputs",
-      "branch": "feat/restart-policy-inputs/shiju-nv",
-      "head": "415215239b93051b9bfd3e017d692d7add611222",
-      "merge_base_with_inspected_main": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
-      "state": "local_draft_not_published",
-      "source_state": "clean",
+      "branch": "feat/5109-generation-launch-policy/shiju-nv",
+      "head": "e0723be70c5239c626bb210c668191738ca9537a",
+      "merge_base_with_inspected_main": "42671c2dd2c02b744850e0bda72b99d5509969c1",
+      "state": "pushed_branch_local_pr_draft",
+      "source_state": "committed_clean",
       "staged_files": [],
-      "staged_diff_sha256": null,
-      "working_tree_diff_sha256": "1b287716fae56f0a6e97c52166e2e5baa926ee541d6a3c8843947057e6562d66",
+      "staged_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "working_tree_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "related_upstream": [
         4735
       ],
-      "reconciliation": "Reconcile with frozen policy in PR #4735 before publication. Frozen sandboxes must retain their creation snapshot and digest on start/retry/recovery and reject policy mutation; only live sandboxes may capture a new admitted policy. Combined frozen/live verification is still required."
+      "reconciliation": "The branch is based on corrected frozen-policy PR #4735. Joint live/frozen start, retry, recovery and automatic-generation checks pass. Frozen snapshots remain immutable; release and installed-runtime qualification are separate.",
+      "original_source": {
+        "branch": "feat/restart-policy-inputs/shiju-nv",
+        "head": "415215239b93051b9bfd3e017d692d7add611222",
+        "merge_base": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97"
+      },
+      "issue_number": 5109,
+      "issue_url": "https://github.com/NVIDIA/OpenShell/issues/5109",
+      "candidate_tree": "65cb53e880ee5b0d0290a93b16630d4c9415e5b1",
+      "signed_commit_pending": false,
+      "push_pending": false,
+      "signature_verified": true,
+      "remote_sha_verified": true,
+      "source_url": "https://github.com/shiju-nv/OpenShell/tree/feat/5109-generation-launch-policy/shiju-nv"
     },
     {
       "draft_id": "06-attachment-error-status",
-      "title": "fix(supervisor): report bounded isolation backend startup failures",
+      "title": "fix(supervisor): report bounded backend startup failures",
       "worktree_name": "attachment-error-status",
-      "branch": "fix/attachment-error-status/shiju-nv",
-      "head": "ebad0e3d8e5f117a09e30ec0d1e25a9240a9e51c",
-      "merge_base_with_inspected_main": "d22394370d2d8b27859ffa772cac3aaaa79feb2c",
-      "state": "local_draft_not_published",
-      "source_state": "clean",
+      "branch": "fix/5107-bounded-backend-startup-status/shiju-nv",
+      "head": "4c8fa9d1055b2278ea18af1ff0467a8d150ec9b2",
+      "merge_base_with_inspected_main": "42671c2dd2c02b744850e0bda72b99d5509969c1",
+      "state": "pushed_branch_local_pr_draft",
+      "source_state": "committed_clean",
       "staged_files": [],
-      "staged_diff_sha256": null,
-      "working_tree_diff_sha256": "cc9fea60f5a4f4e8b12a891eeba7203c1eafbf5cb0730c95efd614c4e51bd516",
+      "staged_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "working_tree_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "related_upstream": [
         4791
       ],
-      "reconciliation": "This is a bounded Build/Attach/Confirm follow-up to PR #4791, not a replacement. The local history includes a parent Attach-refusal commit; rebase onto the landed parent without duplicating it."
+      "reconciliation": "This is a bounded Build/Attach/Confirm follow-up to PR #4791, not a replacement. The local history includes a parent Attach-refusal commit; rebase onto the landed parent without duplicating it.",
+      "original_source": {
+        "branch": "fix/attachment-error-status/shiju-nv",
+        "head": "ebad0e3d8e5f117a09e30ec0d1e25a9240a9e51c",
+        "merge_base": "d22394370d2d8b27859ffa772cac3aaaa79feb2c"
+      },
+      "issue_number": 5107,
+      "issue_url": "https://github.com/NVIDIA/OpenShell/issues/5107",
+      "candidate_tree": "272e5e1700efc27db8ccecb487b6705bee647a1c",
+      "signed_commit_pending": false,
+      "push_pending": false,
+      "signature_verified": true,
+      "remote_sha_verified": true,
+      "source_url": "https://github.com/shiju-nv/OpenShell/tree/fix/5107-bounded-backend-startup-status/shiju-nv"
     },
     {
       "draft_id": "07-protobuf-config-integers",
-      "title": "fix(core): preserve integers in typed protobuf configuration",
+      "title": "fix(compute): preserve protobuf configuration integers",
       "worktree_name": "typed-driver-config",
-      "branch": "fix/typed-driver-config/shiju-nv",
-      "head": "2876edb6df579051eec01d97d63a120313692260",
-      "merge_base_with_inspected_main": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
-      "state": "local_draft_not_published",
-      "source_state": "clean",
+      "branch": "fix/5106-protobuf-config-integers/shiju-nv",
+      "head": "50d3a86f1e8e5d67a04ad2f3eadb88e6240c0d3a",
+      "merge_base_with_inspected_main": "42671c2dd2c02b744850e0bda72b99d5509969c1",
+      "state": "pushed_branch_local_pr_draft",
+      "source_state": "committed_clean",
       "staged_files": [],
-      "staged_diff_sha256": null,
-      "working_tree_diff_sha256": "1630e2fbddd48d1515639d9cf3eaaa1ca9783051a2f1bcfb3aa40fd641cbb642",
+      "staged_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "working_tree_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "related_upstream": [],
-      "reconciliation": "Keep the typed conversion fix separate from unrelated forwarding behavior; shared protobuf configuration is used by all compute-driver factories."
+      "reconciliation": "Keep the typed conversion fix separate from unrelated forwarding behavior; shared protobuf configuration is used by all compute-driver factories.",
+      "original_source": {
+        "branch": "fix/typed-driver-config/shiju-nv",
+        "head": "2876edb6df579051eec01d97d63a120313692260",
+        "merge_base": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97"
+      },
+      "issue_number": 5106,
+      "issue_url": "https://github.com/NVIDIA/OpenShell/issues/5106",
+      "candidate_tree": "3684129578ff5ddb30acd03abab27898dc19bb86",
+      "signed_commit_pending": false,
+      "push_pending": false,
+      "signature_verified": true,
+      "remote_sha_verified": true,
+      "source_url": "https://github.com/shiju-nv/OpenShell/tree/fix/5106-protobuf-config-integers/shiju-nv"
     },
     {
       "draft_id": "08-forward-target-preflight",
-      "title": "fix(forward): validate TCP targets before opening local listeners",
+      "title": "fix(forward): reject invalid TCP targets before local bind",
       "worktree_name": "forward-target-preflight",
-      "branch": "fix/forward-target-preflight/shiju-nv",
-      "head": "3a8045e6c2f04db7dd9f9fbefa2f4dc258288453",
-      "merge_base_with_inspected_main": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
-      "state": "local_draft_not_published",
-      "source_state": "clean",
+      "branch": "fix/5112-forward-target-preflight/shiju-nv",
+      "head": "439c081ef64a0ce9d1dc43fd3bed1800ae5d1640",
+      "merge_base_with_inspected_main": "42671c2dd2c02b744850e0bda72b99d5509969c1",
+      "state": "pushed_branch_local_pr_draft",
+      "source_state": "committed_clean",
       "staged_files": [],
-      "staged_diff_sha256": null,
-      "working_tree_diff_sha256": "8cc96740507789a3dcd8c4c7116915aa604cb8cc5e707f2bb1795f6fa4a8e184",
+      "staged_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "working_tree_diff_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "related_upstream": [],
-      "reconciliation": "Keep client-side TCP-target preflight separate from the generic ingress envelope and from the HTTP/WebSocket service-exposure design."
+      "reconciliation": "Keep client-side TCP-target preflight separate from the generic ingress envelope and from the HTTP/WebSocket service-exposure design.",
+      "original_source": {
+        "branch": "fix/forward-target-preflight/shiju-nv",
+        "head": "3a8045e6c2f04db7dd9f9fbefa2f4dc258288453",
+        "merge_base": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97"
+      },
+      "issue_number": 5112,
+      "issue_url": "https://github.com/NVIDIA/OpenShell/issues/5112",
+      "candidate_tree": "f6d242795789cef6e45521bc1fc45a614fbf7f13",
+      "signed_commit_pending": false,
+      "push_pending": false,
+      "signature_verified": true,
+      "remote_sha_verified": true,
+      "source_url": "https://github.com/shiju-nv/OpenShell/tree/fix/5112-forward-target-preflight/shiju-nv"
     }
   ],
   "patches": [
@@ -220,13 +308,13 @@
       "sha256": "f8261d963127782fd29af0da0d003b1756116cb1147b404f0c34b1e2d4df2a59",
       "sources": [
         "pr:4791",
-        "local:02-port-admission",
-        "local:03-resource-enforcement",
-        "local:04-backend-filesystem-baseline",
-        "local:05-restart-policy-inputs",
-        "local:06-attachment-error-status",
-        "local:07-protobuf-config-integers",
-        "local:08-forward-target-preflight"
+        "issue:5110",
+        "issue:5111",
+        "issue:5108",
+        "issue:5109",
+        "issue:5107",
+        "issue:5106",
+        "issue:5112"
       ],
       "remove_when": "Every included contract and composition correction is in the pin, with combined schema identity, client/gateway compatibility and installed qualification validated."
     },
@@ -241,5 +329,45 @@
   ],
   "runtime_changed": false,
   "pin_advanced": false,
-  "publication_note": "Local proposal bodies and review evidence remain private workspace artifacts. This snapshot neither publishes them nor makes current-main compatibility or fresh runtime-test claims."
+  "publication_note": "All scoped issues exist under OpenShell #5114. The seven additional issue branches and corrections to existing PR #4791 and prerequisite PR #4735 are signed and pushed. Local PR drafts and review evidence remain private; no PRs were created. The driver pin and patch bytes remain unchanged.",
+  "parent_issue": {
+    "number": 5114,
+    "url": "https://github.com/NVIDIA/OpenShell/issues/5114",
+    "subissues": [
+      4804,
+      4739,
+      5106,
+      5107,
+      5108,
+      5109,
+      5110,
+      5111,
+      5112,
+      4186
+    ]
+  },
+  "verification": {
+    "independent_source_review": "passed for all scoped candidates; named corrections verified",
+    "focused_checks": "passed for all scoped candidates; combined integration qualification is recorded separately",
+    "installed_runtime_qualification": false,
+    "combined_qualification": "passed native lifecycle/frozen/SDK checks, strict affected-package Clippy, measured schema inventory and Go/TypeScript/Python contracts; both independent review gates pass"
+  },
+  "release_train": {
+    "target": "next minor OpenShell release",
+    "patch_backport": false,
+    "maintainer_seed_and_qualification_required": true,
+    "release_as_override": false
+  },
+  "integration_candidate": {
+    "branch": "integration/5114-native-contracts/shiju-nv",
+    "worktree_name": "5114-native-contracts-integration",
+    "state": "signed_pushed_verified",
+    "signed_commit_pending": false,
+    "push_pending": false,
+    "head": "5db3b65812c6721f2bdf1576195859f33250c478",
+    "candidate_tree": "dd2aa9ab24678ede0197737e31840676b7538677",
+    "signature_verified": true,
+    "remote_sha_verified": true,
+    "source_url": "https://github.com/shiju-nv/OpenShell/tree/integration/5114-native-contracts/shiju-nv"
+  }
 }

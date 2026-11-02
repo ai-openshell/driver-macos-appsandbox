@@ -90,10 +90,10 @@ git clone https://github.com/NVIDIA/OpenShell ../OpenShell
 From a release, download with `gh` or `curl`, because a browser quarantines the files. Then check the checksum and where the files came from:
 
 ```bash
-gh release download v0.1.0 --repo NVIDIA-dev/openshell-driver-appsandbox
+gh release download v0.1.0 --repo ai-openshell/driver-macos-appsandbox
 shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz.sha256
-gh attestation verify openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz --repo NVIDIA-dev/openshell-driver-appsandbox
-gh attestation verify helper-admin.sh --repo NVIDIA-dev/openshell-driver-appsandbox
+gh attestation verify openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz --repo ai-openshell/driver-macos-appsandbox
+gh attestation verify helper-admin.sh --repo ai-openshell/driver-macos-appsandbox
 tar -xzf openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz
 ```
 

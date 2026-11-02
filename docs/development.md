@@ -34,10 +34,31 @@ The strict deny rules layer onto Apple's base profile, `/System/Library/Sandbox/
 
 A release admits only the majors in `SUPPORTED_MACOS_MAJORS` in `src/descriptor.rs`, now 26. A major joins that list only after a recorded passing lifecycle run on a Mac with SIP on and a reviewed line for it in `ci/reviewed-application-sb.txt`. Until then it stays behind the `unqualified-macos-majors` feature, which only the e2e workflow enables.
 
+## Build from Source
+
+Release users do not need a compiler or source checkout. For development, install Command Line Tools, uv, Z3 (`brew install z3`) and Rust 1.95.0 through rustup. Use a dedicated build directory with enough free space.
+
+```bash
+git clone https://github.com/NVIDIA/OpenShell ../OpenShell
+./scripts/build-driver.sh --local-repo ../OpenShell --target-dir "$PWD/target" --release
+./build-runner.sh --runtime-dir "$PWD/target/release" --output-dir "$PWD/build/candidate"
+Z3_SYS_Z3_HEADER="$(brew --prefix z3)/include/z3.h" Z3_LIBRARY_PATH_OVERRIDE="$(brew --prefix z3)/lib" \
+  cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell-native/Cargo.toml \
+  --target-dir "$PWD/target/openshell" -p openshell-cli -p openshell-gateway
+```
+
+Preparation extracts `UPSTREAM_REVISION` into `.upstream/OpenShell`, verifies its source inventory and derives `.upstream/OpenShell-native` with every tracked patch. Both the driver and OpenShell tools must use that exact derived source. The source-built gateway uses the installed Homebrew Z3 library. Binary release packaging copies and relocates that library instead.
+
 ## Releases
 
-Pushing a tag `v<version>` that matches `Cargo.toml` runs `release.yml`. Like OpenShell's release workflow, it publishes ad hoc signed macOS binaries with SHA-256 checksums and GitHub build provenance attestations, and needs no signing secrets.
+The first binary alpha uses `v0.1.0-alpha.1`. A tag must equal `v` plus the driver version in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or non-arm64 build host before building.
 
-The workflow builds the candidate as `build-runner.sh` does and attests the tarball and `helper-admin.sh`. It uploads a draft release with the tarball and its SHA-256, the manifest SHA-256, and `helper-admin.sh` with its SHA-256. The release notes list both SHA-256 values.
+A manual `Release` workflow run builds a review artifact without creating a tag or GitHub release. It builds the driver/runtime and matched OpenShell CLI/gateway from the same verified pinned-plus-patches source, checks that the published compatibility snapshot has exactly that source inventory, bundles Z3 and its license, and records the source and lockfile identities. The privileged installation manifest remains unchanged inside `installation/`; tools, libraries, setup scripts, deploy templates and licenses live beside it.
 
-`scripts/sign-and-notarize.sh` signs a candidate with a Developer ID, the hardened runtime and a secure timestamp, and notarizes it. No release uses it yet. A Developer ID signature would let a Full Disk Access grant survive upgrades. Before a release uses it, check that notarization accepts the private `com.apple.security.temporary-exception.sbpl` entitlement in `strict-runner-entitlements.plist`, and that the hardened runtime leaves the probe results unchanged.
+Packaging checks every Mach-O architecture, ad hoc signature and dynamic dependency. The extracted archive is checked again, relocated and smoked with a system-only PATH using CLI/gateway version output, driver help and gateway certificate generation. This is packaging verification, not installed sandbox lifecycle qualification.
+
+GitHub artifact attestation remains mandatory. [Private repositories require GitHub Enterprise Cloud](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) for this feature; an entitlement failure fails the workflow. The review archive is still uploaded for inspection, but no draft release is created on an attestation failure. Do not replace provenance verification with an unannounced fallback.
+
+A matching tag runs the same build and creates a draft prerelease with the complete tarball, checksum, installation-manifest digest, helper-admin script/digest and build-specific FDA profile. Verify the uploaded assets and attestations before publishing that draft. The release is ad hoc signed and not notarized; administrator installation, Full Disk Access and macOS26 host qualification remain required.
+
+`scripts/sign-and-notarize.sh` is the separate Developer ID path. No release uses it yet. Before adopting it, validate that notarization accepts the private SBPL entitlement and that the hardened runtime preserves the qualification results.

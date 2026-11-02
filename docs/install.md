@@ -6,15 +6,17 @@ This page explains what each [quick start](../README.md#quick-start) step does.
 
 ## Get a candidate
 
-`build-driver.sh` first runs `prepare-upstream.sh`. That script extracts the pinned commit into `.upstream/OpenShell` and checks its snapshot digest. It never fetches, and it refuses to overwrite a snapshot that differs. The supervisor links a separate derived tree, `.upstream/OpenShell-native`, with the tracked patches in `patches/OpenShell`. The base remains unchanged; `prepare-native-upstream.py` verifies both trees and refuses unexpected edits. `build-runner.sh` then compiles the runner and assurance probes, signs everything ad hoc and prints the candidate's manifest SHA-256.
+A complete release includes the driver installation under `installation/`, the matched OpenShell CLI and gateway under `bin/`, a bundled Z3 library, setup scripts and deploy templates. No Rust, uv, Homebrew or source checkout is needed to install it. Keep the extracted directory at a stable path because the gateway LaunchAgent records its executable path.
 
-The gateway and CLI must use the same derived `.upstream/OpenShell-native` source, because the supervisor, the gateway and the compute driver speak protocols that change between OpenShell commits. The quick start builds them from the verified derived snapshot. When you change `UPSTREAM_REVISION` in an existing checkout, run `cargo clean` first: `git archive` gives the extracted files the commit's time, which can be older than the previous build, so Cargo would reuse stale upstream crates.
+Verify the archive against its `.sha256` file, then use `gh attestation verify` to verify that this repository's release workflow produced it. After extraction, `shasum -a 256 -c release-files-sha256.txt` checks the complete outer bundle. The separate `installation/artifacts-sha256.txt` is the fixed-format manifest used by the root installer. Its reviewed SHA-256 is listed in the release notes; pass `installation/` as `--artifacts-dir`.
 
-Releases are ad hoc signed, like OpenShell's macOS binaries, so you check where they came from instead of a Developer ID signature. `shasum -c` checks the tarball against its `.sha256` file. `gh attestation verify` proves that this repository's release workflow built the file from a tagged commit.
+The binaries are ad hoc signed, without Developer ID signing or notarization. The release's `source-manifest.json` identifies the driver commit, immutable compatible OpenShell commit, base pin, every patch digest and the complete derived source inventory. Keep the bundled CLI and gateway paired with the driver; an upstream release or rolling development build can use a different protocol.
+
+For source builds, follow [Build from Source](development.md#build-from-source). Preparation preserves the pristine pin separately from the patched dependency and refuses unexpected changes to either snapshot. Changing the pin requires a fresh build directory and compatibility validation.
 
 ## Prepare
 
-`setup-operator.sh prepare` generates gateway TLS with `openshell-gateway generate-certs`. It issues the helper its own supervisor client certificate, separate from your CLI certificate. It writes `gateway.toml`, `native-policy.yaml` and two LaunchAgent definitions under `~/Library/Application Support/OpenShellAppSandbox`, and registers the gateway `appsandbox` at `https://localhost:18780` with the CLI. It refuses if the state directory already exists.
+Run `scripts/setup-operator.sh prepare --cli-bin "$PWD/bin/openshell" --gateway-bin "$PWD/bin/openshell-gateway"` from the extracted bundle. It generates gateway TLS with `openshell-gateway generate-certs`. It issues the helper its own supervisor client certificate, separate from your CLI certificate. It writes `gateway.toml`, `native-policy.yaml` and two LaunchAgent definitions under `~/Library/Application Support/OpenShellAppSandbox`, and registers the gateway `appsandbox` at `https://localhost:18780` with the CLI. It refuses if the state directory already exists.
 
 Options:
 

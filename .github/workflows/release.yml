@@ -6,10 +6,11 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Review the complete binary bundle before creating a release tag.
+  workflow_dispatch:
 
 permissions:
   contents: write
-  # Build provenance attestations, as OpenShell's release workflow publishes.
   id-token: write
   attestations: write
   artifact-metadata: write
@@ -20,46 +21,81 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      RELEASE_NAME: openshell-driver-appsandbox-${{ github.ref_name }}-macos-arm64
+      OPENSHELL_COMPATIBILITY_COMMIT: 278093921ccd2103baa8cc3d7feab501507aa2a0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install uv
-        run: brew install uv
+      - name: Check architecture and release version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          test "$(uname -m)" = arm64
+          version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]
+          lock_version=$(grep -A1 '^name = "openshell-driver-appsandbox"$' Cargo.lock | tail -n 1 | cut -d '"' -f 2)
+          test "$lock_version" = "$version"
+          if [ "$REF_TYPE" = tag ]; then
+            test "$REF_NAME" = "v$version"
+          fi
+          echo "RELEASE_TAG=v$version" >> "$GITHUB_ENV"
+          echo "RELEASE_NAME=openshell-driver-appsandbox-v$version-macos-arm64" >> "$GITHUB_ENV"
+
+      - name: Install build dependencies
+        run: brew install uv z3
+
+      - name: Check release packaging contract
+        run: /usr/bin/python3 scripts/test-release-package.py
 
       - name: Install Rust 1.95.0
         run: rustup toolchain install 1.95.0 --profile minimal
 
-      - name: Fetch the pinned OpenShell commit
+      - name: Fetch pinned and compatible OpenShell source
         run: |
           git init -q "$RUNNER_TEMP/OpenShell"
           git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/NVIDIA/OpenShell "$(cat UPSTREAM_REVISION)"
+          git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/NVIDIA/OpenShell \
+            "$OPENSHELL_COMPATIBILITY_COMMIT"
+          test "$(git -C "$RUNNER_TEMP/OpenShell" rev-parse FETCH_HEAD)" = "$OPENSHELL_COMPATIBILITY_COMMIT"
 
       - name: Build the ad hoc installation candidate
         run: |
           ./scripts/build-driver.sh --local-repo "$RUNNER_TEMP/OpenShell" --target-dir "$CARGO_TARGET_DIR" --release
-          ./build-runner.sh --runtime-dir "$CARGO_TARGET_DIR/release" --output-dir "$RUNNER_TEMP/candidate"
+          ./build-runner.sh --runtime-dir "$CARGO_TARGET_DIR/release" --output-dir "$RUNNER_TEMP/installation"
 
-      # OpenShell ships ad hoc signed macOS binaries with checksums and
-      # attestations. scripts/sign-and-notarize.sh is the Developer ID path.
-      - name: Stage the candidate
+      - name: Build the matched OpenShell CLI and gateway
         run: |
-          mkdir "$RUNNER_TEMP/dist"
-          ditto "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/dist/$RELEASE_NAME"
+          z3=$(brew --prefix z3)
+          export Z3_SYS_Z3_HEADER="$z3/include/z3.h" Z3_LIBRARY_PATH_OVERRIDE="$z3/lib"
+          cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell-native/Cargo.toml \
+            --target-dir "$RUNNER_TEMP/openshell-target" -p openshell-cli -p openshell-gateway
 
-      - name: Package
-        working-directory: ${{ runner.temp }}/dist
+      - name: Package the complete release
+        id: package
         run: |
+          /usr/bin/python3 scripts/package-release.py build \
+            --installation-dir "$RUNNER_TEMP/installation" \
+            --openshell-bin-dir "$RUNNER_TEMP/openshell-target/release" \
+            --source-repo "$RUNNER_TEMP/OpenShell" \
+            --compatibility-commit "$OPENSHELL_COMPATIBILITY_COMMIT" \
+            --output-dir "$RUNNER_TEMP/dist/$RELEASE_NAME"
+          cd "$RUNNER_TEMP/dist"
           tar --no-mac-metadata -czf "$RELEASE_NAME.tar.gz" "$RELEASE_NAME"
-          shasum -a 256 "$RELEASE_NAME/artifacts-sha256.txt" | cut -c 1-64 > "$RELEASE_NAME.manifest-sha256"
           shasum -a 256 "$RELEASE_NAME.tar.gz" > "$RELEASE_NAME.tar.gz.sha256"
+          shasum -a 256 -c "$RELEASE_NAME.tar.gz.sha256"
+          shasum -a 256 "$RELEASE_NAME/installation/artifacts-sha256.txt" | cut -c 1-64 > "$RELEASE_NAME.manifest-sha256"
           cp "$GITHUB_WORKSPACE/scripts/helper-admin.sh" helper-admin.sh
           shasum -a 256 helper-admin.sh | cut -c 1-64 > helper-admin.sh.sha256
-          # An MDM privacy profile that grants this build's helper Full Disk Access.
-          "$GITHUB_WORKSPACE/scripts/fda-profile.sh" --helper "$RELEASE_NAME/appsandbox-helper" --output "$RELEASE_NAME.fda.mobileconfig"
+          "$GITHUB_WORKSPACE/scripts/fda-profile.sh" \
+            --helper "$RELEASE_NAME/installation/appsandbox-helper" --output "$RELEASE_NAME.fda.mobileconfig"
+          mkdir "$RUNNER_TEMP/extracted"
+          tar -xzf "$RELEASE_NAME.tar.gz" -C "$RUNNER_TEMP/extracted"
+          /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/package-release.py" verify "$RUNNER_TEMP/extracted/$RELEASE_NAME"
 
+      # Keep provenance mandatory. A private repository needs Enterprise Cloud;
+      # an entitlement failure must not silently become an unattested release.
       - name: Attest the release assets
         uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         with:
@@ -68,15 +104,30 @@ jobs:
             ${{ runner.temp }}/dist/helper-admin.sh
             ${{ runner.temp }}/dist/${{ env.RELEASE_NAME }}.fda.mobileconfig
 
-      # A draft lets a maintainer review the notes and assets before publishing.
-      - name: Upload to a draft GitHub release
+      - name: Upload the review bundle
+        if: always() && steps.package.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.RELEASE_NAME }}
+          path: |
+            ${{ runner.temp }}/dist/${{ env.RELEASE_NAME }}.tar.gz
+            ${{ runner.temp }}/dist/${{ env.RELEASE_NAME }}.tar.gz.sha256
+            ${{ runner.temp }}/dist/${{ env.RELEASE_NAME }}.manifest-sha256
+            ${{ runner.temp }}/dist/helper-admin.sh
+            ${{ runner.temp }}/dist/helper-admin.sh.sha256
+            ${{ runner.temp }}/dist/${{ env.RELEASE_NAME }}.fda.mobileconfig
+          if-no-files-found: error
+
+      # A manual run builds review artifacts; only a matching tag creates a draft.
+      - name: Upload to a draft prerelease
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         working-directory: ${{ runner.temp }}/dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --title "$GITHUB_REF_NAME" \
-            --notes "$(printf 'Installation manifest SHA-256: %s\nhelper-admin.sh SHA-256: %s\n\nAd hoc signed. Verify with: gh attestation verify FILE --repo %s\n' \
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft --prerelease --verify-tag \
+            --title "$RELEASE_TAG" \
+            --notes "$(printf 'Complete macOS 26 Apple silicon alpha bundle, including the matched OpenShell CLI and gateway.\n\nInstallation manifest SHA-256: %s\nhelper-admin.sh SHA-256: %s\n\nAd hoc signed; not notarized. Administrator installation, Full Disk Access and host qualification are required.\nVerify provenance with: gh attestation verify FILE --repo %s\n' \
               "$(cat "$RELEASE_NAME.manifest-sha256")" "$(cat helper-admin.sh.sha256)" "$GITHUB_REPOSITORY")" \
             "$RELEASE_NAME.tar.gz" "$RELEASE_NAME.tar.gz.sha256" "$RELEASE_NAME.manifest-sha256" \
             helper-admin.sh helper-admin.sh.sha256 "$RELEASE_NAME.fda.mobileconfig"

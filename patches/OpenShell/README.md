@@ -6,6 +6,12 @@ The [App Sandbox driver](https://github.com/ai-openshell/driver-macos-appsandbox
 
 Status checked on 2026-11-02 (Asia/Kolkata), against upstream `main` at `c92c2c7983b1307715f6a922366dd3759e41b35b`. [upstream-status.json](upstream-status.json) records verified published heads, dependencies, patch digests and removal conditions. This is a dated snapshot.
 
+## Current compatible source
+
+All three tracked patches are included in the complete compatible source at [27809392](https://github.com/NVIDIA/OpenShell/commit/278093921ccd2103baa8cc3d7feab501507aa2a0), published on [integration/appsandbox-v1alpha1/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-v1alpha1/shiju-nv). Its prepared file contents, modes and symlinks exactly match this driver's dependency snapshot.
+
+`UPSTREAM_REVISION` remains the unpatched base commit so preparation can apply the patches once. The newer contract integration below tracks future upstream adoption; it is not a drop-in replacement for the currently compatible source.
+
 ## Upstream coverage
 
 [OpenShell #5114](https://github.com/NVIDIA/OpenShell/issues/5114) tracks the complete admission and lifecycle work. Its ten scoped issues now have implementation PRs.

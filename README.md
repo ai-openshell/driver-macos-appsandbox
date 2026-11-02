@@ -2,11 +2,11 @@
 
 # OpenShell App Sandbox driver for macOS
 
-An out-of-tree [OpenShell](https://github.com/NVIDIA/OpenShell) compute driver that runs native macOS workloads in App Sandbox. Each sandbox runs under its own dedicated macOS account. You use it through the stock `openshell` CLI and `openshell-gateway`, built from the OpenShell commit in `UPSTREAM_REVISION`.
+An out-of-tree [OpenShell](https://github.com/NVIDIA/OpenShell) compute driver that runs native macOS workloads in App Sandbox. Each sandbox runs under its own dedicated macOS account. Use it through the matched `openshell` CLI and `openshell-gateway` included in the release.
 
 There's no VM and no Linux guest. Workloads are Mach-O processes on the host's Darwin kernel, so they can use Darwin APIs and Apple toolchains. App Sandbox shares that kernel and the platform services with the host, so it isn't a VM's kernel boundary.
 
-> **Alpha.** Expect breaking changes. It needs a patched OpenShell CLI and gateway built from source (see [patches](patches/OpenShell/README.md)), a root helper and Full Disk Access. Only one macOS build has run the lifecycle live, and nothing has had an independent security review. Read [Before you rely on this](docs/security-model.md#before-you-rely-on-this) and [validation](docs/parity.md#validation) before you evaluate it.
+> **Alpha.** Expect breaking changes. It uses a root helper and Full Disk Access. Keep its bundled OpenShell CLI and gateway together; rolling OpenShell builds are not interchangeable. Only one macOS build has run the lifecycle live, and nothing has had an independent security review. Read [Before you rely on this](docs/security-model.md#before-you-rely-on-this) and [validation](docs/parity.md#validation) before you evaluate it.
 
 ## How it works
 
@@ -67,55 +67,39 @@ Share OpenShell's protocol contracts and move generic fixes upstream. Extract a 
 
 - An Apple silicon Mac on macOS 26 with SIP on and a sealed system volume.
 - An administrator with `sudo` who can grant the helper [Full Disk Access](docs/install.md#full-disk-access) in System Settings, or an MDM privacy profile that grants it. Without it, no sandbox account can be deleted.
-- Command Line Tools (`xcode-select --install`), uv, and Z3 for building the gateway (`brew install z3`).
-- Rust 1.95.0 through rustup, as pinned in `rust-toolchain.toml`: `rustup toolchain install 1.95.0`. The build scripts never install a toolchain.
-- A Git clone of OpenShell that contains the commit in `UPSTREAM_REVISION`.
-- The `openshell` and `openshell-gateway` binaries built from the pinned commit and tracked patches, as in step 1, even when you install this driver from a release. No OpenShell release has the isolation backend protocol yet.
+- The GitHub CLI (`gh`), authenticated for this repository, to download and verify the release assets.
+- The complete release bundle from step 1. It includes the matching OpenShell CLI, gateway and Z3 library; Rust, uv, Homebrew and a source checkout are not required.
 - The Directory Services names `_osasb*` and UIDs and GIDs 62000..62999, reserved for the helper. No administrator, MDM or other root program may change them while the helper or its leases exist. A collision fails without repair.
 
-Qualification checks SIP, the sealed volume and Full Disk Access. Run every step as the operator from a checkout of this repository, unless it uses `sudo`.
+Qualification checks SIP, the sealed volume and Full Disk Access. Run each step as the operator from the extracted release directory, unless it uses `sudo`. Keep that directory at a stable path while the gateway runs.
 
-### 1. Get an installation candidate
+### 1. Download the complete release
 
-From source:
-
-```bash
-git clone https://github.com/NVIDIA/OpenShell ../OpenShell
-./scripts/build-driver.sh --local-repo ../OpenShell --target-dir "$PWD/target" --release
-./build-runner.sh --runtime-dir "$PWD/target/release" --output-dir "$PWD/build/candidate"
-```
-
-`build-runner.sh` prints the candidate's manifest SHA-256. Keep it for step 3.
-
-From a release, download with `gh` or `curl`, because a browser quarantines the files. Then check the checksum and where the files came from:
+Download with `gh` or `curl`, because a browser quarantines the files. Verify the archive checksum and build provenance before extracting it:
 
 ```bash
-gh release download v0.1.0 --repo ai-openshell/driver-macos-appsandbox
-shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz.sha256
-gh attestation verify openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz --repo ai-openshell/driver-macos-appsandbox
+gh release download v0.1.0-alpha.1 --repo ai-openshell/driver-macos-appsandbox \
+  --pattern '*.tar.gz' --pattern '*.tar.gz.sha256' \
+  --pattern '*.manifest-sha256' --pattern 'helper-admin.sh*'
+shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-alpha.1-macos-arm64.tar.gz.sha256
+gh attestation verify openshell-driver-appsandbox-v0.1.0-alpha.1-macos-arm64.tar.gz \
+  --repo ai-openshell/driver-macos-appsandbox
 gh attestation verify helper-admin.sh --repo ai-openshell/driver-macos-appsandbox
-tar -xzf openshell-driver-appsandbox-v0.1.0-macos-arm64.tar.gz
+tar -xzf openshell-driver-appsandbox-v0.1.0-alpha.1-macos-arm64.tar.gz
+cd openshell-driver-appsandbox-v0.1.0-alpha.1-macos-arm64
+shasum -a 256 -c release-files-sha256.txt
+export PATH="$PWD/bin:$PATH"
 ```
 
-The extracted directory is the candidate. The release notes list its manifest SHA-256 and the `helper-admin.sh` SHA-256. Check out this repository at the same tag for the scripts and `deploy/` templates. [Installation details](docs/install.md#get-a-candidate) explains what the build and the checks do.
+The bundle contains `bin/openshell`, `bin/openshell-gateway`, their Z3 library, setup scripts and deploy templates. `installation/` contains the signed helper, driver, supervisor and runner. The release notes list the installation manifest SHA-256 and helper-admin SHA-256 for step 3. The binaries are ad hoc signed and are not notarized.
 
-Either way, build the OpenShell CLI and gateway from the commit in `UPSTREAM_REVISION`. No OpenShell release has the isolation backend protocol yet, and the rolling `dev` build follows OpenShell's `main`, so neither matches the pinned commit. The release archive doesn't include them.
-
-```bash
-git clone https://github.com/NVIDIA/OpenShell ../OpenShell  # if you haven't already
-./scripts/prepare-upstream.sh --local-repo ../OpenShell
-Z3_SYS_Z3_HEADER="$(brew --prefix z3)/include/z3.h" Z3_LIBRARY_PATH_OVERRIDE="$(brew --prefix z3)/lib" \
-    cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell-native/Cargo.toml \
-    --target-dir "$PWD/target/openshell" -p openshell-cli -p openshell-gateway
-export PATH="$PWD/target/openshell/release:$PATH"
-```
-
-`prepare-upstream.sh` extracts the pinned commit into `.upstream/OpenShell` and checks its digest, or verifies the snapshot `build-driver.sh` already made. It also derives `.upstream/OpenShell-native` with the tracked patches; build the gateway and CLI from that tree. The gateway links Homebrew's `libz3`, so keep Z3 installed while it runs.
+`source-manifest.json` identifies the driver commit, the pinned OpenShell source and every tracked patch. The [patch directory](patches/OpenShell/README.md) contains all patches used by this driver. Complete compatible OpenShell source is published at [27809392](https://github.com/NVIDIA/OpenShell/commit/278093921ccd2103baa8cc3d7feab501507aa2a0) on [integration/appsandbox-v1alpha1/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-v1alpha1/shiju-nv). The newer OpenShell contract integration is review and adoption work; it is not a replacement for this release's matched source. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
 
 ### 2. Prepare the operator configuration
 
 ```bash
-./scripts/setup-operator.sh prepare
+./scripts/setup-operator.sh prepare \
+  --cli-bin "$PWD/bin/openshell" --gateway-bin "$PWD/bin/openshell-gateway"
 ```
 
 This creates the gateway TLS, the helper's client certificate, the gateway configuration and the LaunchAgent definitions under `~/Library/Application Support/OpenShellAppSandbox`. It registers the gateway `appsandbox` at `https://localhost:18780` with the CLI, then prints the step 3 commands with your paths filled in. See [installation details](docs/install.md#prepare) for its options.
@@ -130,7 +114,7 @@ sudo /usr/bin/install -d -o root -g wheel -m 0700 "$stage"
 sudo /usr/bin/install -o root -g wheel -m 0500 scripts/helper-admin.sh "$stage/"
 echo "HELPER_ADMIN_SHA256  $stage/helper-admin.sh" | sudo /usr/bin/shasum -a 256 -c
 sudo /bin/sh "$stage/helper-admin.sh" install \
-    --artifacts-dir CANDIDATE_DIR \
+    --artifacts-dir "$PWD/installation" \
     --expected-manifest-sha256 MANIFEST_SHA256 \
     --credentials-dir "$HOME/Library/Application Support/OpenShellAppSandbox/helper-credentials" \
     --operator-uid "$(id -u)" \

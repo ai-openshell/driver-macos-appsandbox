@@ -741,5 +741,19 @@
     "runtime_pass_claimed": false
   },
   "initial_pr_snapshot_observed_at_utc": "2026-11-02T14:10:13.304979+00:00",
-  "publication_verified_at": "2026-11-02T20:22:44.144866"
+  "publication_verified_at": "2026-11-02T20:22:44.144866",
+  "current_compatible_source": {
+    "repository": "NVIDIA/OpenShell",
+    "branch": "integration/appsandbox-v1alpha1/shiju-nv",
+    "head": "278093921ccd2103baa8cc3d7feab501507aa2a0",
+    "tree": "6c6c2fd26044eba9c174a13d09cdf10515bb1c68",
+    "url": "https://github.com/NVIDIA/OpenShell/commit/278093921ccd2103baa8cc3d7feab501507aa2a0",
+    "base_commit": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
+    "contains_exactly_all_three_tracked_patches": true,
+    "selected_archive_inventory_sha256": "1dd0d56903057e9c986cc71da17ffb489433dcbba82f45da3b06fe6421747ee8",
+    "signature_verified": true,
+    "remote_exact_head_verified": true,
+    "driver_pin_advanced": false,
+    "future_c92_contract_integration_drop_in_compatible": false
+  }
 }

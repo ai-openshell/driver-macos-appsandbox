@@ -2,54 +2,44 @@
 
 # OpenShell compatibility patches
 
-These are temporary backports for the exact commit in [UPSTREAM_REVISION](../../UPSTREAM_REVISION), currently `1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97`. The goal is to land their shared contracts in OpenShell, advance the pin and delete the covered patches. An open PR or a local draft does not replace an implementation in the pinned source.
+The [App Sandbox driver](https://github.com/ai-openshell/driver-macos-appsandbox) applies temporary backports to the exact commit in [UPSTREAM_REVISION](../../UPSTREAM_REVISION), currently `1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97`. Adopt the required OpenShell changes, validate the driver against that source, then advance the pin and remove the covered patches. An open PR does not replace code in the pinned source.
 
-Status checked on 2026-11-02 (Asia/Kolkata), against upstream `main` at `42671c2dd2c02b744850e0bda72b99d5509969c1`. [upstream-status.json](upstream-status.json) records published PR heads, reviewed local candidates, patch digests and removal conditions. It is a dated snapshot, not live PR status.
+Status checked on 2026-11-02 (Asia/Kolkata), against upstream `main` at `c92c2c7983b1307715f6a922366dd3759e41b35b`. [upstream-status.json](upstream-status.json) records verified published heads, dependencies, patch digests and removal conditions. This is a dated snapshot.
 
 ## Upstream coverage
 
-[OpenShell #5114](https://github.com/NVIDIA/OpenShell/issues/5114) tracks the complete admission and lifecycle work. All ten scoped issues below are linked as its sub-issues. Use these existing issues and PRs for upstream tracking.
+[OpenShell #5114](https://github.com/NVIDIA/OpenShell/issues/5114) tracks the complete admission and lifecycle work. Its ten scoped issues now have implementation PRs.
 
-| Backport | Contract | OpenShell tracking | Current coverage |
+| Backport | Contract | OpenShell tracking | Adoption coverage |
 |---|---|---|---|
-| `0001` | Prebound proxy listeners and per-connection executable identity | [#4804](https://github.com/NVIDIA/OpenShell/issues/4804), [PR #4806](https://github.com/NVIDIA/OpenShell/pull/4806) | Existing implementation PR; adopt its reviewed head. |
-| `0002` | Report denied backend Attach | [#4739](https://github.com/NVIDIA/OpenShell/issues/4739), [PR #4791](https://github.com/NVIDIA/OpenShell/pull/4791) | Existing PR; local corrections distinguish transport failures and acknowledge only a policy revision this startup created. |
-| `0002` | Preserve integers in typed driver configuration | [#5106](https://github.com/NVIDIA/OpenShell/issues/5106) | Reviewed local implementation and PR draft; no new PR created. |
-| `0002` | Bounded Build/Attach/Confirm startup status | [#5107](https://github.com/NVIDIA/OpenShell/issues/5107), following [PR #4791](https://github.com/NVIDIA/OpenShell/pull/4791) | Reviewed follow-up without the duplicate parent Attach fix. Only a denied Attach is a policy refusal. |
-| `0002` | Backend filesystem prerequisites and endpoint-policy identity | [#5108](https://github.com/NVIDIA/OpenShell/issues/5108) | Reviewed candidate includes both endpoint-policy corrections and one captured provider snapshot. |
-| `0002` | Generation-bound launch policy | [#5109](https://github.com/NVIDIA/OpenShell/issues/5109), based on frozen-policy [PR #4735](https://github.com/NVIDIA/OpenShell/pull/4735) | Live launches capture under the full mutation scope; retries and frozen sandboxes retain their admitted input. |
-| `0002` | Early ingress/service-port admission | [#5110](https://github.com/NVIDIA/OpenShell/issues/5110) | Includes service exposure and CLI/TUI/SDK preflight. Coordinate with [#4310](https://github.com/NVIDIA/OpenShell/issues/4310); merged [RFC #4267](https://github.com/NVIDIA/OpenShell/pull/4267) is design coverage. |
-| `0002` | Resource enforcement and explicit sampled budgets | [#5111](https://github.com/NVIDIA/OpenShell/issues/5111), coordinated with typed-resource [PR #3012](https://github.com/NVIDIA/OpenShell/pull/3012) | Keeps enforcement distinct from sampling. Sampled-budget tag4 leaves typed CPU2/memory3 available; adopting the separate typed migration must also preserve stored budgets. |
-| `0002` | TCP target validation before local listeners | [#5112](https://github.com/NVIDIA/OpenShell/issues/5112) | Reviewed client fix, separate from ingress admission. |
-| `0003` | Source-owned Git metadata and archive version fallback | [#4186](https://github.com/NVIDIA/OpenShell/issues/4186), [PR #3844](https://github.com/NVIDIA/OpenShell/pull/3844) | Existing PR includes the nested archive guard; no duplicate proposal is needed. |
+| `0001` | Reserved proxy listeners and per-connection executable identity | [#4804](https://github.com/NVIDIA/OpenShell/issues/4804), [PR #4806](https://github.com/NVIDIA/OpenShell/pull/4806) | Preserves the launcher's socket reservation and identifies each proxy connection. |
+| `0002` | Report denied backend Attach | [#4739](https://github.com/NVIDIA/OpenShell/issues/4739), [PR #4791](https://github.com/NVIDIA/OpenShell/pull/4791) | Separates policy refusal from transport failure and protects concurrently authored policy revisions. |
+| `0002` | Integer driver configuration | [#5106](https://github.com/NVIDIA/OpenShell/issues/5106), [PR #5117](https://github.com/NVIDIA/OpenShell/pull/5117) | Preserves integer settings through typed driver decoding. |
+| `0002` | Bounded backend startup status | [#5107](https://github.com/NVIDIA/OpenShell/issues/5107), [PR #5118](https://github.com/NVIDIA/OpenShell/pull/5118) | Reports construction, attachment and confirmation failures; follows PR #4791. |
+| `0002` | Backend filesystem prerequisites and policy identity | [#5108](https://github.com/NVIDIA/OpenShell/issues/5108), [PR #5120](https://github.com/NVIDIA/OpenShell/pull/5120) | Uses the same effective policy and provider snapshot for admission, delivery and endpoint evidence. |
+| `0002` | Generation-bound launch policy | [#5109](https://github.com/NVIDIA/OpenShell/issues/5109), [PR #5121](https://github.com/NVIDIA/OpenShell/pull/5121) | Retains admitted input across retries and recovery; follows frozen-policy PR #4735. |
+| `0002` | Service-port admission | [#5110](https://github.com/NVIDIA/OpenShell/issues/5110), [PR #5116](https://github.com/NVIDIA/OpenShell/pull/5116) | Checks service exposure and forwarding before provisioning or opening client listeners. Coordinate with [#4310](https://github.com/NVIDIA/OpenShell/issues/4310); [RFC #4267](https://github.com/NVIDIA/OpenShell/pull/4267) provides design context. |
+| `0002` | Resource enforcement and sampled budgets | [#5111](https://github.com/NVIDIA/OpenShell/issues/5111), [PR #5119](https://github.com/NVIDIA/OpenShell/pull/5119) | Distinguishes hard limits, scheduler requests and sampled termination. The typed-resource migration in [PR #3012](https://github.com/NVIDIA/OpenShell/pull/3012) remains separately coordinated. |
+| `0002` | TCP target validation | [#5112](https://github.com/NVIDIA/OpenShell/issues/5112), [PR #5115](https://github.com/NVIDIA/OpenShell/pull/5115) | Rejects invalid targets before gateway lookup or local listener allocation. |
+| `0003` | Git version freshness and archive ownership | [#4186](https://github.com/NVIDIA/OpenShell/issues/4186), [PR #3844](https://github.com/NVIDIA/OpenShell/pull/3844) | Covers source-owned Git metadata and the nested archive guard. |
 
-`0002` composes separately scoped changes and their integration resolutions. Do not publish it as one combined OpenShell PR or infer complete implementation from a related PR. The parent issue tracks combined validation and eventual patch retirement.
+`0002` combines separately scoped changes and their integration resolutions. Use the existing PRs; do not publish the backport as one combined OpenShell PR.
 
-## Implementation worktrees
+## Adoption status
 
-The seven additional scopes have signed, pushed issue branches and local PR drafts using OpenShell's template. Existing PR #4791 and frozen-policy prerequisite #4735 also have their reviewed corrections pushed. [upstream-status.json](upstream-status.json) records exact source heads, verification and publication state. Local drafts remain private maintainer handoff material. No new PRs were created.
+The reviewed source heads are signed, pushed and verified on the existing PR branches. PR #5118 now follows the exact published parent for #4791, and PR #5121 follows the exact published parent for [#4735](https://github.com/NVIDIA/OpenShell/pull/4735). Other scoped PRs target `main`.
 
-The public API additions target the next minor OpenShell release. Maintainers must seed and qualify that release train; these additions must not be backported into the active 0.1.x patch train. The [combined integration branch](https://github.com/shiju-nv/OpenShell/tree/integration/5114-native-contracts/shiju-nv) is signed and pushed. Its native lifecycle, frozen-policy, SDK and protocol checks pass; installed-driver qualification remains an adoption step.
+The public API additions target the next minor OpenShell release. Maintainers must qualify that release; do not backport these additions into the active `0.1.x` patch series.
 
-| Issue | Existing worktree | Review branch | Base |
-|---|---|---|---|
-| [#5106](https://github.com/NVIDIA/OpenShell/issues/5106) | `typed-driver-config` | `fix/5106-protobuf-config-integers/shiju-nv` | Inspected main |
-| [#5107](https://github.com/NVIDIA/OpenShell/issues/5107) | `attachment-error-status` | `fix/5107-bounded-backend-startup-status/shiju-nv` | Corrected PR #4791 |
-| [#5108](https://github.com/NVIDIA/OpenShell/issues/5108) | `backend-filesystem-baseline` | `feat/5108-backend-filesystem-baseline/shiju-nv` | Inspected main |
-| [#5109](https://github.com/NVIDIA/OpenShell/issues/5109) | `restart-policy-inputs` | `feat/5109-generation-launch-policy/shiju-nv` | Corrected frozen-policy PR #4735 |
-| [#5110](https://github.com/NVIDIA/OpenShell/issues/5110) | `port-admission` | `feat/5110-service-port-admission/shiju-nv` | Inspected main |
-| [#5111](https://github.com/NVIDIA/OpenShell/issues/5111) | `resource-enforcement` | `feat/5111-resource-enforcement/shiju-nv` | Inspected main; #3012 integration coordinated separately |
-| [#5112](https://github.com/NVIDIA/OpenShell/issues/5112) | `forward-target-preflight` | `fix/5112-forward-target-preflight/shiju-nv` | Inspected main |
-
-Original implementation branches and the pre-existing filesystem corrections are preserved. Existing fork-based dependencies need serialized landing: land the parent, replay only the remaining layer onto actual `main`, regenerate shared schema identities and verify the resulting code before queuing it.
+The [combined integration branch](https://github.com/shiju-nv/OpenShell/tree/integration/5114-native-contracts/shiju-nv) is also signed and published. Independent source reviews and focused source checks pass, including corrections for the observed CI failures. Final-head hosted CI and runtime E2E qualification remain pending. The implementation PRs carry `test:e2e`; applying that label alone does not dispatch tests or establish a runtime pass.
 
 ## Removing the backports
 
-1. Use the existing PRs where they cover the contract. Use the linked child issues for the prepared local proposals, reconcile the overlaps above, and validate the final source before publishing their PRs. Do not file a competing resource model or a duplicate source-version fix.
-2. Land overlapping protobuf changes in a coordinated order. After each lands, replay the remaining changes against actual `main` and regenerate the schema inventory from the combined resulting source. Individual proposal fingerprints cannot be combined.
-3. Advance `UPSTREAM_REVISION` only to a reviewed commit or release containing the required implementation. Remove only its covered patch or hunks and retain any unresolved composition fixes.
-4. Prepare fresh pristine/derived snapshots in an isolated checkout. Update the reviewed source-digest pins in `scripts/prepare-upstream.sh` and `scripts/prepare-native-upstream.py`, and review the resulting source and protocol inventories. Existing differing snapshots must remain available for inspection.
-5. Build the driver, CLI and gateway from the same source, run the relevant source checks and installed lifecycle/parity qualification, then publish the pin/backport reduction together. Revalidate the source-version archive fallback as part of adopting #3844.
-6. Once every required contract is upstream and validated, remove the remaining patch files and the derived-tree preparation path. The driver can then build against one stock OpenShell revision.
+1. Land the required existing PRs and preserve their combined integration resolutions. Keep the separate typed-resource migration coordinated with PR #3012.
+2. After a parent or overlapping protobuf change lands, replay only the remaining layer onto actual `main`, regenerate shared schema identities and verify the resulting source.
+3. Advance `UPSTREAM_REVISION` only to a reviewed commit or release containing the required implementation. Remove only its covered patch or hunks.
+4. Prepare fresh pristine and patched snapshots in an isolated checkout. Update the reviewed source-digest pins in `scripts/prepare-upstream.sh` and `scripts/prepare-native-upstream.py`, preserving prior snapshots for inspection.
+5. Build the driver, CLI and gateway from the same source and run installed lifecycle/parity qualification. Recheck archive version fallback when adopting PR #3844, then publish the pin and backport reduction together.
+6. Once every required contract is upstream and validated, remove the remaining patches and derived-tree preparation path.
 
-`prepare-upstream.sh` verifies the pristine source inventory; `prepare-native-upstream.py` currently applies the ordered patch set and verifies the complete derived inventory. This tracking update changes neither the pin nor patch bytes. The driver still imports APIs supplied by these backports and requires their generation-bound launch policy at runtime, so removing them before upstream adoption would break the build or startup.
+The driver pin and patch bytes remain unchanged by this tracking update. The driver still requires these backported APIs and launch guarantees, so retain them until the replacement source passes adoption checks.

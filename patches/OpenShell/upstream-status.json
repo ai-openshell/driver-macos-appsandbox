@@ -1,9 +1,9 @@
 {
   "format_version": 1,
-  "checked_at": "2026-11-02T20:24:55+05:30",
+  "checked_at": "2026-11-02T21:58:01+05:30",
   "repository": "NVIDIA/OpenShell",
   "driver_pin": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
-  "inspected_upstream_main": "c92c2c7983b1307715f6a922366dd3759e41b35b",
+  "inspected_upstream_main": "8ca7ecf6910b851fa8943c65df5b339f1f5846a7",
   "template_revision": "42671c2dd2c02b744850e0bda72b99d5509969c1",
   "templates": {
     ".github/PULL_REQUEST_TEMPLATE.md": {
@@ -624,7 +624,7 @@
   ],
   "runtime_changed": false,
   "pin_advanced": false,
-  "publication_note": "The user created seven additional scoped PRs earlier. All scoped reviewed source heads and integration are now signed, pushed and verified on their existing target refs. Both required child bases point to exact published parent mirrors. No agent-created PR is involved. Final-head hosted CI and runtime E2E remain pending; driver pin and patch bytes remain unchanged.",
+  "publication_note": "Initial scoped source publication and both required child bases are verified. Integration is fast-forwarded to dba1672bd1084693f073bc61065a5432d2b4e564 with the shared lifecycle correction. PR #5116 and PR #5120 retain their existing published heads; signed lifecycle-dependent previews have not replaced the original PR refs. Hosted CI and runtime qualification for the new revisions remain pending. No agent-created PR is involved; driver pin and patch bytes remain unchanged.",
   "parent_issue": {
     "number": 5114,
     "url": "https://github.com/NVIDIA/OpenShell/issues/5114",
@@ -646,7 +646,7 @@
     "focused_checks": "passed for the reviewed source revisions; prior unchanged-scope evidence reused and correction checks reconciled",
     "hosted_final_head_ci": "pending",
     "installed_runtime_qualification": false,
-    "combined_qualification": "Final combined source corrections pass recorded focused CAS/Rust/Clippy and Go/Python gates. Hosted final-head runtime E2E remains pending."
+    "combined_qualification": "The published dba1672 integration includes the independently reviewed shared lifecycle correction and passes five combined focused cases plus strict server Clippy. Hosted CI and runtime qualification for this new integration revision remain pending."
   },
   "release_train": {
     "target": "next minor OpenShell release",
@@ -659,33 +659,37 @@
     "state": "signed_pushed_target_verified",
     "signed_commit_pending": false,
     "push_pending": false,
-    "head": "2c00ac3f9b71bdc93531f3a36bc1588334ded730",
-    "candidate_tree": "43af433de0d46b623e67d3a460a16f9c2e0ff40b",
+    "head": "dba1672bd1084693f073bc61065a5432d2b4e564",
+    "candidate_tree": "cc5a2cb9481a9b1a24b2baa814edb9dc5208ed25",
     "signature_verified": true,
     "remote_sha_verified": true,
     "source_url": "https://github.com/shiju-nv/OpenShell/tree/integration/5114-native-contracts/shiju-nv",
     "source_revision": {
       "state": "signed_pushed_target_verified",
-      "head": "2c00ac3f9b71bdc93531f3a36bc1588334ded730",
-      "tree": "43af433de0d46b623e67d3a460a16f9c2e0ff40b",
-      "review_branch": "integration/5114-native-contracts-c92/shiju-nv",
+      "head": "dba1672bd1084693f073bc61065a5432d2b4e564",
+      "tree": "cc5a2cb9481a9b1a24b2baa814edb9dc5208ed25",
+      "review_branch": "integration/5114-native-contracts/shiju-nv",
       "published_branch": "integration/5114-native-contracts/shiju-nv",
       "repository": "shiju-nv/OpenShell",
-      "source_url": "https://github.com/shiju-nv/OpenShell/commit/2c00ac3f9b71bdc93531f3a36bc1588334ded730",
+      "source_url": "https://github.com/shiju-nv/OpenShell/commit/dba1672bd1084693f073bc61065a5432d2b4e564",
       "signature_verified": true,
       "review_ref_exact_head_verified": true,
       "published_target_exact_head_verified": true,
-      "published_at": "2026-11-02T20:19:48.518603",
-      "source_review_and_focused_checks": "pass",
+      "published_at": "2026-11-02T16:07:43.308259+00:00",
+      "source_review_and_focused_checks": "pass; independently reviewed lifecycle correction, five combined focused cases and strict server Clippy",
       "hosted_final_head_ci": "pending",
-      "runtime_e2e": "pending"
+      "runtime_e2e": "pending for this integration revision"
     },
-    "review_branch": "integration/5114-native-contracts-c92/shiju-nv"
+    "review_branch": "integration/5114-native-contracts/shiju-nv",
+    "previous_published_head": "2c00ac3f9b71bdc93531f3a36bc1588334ded730",
+    "previous_published_tree": "43af433de0d46b623e67d3a460a16f9c2e0ff40b",
+    "parent": "2c00ac3f9b71bdc93531f3a36bc1588334ded730",
+    "shared_lifecycle_fix_included_by_content": "d104104f6e0f8c0d88f937cd5158f10255762d6d"
   },
   "driver_repository": "ai-openshell/driver-macos-appsandbox",
   "driver_repository_url": "https://github.com/ai-openshell/driver-macos-appsandbox",
   "driver_repository_metadata_commit": "61d0462343462a5f2849094b39e70163e087419e",
-  "latest_upstream_main": "c92c2c7983b1307715f6a922366dd3759e41b35b",
+  "latest_upstream_main": "8ca7ecf6910b851fa8943c65df5b339f1f5846a7",
   "verified_source_baseline": "c92c2c7983b1307715f6a922366dd3759e41b35b",
   "stack_update": {
     "state": "published_and_verified",
@@ -755,5 +759,37 @@
     "remote_exact_head_verified": true,
     "driver_pin_advanced": false,
     "future_c92_contract_integration_drop_in_compatible": false
-  }
+  },
+  "shared_lifecycle_fix": {
+    "repository": "NVIDIA/OpenShell",
+    "branch": "fix/stopped-driver-watch-fence-c92/shiju-nv",
+    "head": "d104104f6e0f8c0d88f937cd5158f10255762d6d",
+    "tree": "a0ed533afbfbbc17a1c8a88ee83a702f63fb3052",
+    "source_url": "https://github.com/NVIDIA/OpenShell/commit/d104104f6e0f8c0d88f937cd5158f10255762d6d",
+    "published": true,
+    "signature_verified": true,
+    "remote_exact_head_verified": true,
+    "independent_source_review": "pass",
+    "focused_checks": "six cases and strict Clippy pass; both intended negative controls fail",
+    "runtime_qualification": "pending",
+    "dependent_scoped_revisions": [
+      {
+        "pr": 5116,
+        "original_pr_head": "0267aa76b9075eabb7b1a2788b0b1884f9112638",
+        "signed_preview_head": "717c9c64888f5a3c605990a6cdedb5e7d32036bc",
+        "preview_url": "https://github.com/shiju-nv/OpenShell/commit/717c9c64888f5a3c605990a6cdedb5e7d32036bc",
+        "published_to_original_pr": false,
+        "runtime_qualification": "pending"
+      },
+      {
+        "pr": 5120,
+        "original_pr_head": "955284b32354211f620cacd975289d1d69737949",
+        "signed_preview_head": "6b011be39fae4f862392810047e7270ed6d3f134",
+        "preview_url": "https://github.com/shiju-nv/OpenShell/commit/6b011be39fae4f862392810047e7270ed6d3f134",
+        "published_to_original_pr": false,
+        "runtime_qualification": "pending"
+      }
+    ]
+  },
+  "source_qualification_baseline": "c92c2c7983b1307715f6a922366dd3759e41b35b"
 }

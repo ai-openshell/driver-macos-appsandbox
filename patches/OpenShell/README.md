@@ -4,7 +4,7 @@
 
 The [App Sandbox driver](https://github.com/ai-openshell/driver-macos-appsandbox) applies temporary backports to the exact commit in [UPSTREAM_REVISION](../../UPSTREAM_REVISION), currently `1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97`. Adopt the required OpenShell changes, validate the driver against that source, then advance the pin and remove the covered patches. An open PR does not replace code in the pinned source.
 
-Status checked on 2026-11-02 (Asia/Kolkata), against upstream `main` at `c92c2c7983b1307715f6a922366dd3759e41b35b`. [upstream-status.json](upstream-status.json) records verified published heads, dependencies, patch digests and removal conditions. This is a dated snapshot.
+Status checked on 2026-11-02 (Asia/Kolkata). Source qualification uses baseline `c92c2c7983b1307715f6a922366dd3759e41b35b`; inspected upstream `main` is [8ca7ecf6](https://github.com/NVIDIA/OpenShell/commit/8ca7ecf6910b851fa8943c65df5b339f1f5846a7). [upstream-status.json](upstream-status.json) records verified published heads, dependencies, patch digests and removal conditions. This is a dated snapshot.
 
 ## Current compatible source
 
@@ -37,7 +37,9 @@ The reviewed source heads are signed, pushed and verified on the existing PR bra
 
 The public API additions target the next minor OpenShell release. Maintainers must qualify that release; do not backport these additions into the active `0.1.x` patch series.
 
-The [combined integration branch](https://github.com/shiju-nv/OpenShell/tree/integration/5114-native-contracts/shiju-nv) is also signed and published. Independent source reviews and focused source checks pass, including corrections for the observed CI failures. Final-head hosted CI and runtime E2E qualification remain pending. The implementation PRs carry `test:e2e`; applying that label alone does not dispatch tests or establish a runtime pass.
+The [combined integration branch](https://github.com/shiju-nv/OpenShell/tree/integration/5114-native-contracts/shiju-nv) is signed and published at [dba1672b](https://github.com/shiju-nv/OpenShell/commit/dba1672bd1084693f073bc61065a5432d2b4e564). It includes the shared [stopped-driver lifecycle correction](https://github.com/NVIDIA/OpenShell/commit/d104104f6e0f8c0d88f937cd5158f10255762d6d). Independent source reviews and focused checks pass. Hosted CI and runtime qualification for this integration revision remain pending.
+
+PR #5116 and PR #5120 retain their current published heads while their lifecycle-dependent revisions await publication. Runtime qualification for those revisions also remains pending. The implementation PRs carry `test:e2e`; applying that label alone does not dispatch tests or establish a runtime pass.
 
 ## Removing the backports
 

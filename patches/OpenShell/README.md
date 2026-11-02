@@ -4,11 +4,11 @@
 
 The [App Sandbox driver](https://github.com/ai-openshell/driver-macos-appsandbox) applies temporary backports to the exact commit in [UPSTREAM_REVISION](../../UPSTREAM_REVISION), currently `1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97`. Adopt the required OpenShell changes, validate the driver against that source, then advance the pin and remove the covered patches. An open PR does not replace code in the pinned source.
 
-Status checked on 2026-11-02 (Asia/Kolkata). Source qualification uses baseline `c92c2c7983b1307715f6a922366dd3759e41b35b`; inspected upstream `main` is [8ca7ecf6](https://github.com/NVIDIA/OpenShell/commit/8ca7ecf6910b851fa8943c65df5b339f1f5846a7). [upstream-status.json](upstream-status.json) records verified published heads, dependencies, patch digests and removal conditions. This is a dated snapshot.
+Status checked on 2026-11-02 (Asia/Kolkata). Scoped PR source qualification uses baseline `c92c2c7983b1307715f6a922366dd3759e41b35b`; the combined integration includes and is qualified with inspected upstream `main` at [be5e4949](https://github.com/NVIDIA/OpenShell/commit/be5e4949976e47b49de78ebef770735e198f8b06). [upstream-status.json](upstream-status.json) records verified published heads, dependencies, patch digests and removal conditions. This is a dated snapshot.
 
 ## Current compatible source
 
-All three tracked patches are included in the complete compatible source at [27809392](https://github.com/NVIDIA/OpenShell/commit/278093921ccd2103baa8cc3d7feab501507aa2a0), published on [integration/appsandbox-v1alpha1/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-v1alpha1/shiju-nv). Its prepared file contents, modes and symlinks exactly match this driver's dependency snapshot.
+All four tracked patches are included in the complete compatible source at [9ebca89b](https://github.com/NVIDIA/OpenShell/commit/9ebca89ba854c85fb22e927387d703d464bbd6d3), published on [integration/appsandbox-v1alpha1/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-v1alpha1/shiju-nv). Its prepared file contents, modes and symlinks exactly match this driver's dependency snapshot. Alpha.1 retains its earlier immutable [27809392](https://github.com/NVIDIA/OpenShell/commit/278093921ccd2103baa8cc3d7feab501507aa2a0) source snapshot.
 
 `UPSTREAM_REVISION` remains the unpatched base commit so preparation can apply the patches once. The newer contract integration below tracks future upstream adoption; it is not a drop-in replacement for the currently compatible source.
 
@@ -28,18 +28,19 @@ All three tracked patches are included in the complete compatible source at [278
 | `0002` | Resource enforcement and sampled budgets | [#5111](https://github.com/NVIDIA/OpenShell/issues/5111), [PR #5119](https://github.com/NVIDIA/OpenShell/pull/5119) | Distinguishes hard limits, scheduler requests and sampled termination. The typed-resource migration in [PR #3012](https://github.com/NVIDIA/OpenShell/pull/3012) remains separately coordinated. |
 | `0002` | TCP target validation | [#5112](https://github.com/NVIDIA/OpenShell/issues/5112), [PR #5115](https://github.com/NVIDIA/OpenShell/pull/5115) | Rejects invalid targets before gateway lookup or local listener allocation. |
 | `0003` | Git version freshness and archive ownership | [#4186](https://github.com/NVIDIA/OpenShell/issues/4186), [PR #3844](https://github.com/NVIDIA/OpenShell/pull/3844) | Covers source-owned Git metadata and the nested archive guard. |
+| `0004` | Dependency security fixes | [PR #5122](https://github.com/NVIDIA/OpenShell/pull/5122), [PR #5123](https://github.com/NVIDIA/OpenShell/pull/5123) | Updates the SSH and Markdown dependencies while retaining the current driver contracts. |
 
 `0002` combines separately scoped changes and their integration resolutions. Use the existing PRs; do not publish the backport as one combined OpenShell PR.
 
 ## Adoption status
 
-The reviewed source heads are signed, pushed and verified on the existing PR branches. PR #5118 now follows the exact published parent for #4791, and PR #5121 follows the exact published parent for [#4735](https://github.com/NVIDIA/OpenShell/pull/4735). Other scoped PRs target `main`.
+The reviewed source heads are signed, pushed and verified on the existing PR branches. PR #5118 now follows the exact published parent for #4791, and PR #5121 follows the exact published parent for [#4735](https://github.com/NVIDIA/OpenShell/pull/4735). PR #5116 and PR #5120 follow the shared lifecycle correction. Other scoped PRs target `main`.
 
 The public API additions target the next minor OpenShell release. Maintainers must qualify that release; do not backport these additions into the active `0.1.x` patch series.
 
-The [combined integration branch](https://github.com/shiju-nv/OpenShell/tree/integration/5114-native-contracts/shiju-nv) is signed and published at [dba1672b](https://github.com/shiju-nv/OpenShell/commit/dba1672bd1084693f073bc61065a5432d2b4e564). It includes the shared [stopped-driver lifecycle correction](https://github.com/NVIDIA/OpenShell/commit/d104104f6e0f8c0d88f937cd5158f10255762d6d). Independent source reviews and focused checks pass. Hosted CI and runtime qualification for this integration revision remain pending.
+The [combined integration branch](https://github.com/shiju-nv/OpenShell/tree/integration/5114-native-contracts/shiju-nv) is signed and published at [dd1a55bf](https://github.com/shiju-nv/OpenShell/commit/dd1a55bf54144796d706f6e31899e2dca7368913). It includes the shared [stopped-driver lifecycle correction](https://github.com/NVIDIA/OpenShell/commit/d104104f6e0f8c0d88f937cd5158f10255762d6d) and the qualified upstream main revision. Independent source reviews, focused checks and dependency checks pass. Hosted runtime qualification for this integration revision remains pending.
 
-PR #5116 and PR #5120 retain their current published heads while their lifecycle-dependent revisions await publication. Runtime qualification for those revisions also remains pending. The implementation PRs carry `test:e2e`; applying that label alone does not dispatch tests or establish a runtime pass.
+PR #5116 and PR #5120 publish revisions based on the lifecycle correction. Branch Checks pass for both exact heads; their hosted runtime qualification remains pending. The implementation PRs carry `test:e2e`; applying that label alone does not dispatch tests or establish a runtime pass.
 
 ## Removing the backports
 
@@ -50,4 +51,4 @@ PR #5116 and PR #5120 retain their current published heads while their lifecycle
 5. Build the driver, CLI and gateway from the same source and run installed lifecycle/parity qualification. Recheck archive version fallback when adopting PR #3844, then publish the pin and backport reduction together.
 6. Once every required contract is upstream and validated, remove the remaining patches and derived-tree preparation path.
 
-The driver pin and patch bytes remain unchanged by this tracking update. The driver still requires these backported APIs and launch guarantees, so retain them until the replacement source passes adoption checks.
+The driver pin and first three patch files remain unchanged. The fourth patch carries the dependency security fixes. The driver still requires these backported APIs and launch guarantees, so retain them until the replacement source passes adoption checks.

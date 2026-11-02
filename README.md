@@ -78,22 +78,22 @@ Qualification checks SIP, the sealed volume and Full Disk Access. Run each step 
 Download with `gh` or `curl`, because a browser quarantines the files. Verify the archive checksum and build provenance before extracting it:
 
 ```bash
-gh release download v0.1.0-alpha.1 --repo ai-openshell/driver-macos-appsandbox \
+gh release download v0.1.0-alpha.2 --repo ai-openshell/driver-macos-appsandbox \
   --pattern '*.tar.gz' --pattern '*.tar.gz.sha256' \
   --pattern '*.manifest-sha256' --pattern 'helper-admin.sh*'
-shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-alpha.1-macos-arm64.tar.gz.sha256
-gh attestation verify openshell-driver-appsandbox-v0.1.0-alpha.1-macos-arm64.tar.gz \
+shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-alpha.2-macos-arm64.tar.gz.sha256
+gh attestation verify openshell-driver-appsandbox-v0.1.0-alpha.2-macos-arm64.tar.gz \
   --repo ai-openshell/driver-macos-appsandbox
 gh attestation verify helper-admin.sh --repo ai-openshell/driver-macos-appsandbox
-tar -xzf openshell-driver-appsandbox-v0.1.0-alpha.1-macos-arm64.tar.gz
-cd openshell-driver-appsandbox-v0.1.0-alpha.1-macos-arm64
+tar -xzf openshell-driver-appsandbox-v0.1.0-alpha.2-macos-arm64.tar.gz
+cd openshell-driver-appsandbox-v0.1.0-alpha.2-macos-arm64
 shasum -a 256 -c release-files-sha256.txt
 export PATH="$PWD/bin:$PATH"
 ```
 
 The bundle contains `bin/openshell`, `bin/openshell-gateway`, their Z3 library, setup scripts and deploy templates. `installation/` contains the signed helper, driver, supervisor and runner. The release notes list the installation manifest SHA-256 and helper-admin SHA-256 for step 3. The binaries are ad hoc signed and are not notarized.
 
-`source-manifest.json` identifies the driver commit, the pinned OpenShell source and every tracked patch. The [patch directory](patches/OpenShell/README.md) contains all patches used by this driver. Complete compatible OpenShell source is published at [27809392](https://github.com/NVIDIA/OpenShell/commit/278093921ccd2103baa8cc3d7feab501507aa2a0) on [integration/appsandbox-v1alpha1/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-v1alpha1/shiju-nv). The newer OpenShell contract integration is review and adoption work; it is not a replacement for this release's matched source. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
+`source-manifest.json` identifies the driver commit, the pinned OpenShell source and every tracked patch. The [patch directory](patches/OpenShell/README.md) contains all patches used by this driver. Complete compatible OpenShell source is published at [9ebca89b](https://github.com/NVIDIA/OpenShell/commit/9ebca89ba854c85fb22e927387d703d464bbd6d3) on [integration/appsandbox-v1alpha1/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-v1alpha1/shiju-nv). The newer OpenShell contract integration is review and adoption work; it is not a replacement for this release's matched source. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
 
 ### 2. Prepare the operator configuration
 

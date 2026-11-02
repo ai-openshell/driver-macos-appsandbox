@@ -51,7 +51,7 @@ Preparation extracts `UPSTREAM_REVISION` into `.upstream/OpenShell`, verifies it
 
 ## Releases
 
-The first binary alpha uses `v0.1.0-alpha.1`. A tag must equal `v` plus the driver version in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or non-arm64 build host before building.
+The current binary alpha uses `v0.1.0-alpha.2`. A tag must equal `v` plus the driver version in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or non-arm64 build host before building.
 
 A manual `Release` workflow run builds a review artifact without creating a tag or GitHub release. It builds the driver/runtime and matched OpenShell CLI/gateway from the same verified pinned-plus-patches source, checks that the published compatibility snapshot has exactly that source inventory, bundles Z3 and its license, and records the source and lockfile identities. The privileged installation manifest remains unchanged inside `installation/`; tools, libraries, setup scripts, deploy templates and licenses live beside it.
 

@@ -3,7 +3,7 @@
 
 [package]
 name = "openshell-driver-appsandbox"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition = "2024"
 rust-version = "1.95"
 description = "Native macOS App Sandbox compute driver for OpenShell"

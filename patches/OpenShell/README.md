@@ -4,11 +4,13 @@
 
 The [App Sandbox driver](https://github.com/ai-openshell/driver-macos-appsandbox) applies temporary backports to the exact commit in [UPSTREAM_REVISION](../../UPSTREAM_REVISION), currently `1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97`. Adopt the required OpenShell changes, validate the driver against that source, then advance the pin and remove the covered patches. An open PR does not replace code in the pinned source.
 
-Status checked on 2026-11-02 (Asia/Kolkata). Scoped PR source qualification uses baseline `c92c2c7983b1307715f6a922366dd3759e41b35b`; the combined integration includes and is qualified with inspected upstream `main` at [be5e4949](https://github.com/NVIDIA/OpenShell/commit/be5e4949976e47b49de78ebef770735e198f8b06). [upstream-status.json](upstream-status.json) records verified published heads, dependencies, patch digests and removal conditions. This is a dated snapshot.
+Status checked on 2026-11-02 (Asia/Kolkata). Scoped PR source qualification uses baseline `c92c2c7983b1307715f6a922366dd3759e41b35b`; the combined integration remains qualified with [be5e4949](https://github.com/NVIDIA/OpenShell/commit/be5e4949976e47b49de78ebef770735e198f8b06). Inspected upstream `main` is now [00528d24](https://github.com/NVIDIA/OpenShell/commit/00528d24a6c361349a3e5d4926c22a5aa4b8a978). [upstream-status.json](upstream-status.json) records this dated source and CI snapshot.
 
 ## Current compatible source
 
 All four tracked patches are included in the complete compatible source at [9ebca89b](https://github.com/NVIDIA/OpenShell/commit/9ebca89ba854c85fb22e927387d703d464bbd6d3), published on [integration/appsandbox-v1alpha1/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-v1alpha1/shiju-nv). Its prepared file contents, modes and symlinks exactly match this driver's dependency snapshot. Alpha.1 retains its earlier immutable [27809392](https://github.com/NVIDIA/OpenShell/commit/278093921ccd2103baa8cc3d7feab501507aa2a0) source snapshot.
+
+The published [Alpha.2 binary release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.2) provides the driver and matched CLI/gateway from this compatible source. Follow the [installation guide](../../docs/install.md) for host qualification.
 
 `UPSTREAM_REVISION` remains the unpatched base commit so preparation can apply the patches once. The newer contract integration below tracks future upstream adoption; it is not a drop-in replacement for the currently compatible source.
 
@@ -40,7 +42,7 @@ The public API additions target the next minor OpenShell release. Maintainers mu
 
 The [combined integration branch](https://github.com/shiju-nv/OpenShell/tree/integration/5114-native-contracts/shiju-nv) is signed and published at [dd1a55bf](https://github.com/shiju-nv/OpenShell/commit/dd1a55bf54144796d706f6e31899e2dca7368913). It includes the shared [stopped-driver lifecycle correction](https://github.com/NVIDIA/OpenShell/commit/d104104f6e0f8c0d88f937cd5158f10255762d6d) and the qualified upstream main revision. Independent source reviews, focused checks and dependency checks pass. Hosted runtime qualification for this integration revision remains pending.
 
-PR #5116 and PR #5120 publish revisions based on the lifecycle correction. Branch Checks pass for both exact heads; their hosted runtime qualification remains pending. The implementation PRs carry `test:e2e`; applying that label alone does not dispatch tests or establish a runtime pass.
+All 15 tracked PR heads passed Branch Checks and Core E2E, including #5116 and #5120. The ledger links each run and distinguishes executed tests, skipped lanes and historical check results.
 
 ## Removing the backports
 

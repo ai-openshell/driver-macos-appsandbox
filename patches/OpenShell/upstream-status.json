@@ -1,9 +1,9 @@
 {
   "format_version": 1,
-  "checked_at": "2026-11-02T23:16:00+05:30",
+  "checked_at": "2026-11-02T23:44:12+05:30",
   "repository": "NVIDIA/OpenShell",
   "driver_pin": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
-  "inspected_upstream_main": "be5e4949976e47b49de78ebef770735e198f8b06",
+  "inspected_upstream_main": "00528d24a6c361349a3e5d4926c22a5aa4b8a978",
   "template_revision": "42671c2dd2c02b744850e0bda72b99d5509969c1",
   "templates": {
     ".github/PULL_REQUEST_TEMPLATE.md": {
@@ -287,13 +287,15 @@
         "published_target_exact_head_verified": true,
         "published_at": "2026-11-02T16:59:57.043610+00:00",
         "source_review_and_focused_checks": "pass; unchanged feature receipts plus independently reviewed shared lifecycle correction",
-        "hosted_final_head_ci": "Branch Checks passed; runtime E2E tracked separately",
-        "runtime_e2e": "pending for this published stacked head",
+        "hosted_final_head_ci": "Branch Checks passed on this exact published head",
+        "runtime_e2e": "Core E2E passed on this exact published head; optional/skipped lanes excluded",
         "base_ref": "fix/stopped-driver-watch-fence-c92/shiju-nv",
         "base_head": "d104104f6e0f8c0d88f937cd5158f10255762d6d",
         "parent": "d104104f6e0f8c0d88f937cd5158f10255762d6d",
         "branch_checks_run_id": 41486864657,
-        "branch_checks_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486864657"
+        "branch_checks_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486864657",
+        "runtime_e2e_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486865063",
+        "runtime_e2e_run_id": 41486865063
       },
       "ci_correction": "The reported V8 response default, Go enum documentation and Python generated-enum/typecheck defects are corrected; final scoped Go/Python gates pass with behavioral assertions retained.",
       "previous_published_head": "0267aa76b9075eabb7b1a2788b0b1884f9112638"
@@ -343,8 +345,12 @@
         "published_target_exact_head_verified": true,
         "published_at": "2026-11-02T20:19:48.518602",
         "source_review_and_focused_checks": "pass",
-        "hosted_final_head_ci": "pending",
-        "runtime_e2e": "pending"
+        "hosted_final_head_ci": "Branch Checks passed on this exact published head",
+        "runtime_e2e": "Core E2E passed on this exact published head; optional/skipped lanes excluded",
+        "branch_checks_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465167904",
+        "branch_checks_run_id": 41465167904,
+        "runtime_e2e_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465168245",
+        "runtime_e2e_run_id": 41465168245
       },
       "ci_correction": "The reported Go formatting/documentation and Python fixture/typecheck defects are corrected; final scoped Go/Python gates pass with budget acknowledgement/no-write assertions retained."
     },
@@ -391,13 +397,15 @@
         "published_target_exact_head_verified": true,
         "published_at": "2026-11-02T16:59:57.043610+00:00",
         "source_review_and_focused_checks": "pass; unchanged feature receipts plus independently reviewed shared lifecycle correction",
-        "hosted_final_head_ci": "Branch Checks passed; runtime E2E tracked separately",
-        "runtime_e2e": "pending for this published stacked head",
+        "hosted_final_head_ci": "Branch Checks passed on this exact published head",
+        "runtime_e2e": "Core E2E passed on this exact published head; optional/skipped lanes excluded",
         "base_ref": "fix/stopped-driver-watch-fence-c92/shiju-nv",
         "base_head": "d104104f6e0f8c0d88f937cd5158f10255762d6d",
         "parent": "d104104f6e0f8c0d88f937cd5158f10255762d6d",
         "branch_checks_run_id": 41486862559,
-        "branch_checks_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486862559"
+        "branch_checks_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486862559",
+        "runtime_e2e_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486862560",
+        "runtime_e2e_run_id": 41486862560
       },
       "previous_published_head": "955284b32354211f620cacd975289d1d69737949"
     },
@@ -446,8 +454,12 @@
         "published_target_exact_head_verified": true,
         "published_at": "2026-11-02T20:19:48.518600",
         "source_review_and_focused_checks": "pass",
-        "hosted_final_head_ci": "pending",
-        "runtime_e2e": "pending"
+        "hosted_final_head_ci": "Branch Checks passed on this exact published head",
+        "runtime_e2e": "Core E2E passed on this exact published head; optional/skipped lanes excluded",
+        "branch_checks_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465166448",
+        "branch_checks_run_id": 41465166448,
+        "runtime_e2e_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465166904",
+        "runtime_e2e_run_id": 41465166904
       },
       "ci_correction": "CI on the previous head exposed a nonzero resource-version check bypass before dedup. Corrected concurrency, stale-version and launch-generation tests and server Clippy pass."
     },
@@ -496,8 +508,12 @@
         "published_target_exact_head_verified": true,
         "published_at": "2026-11-02T20:19:48.518598",
         "source_review_and_focused_checks": "pass",
-        "hosted_final_head_ci": "pending",
-        "runtime_e2e": "pending"
+        "hosted_final_head_ci": "Branch Checks passed on this exact published head",
+        "runtime_e2e": "Core E2E passed on this exact published head; optional/skipped lanes excluded",
+        "branch_checks_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465166135",
+        "branch_checks_run_id": 41465166135,
+        "runtime_e2e_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465166306",
+        "runtime_e2e_run_id": 41465166306
       }
     },
     {
@@ -543,8 +559,12 @@
         "published_target_exact_head_verified": true,
         "published_at": "2026-11-02T20:19:48.518588",
         "source_review_and_focused_checks": "pass",
-        "hosted_final_head_ci": "pending",
-        "runtime_e2e": "pending"
+        "hosted_final_head_ci": "Branch Checks passed on this exact published head",
+        "runtime_e2e": "Core E2E passed on this exact published head; optional/skipped lanes excluded",
+        "branch_checks_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465172455",
+        "branch_checks_run_id": 41465172455,
+        "runtime_e2e_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465172400",
+        "runtime_e2e_run_id": 41465172400
       }
     },
     {
@@ -590,8 +610,12 @@
         "published_target_exact_head_verified": true,
         "published_at": "2026-11-02T20:19:48.518593",
         "source_review_and_focused_checks": "pass",
-        "hosted_final_head_ci": "pending",
-        "runtime_e2e": "pending"
+        "hosted_final_head_ci": "Branch Checks passed on this exact published head",
+        "runtime_e2e": "Core E2E passed on this exact published head; optional/skipped lanes excluded",
+        "branch_checks_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465162531",
+        "branch_checks_run_id": 41465162531,
+        "runtime_e2e_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465162506",
+        "runtime_e2e_run_id": 41465162506
       }
     }
   ],
@@ -649,7 +673,7 @@
   ],
   "runtime_changed": true,
   "pin_advanced": false,
-  "publication_note": "All reviewed scoped source heads and required dependency bases are published and verified. PR #5116 and PR #5120 use their reviewed sibling stacks on the shared lifecycle correction; their exact-head Branch Checks pass and runtime E2E is tracked separately. The combined integration is dd1a55bf, qualified with upstream main be5. Alpha2 uses compatible source 9eb and four tracked patches. The driver pin and three original patch files are preserved; Alpha1 source 278 remains historical and immutable. No agent-created PR is involved.",
+  "publication_note": "All reviewed scoped source heads and required dependency bases are published and verified. PR #5116 and PR #5120 use their reviewed sibling stacks on the shared lifecycle correction; required Branch Checks and Core E2E pass on the recorded exact heads, with optional/skipped lanes and separate historical check results retained. The combined integration is dd1a55bf, qualified with upstream main be5. Alpha2 uses compatible source 9eb and four tracked patches. The driver pin and three original patch files are preserved; Alpha1 source 278 remains historical and immutable. No agent-created PR is involved.",
   "parent_issue": {
     "number": 5114,
     "url": "https://github.com/NVIDIA/OpenShell/issues/5114",
@@ -669,7 +693,7 @@
   "verification": {
     "independent_source_review": "passed; final CAS, Go/Python and documentation corrections independently reviewed",
     "focused_checks": "passed for the reviewed source revisions; prior unchanged-scope evidence reused and correction checks reconciled",
-    "hosted_final_head_ci": "Per-PR Branch Checks recorded separately; both new stacked heads pass, with runtime qualification tracked separately.",
+    "hosted_final_head_ci": "Required Branch Checks passed on all 15 tracked exact PR heads; separate historical informational/cancelled contexts are retained.",
     "installed_runtime_qualification": false,
     "combined_qualification": "The published dd1a55bf integration includes qualified upstream main be5. Existing supervisor/gateway SSH cases (one database case ignored), strict Clippy for both affected packages and full Cargo Deny including advisories pass. Earlier lifecycle/SDK/schema/crypto-fixture proofs reuse unchanged source. Hosted runtime qualification of this integration ref is not claimed."
   },
@@ -723,7 +747,7 @@
   "driver_repository": "ai-openshell/driver-macos-appsandbox",
   "driver_repository_url": "https://github.com/ai-openshell/driver-macos-appsandbox",
   "driver_repository_metadata_commit": "61d0462343462a5f2849094b39e70163e087419e",
-  "latest_upstream_main": "be5e4949976e47b49de78ebef770735e198f8b06",
+  "latest_upstream_main": "00528d24a6c361349a3e5d4926c22a5aa4b8a978",
   "verified_source_baseline": "c92c2c7983b1307715f6a922366dd3759e41b35b",
   "stack_update": {
     "state": "published_and_verified",
@@ -791,24 +815,283 @@
       4735
     ],
     "label_alone_dispatches": false,
-    "final_head_runtime_result": "pending",
-    "runtime_pass_claimed": false,
+    "final_head_runtime_result": "Core E2E passed for all 15 tracked published PR heads",
+    "runtime_pass_claimed": true,
     "newly_published_heads": {
       "5120": {
         "head": "6b011be39fae4f862392810047e7270ed6d3f134",
-        "runtime_result": "in_progress; no aggregate pass claimed",
+        "runtime_result": "success",
         "branch_checks_result": "success",
         "branch_checks_run_id": 41486862559,
-        "runtime_run_id": 41486862560
+        "runtime_run_id": 41486862560,
+        "runtime_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486862560",
+        "optional_skipped_lanes_excluded": true
       },
       "5116": {
         "head": "717c9c64888f5a3c605990a6cdedb5e7d32036bc",
-        "runtime_result": "in_progress; no aggregate pass claimed",
+        "runtime_result": "success",
         "branch_checks_result": "success",
         "branch_checks_run_id": 41486864657,
-        "runtime_run_id": 41486865063
+        "runtime_run_id": 41486865063,
+        "runtime_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486865063",
+        "optional_skipped_lanes_excluded": true
       }
-    }
+    },
+    "observed_at": "2026-11-02T18:10:27.440553+00:00",
+    "applied_to_tracked_prs": [
+      3797,
+      3844,
+      4145,
+      4184,
+      4735,
+      4736,
+      4791,
+      4806,
+      5115,
+      5116,
+      5117,
+      5118,
+      5119,
+      5120,
+      5121
+    ],
+    "runtime_pass_scope": "Core E2E workflows on the 15 specified PR heads only; optional/skipped lanes excluded",
+    "pr_results": {
+      "4806": {
+        "head": "57ef5c7cad279926e06135f115f55ba8f781ea3f",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/4806",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465163582"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465163480"
+        }
+      },
+      "4791": {
+        "head": "5c4556104ccbaf0e8c2830792c79c4763e1f9c32",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/4791",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465165018"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465165288"
+        }
+      },
+      "3844": {
+        "head": "1bc6da65ffebd9811f1c46f7898c207a7e51a990",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/3844",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465165405"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465165925"
+        }
+      },
+      "3797": {
+        "head": "7c820f38158c90dd3f98c9e6fb67676db4e6d80b",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/3797",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465163469"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465163647"
+        }
+      },
+      "5117": {
+        "head": "c80a0530049432b4986dd55f3e400bcd669a02b4",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/5117",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465172455"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465172400"
+        }
+      },
+      "5118": {
+        "head": "449ef90bdde0fdf046218aef13ceb36fca4386f9",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/5118",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465166135"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465166306"
+        }
+      },
+      "5120": {
+        "head": "6b011be39fae4f862392810047e7270ed6d3f134",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/5120",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486862559"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486862560"
+        }
+      },
+      "4735": {
+        "head": "e47b87e95f06ee76fe6b0f874ba253817cf2faec",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/4735",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465162900"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465163101"
+        }
+      },
+      "5121": {
+        "head": "23c1149923fc3aee394a71f78b930d4e4f587a82",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/5121",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465166448"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465166904"
+        }
+      },
+      "5116": {
+        "head": "717c9c64888f5a3c605990a6cdedb5e7d32036bc",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/5116",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486864657"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486865063"
+        }
+      },
+      "5119": {
+        "head": "0e01b18368fd3f77e59e9a7ab6c5c1622426a87d",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/5119",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465167904"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465168245"
+        }
+      },
+      "5115": {
+        "head": "2725f40a80cbdbbbe3938e7ea0d3c21aa6a81200",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/5115",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465162531"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465162506"
+        }
+      },
+      "4145": {
+        "head": "bd0b5ba45fd24864e07ddf0879c116b23808bd57",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/4145",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41476454887"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41476454977"
+        }
+      },
+      "4184": {
+        "head": "684406cd3ab4383eb3fa5e35ff02bc1a201f5c5c",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/4184",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41132522749"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41132522567"
+        }
+      },
+      "4736": {
+        "head": "e5a36483266eb95a288dde9cc2db9a0d0aa4d7d6",
+        "url": "https://github.com/NVIDIA/OpenShell/pull/4736",
+        "branch_checks": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41475975201"
+        },
+        "core_e2e": {
+          "result": "success",
+          "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41475975342"
+        }
+      }
+    },
+    "other_recorded_check_results": [
+      {
+        "pr": 5118,
+        "name": "OpenShell / PR Issue Acceptance",
+        "result": "cancelled",
+        "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465155538/job/125343961653",
+        "classification": "older check superseded by a successful replacement on the same head",
+        "successful_replacement_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465173168/job/125344039031"
+      },
+      {
+        "pr": 5120,
+        "name": "OpenShell / PR Issue Acceptance",
+        "result": "cancelled",
+        "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486858005/job/125419407484",
+        "classification": "older check superseded by a successful replacement on the same head",
+        "successful_replacement_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486860338/job/125419420467"
+      },
+      {
+        "pr": 5121,
+        "name": "OpenShell / PR Issue Acceptance",
+        "result": "cancelled",
+        "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465154992/job/125343956356",
+        "classification": "older check superseded by a successful replacement on the same head",
+        "successful_replacement_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41465183974/job/125344064497"
+      },
+      {
+        "pr": 5116,
+        "name": "OpenShell / PR Issue Acceptance",
+        "result": "cancelled",
+        "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486857483/job/125419407371",
+        "classification": "older check superseded by a successful replacement on the same head",
+        "successful_replacement_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41486869675/job/125419511296"
+      },
+      {
+        "pr": 4145,
+        "name": "Dependency Review (informational)",
+        "result": "failure",
+        "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41466235116/job/125386854605",
+        "classification": "historical informational HTTP 502 result; not a runtime test failure",
+        "manual_current_base_review": "passed",
+        "manual_current_base_review_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41485741726"
+      },
+      {
+        "pr": 4736,
+        "name": "OpenShell / PR Issue Acceptance",
+        "result": "cancelled",
+        "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41475966138/job/125381495613",
+        "classification": "older check superseded by a successful replacement on the same head",
+        "successful_replacement_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41475969781/job/125381516477"
+      }
+    ],
+    "all_rollups_claimed_green": false,
+    "combined_integration_installed_qualification_claimed": false,
+    "appsandbox_physical_install_qualification_claimed": false
   },
   "initial_pr_snapshot_observed_at_utc": "2026-11-02T14:10:13.304979+00:00",
   "publication_verified_at": "2026-11-02T17:44:16.261246+00:00",
@@ -840,7 +1123,7 @@
     "remote_exact_head_verified": true,
     "independent_source_review": "pass",
     "focused_checks": "six cases and strict Clippy pass; both intended negative controls fail",
-    "runtime_qualification": "pending",
+    "runtime_qualification": "Exercised by the passing dependent PR Core E2E runs; separate installed qualification of this source ref is not claimed.",
     "dependent_scoped_revisions": [
       {
         "pr": 5116,
@@ -848,7 +1131,7 @@
         "signed_preview_head": "717c9c64888f5a3c605990a6cdedb5e7d32036bc",
         "preview_url": "https://github.com/shiju-nv/OpenShell/commit/717c9c64888f5a3c605990a6cdedb5e7d32036bc",
         "published_to_original_pr": true,
-        "runtime_qualification": "pending for this published stacked head",
+        "runtime_qualification": "Core E2E passed on this exact published dependent PR head; optional/skipped lanes excluded",
         "published_head": "717c9c64888f5a3c605990a6cdedb5e7d32036bc",
         "base_ref": "fix/stopped-driver-watch-fence-c92/shiju-nv",
         "base_head": "d104104f6e0f8c0d88f937cd5158f10255762d6d",
@@ -862,7 +1145,7 @@
         "signed_preview_head": "6b011be39fae4f862392810047e7270ed6d3f134",
         "preview_url": "https://github.com/shiju-nv/OpenShell/commit/6b011be39fae4f862392810047e7270ed6d3f134",
         "published_to_original_pr": true,
-        "runtime_qualification": "pending for this published stacked head",
+        "runtime_qualification": "Core E2E passed on this exact published dependent PR head; optional/skipped lanes excluded",
         "published_head": "6b011be39fae4f862392810047e7270ed6d3f134",
         "base_ref": "fix/stopped-driver-watch-fence-c92/shiju-nv",
         "base_head": "d104104f6e0f8c0d88f937cd5158f10255762d6d",
@@ -874,7 +1157,7 @@
   },
   "source_qualification_baseline": "be5e4949976e47b49de78ebef770735e198f8b06",
   "scoped_source_qualification_baseline": "c92c2c7983b1307715f6a922366dd3759e41b35b",
-  "live_main_qualification_state": "The published dd1a55bf combined integration includes and is source-qualified with the inspected be5 main revision.",
+  "live_main_qualification_state": "The combined dd1a55bf source remains qualified with be5; later observed main00528 is recorded separately and has no new combined compile/runtime claim.",
   "security_backports": {
     "recorded_at": "2026-11-02T17:22:53.649749+00:00",
     "release": "v0.1.0-alpha.2",
@@ -909,7 +1192,7 @@
       "supervisor_ssh": "pass",
       "gateway_ssh": "pass; one database test ignored",
       "strict_affected_clippy": "pass",
-      "full_cargo_deny": "baseline advisory findings remain under separate assessment; no new ignore or clean-result claim"
+      "full_cargo_deny": "Failed on inherited pinned-base findings; disclosed in the published Alpha2 release notes."
     }
   },
   "alpha1_compatible_source": {
@@ -927,5 +1210,29 @@
     "future_c92_contract_integration_drop_in_compatible": false,
     "release": "v0.1.0-alpha.1",
     "driver_commit": "8867bd781b0471b422b5e9e99468f70e91f01218"
-  }
+  },
+  "binary_release": {
+    "id": 431792436,
+    "tag": "v0.1.0-alpha.2",
+    "url": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.2",
+    "published_at": "2026-11-02T18:04:37Z",
+    "prerelease": true,
+    "source_commit": "c48a51eca093cdd14e235d9b9c22e90ca1679090",
+    "source_tree": "ee2fcc497a7ebd59537a86d96461277fedd71cd1",
+    "paired_openshell_source": "9ebca89ba854c85fb22e927387d703d464bbd6d3",
+    "source_ci": {
+      "result": "success",
+      "url": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41494823812"
+    },
+    "tag_build": {
+      "result": "success",
+      "url": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41494824370"
+    },
+    "actual_assets_and_tag_bound_attestations_verified": true,
+    "attestation_url": "https://github.com/ai-openshell/driver-macos-appsandbox/attestations/62759039",
+    "full_dependency_advisory_audit": "failed on inherited pinned-base findings; disclosed in release notes",
+    "installed_native_runtime_qualification_claimed": false,
+    "alpha1_tag_and_assets_preserved": true
+  },
+  "inspected_main_assessment": "00528 changes stable-release CI only and invalidates no existing product proof; combined source qualification remains at be5."
 }

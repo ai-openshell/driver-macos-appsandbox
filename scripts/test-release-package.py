@@ -86,6 +86,26 @@ with tempfile.TemporaryDirectory(prefix="appsandbox-release-contract-") as tempo
     alias.symlink_to("/usr/bin/true")
     rejected(lambda: package.write_checksums(root))
 
+with tempfile.TemporaryDirectory(prefix="appsandbox-z3-abi-") as temporary:
+    for major, minor in [(4, 15), (5, 3)]:
+        root = Path(temporary) / f"{major}-{minor}"
+        (root / "lib").mkdir(parents=True)
+        library = root / "lib/libz3.fixture.dylib"
+        subprocess.run(
+            ["/usr/bin/clang", "-dynamiclib", "-x", "c", "-", "-o", str(library)],
+            input=(
+                "void Z3_get_version(unsigned *a, unsigned *b, unsigned *c, unsigned *d) {"
+                f"*a={major}; *b={minor}; *c=2; *d=0;"
+                "}"
+            ),
+            text=True,
+            check=True,
+        )
+        if major == 4:
+            rejected(lambda: package.z3_version(root))
+        else:
+            assert package.z3_version(root) == "5.3.2.0"
+
 print(
     "Complete pair, checksum inventory and strict installation boundary verified with inert files."
 )

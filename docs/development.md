@@ -36,7 +36,7 @@ A release admits only the majors in `SUPPORTED_MACOS_MAJORS` in `src/descriptor.
 
 ## Build from Source
 
-Release users do not need a compiler or source checkout. For development, install Command Line Tools, uv, Z3 (`brew install z3`) and Rust 1.95.0 through rustup. Use a dedicated build directory with enough free space.
+Release users do not need a compiler or source checkout. For development, install Command Line Tools, uv, Z3 5.3.x (`brew install z3`) and Rust 1.95.0 through rustup. Check `z3 --version` before building the matched OpenShell tools: their committed bindings require the qualified Z3 5.3 ABI. Use a dedicated build directory with enough free space.
 
 ```bash
 git clone https://github.com/NVIDIA/OpenShell ../OpenShell
@@ -51,11 +51,13 @@ Preparation extracts `UPSTREAM_REVISION` into `.upstream/OpenShell`, verifies it
 
 ## Releases
 
-The current binary alpha uses `v0.1.0-alpha.2`. A tag must equal `v` plus the driver version in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or non-arm64 build host before building.
+The release version is `v0.1.0-alpha.3`. A tag must equal `v` plus the driver version in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or non-arm64 build host before building.
 
 A manual `Release` workflow run builds a review artifact without creating a tag or GitHub release. It builds the driver/runtime and matched OpenShell CLI/gateway from the same verified pinned-plus-patches source, checks that the published compatibility snapshot has exactly that source inventory, bundles Z3 and its license, and records the source and lockfile identities. The privileged installation manifest remains unchanged inside `installation/`; tools, libraries, setup scripts, deploy templates and licenses live beside it.
 
-Packaging checks every Mach-O architecture, ad hoc signature and dynamic dependency. The extracted archive is checked again, relocated and smoked with a system-only PATH using CLI/gateway version output, driver help and gateway certificate generation. This is packaging verification, not installed sandbox lifecycle qualification.
+Packaging checks every Mach-O architecture, ad hoc signature and dynamic dependency. It reads the actual bundled Z3 version, requires the qualified 5.3 ABI and records that version in `source-manifest.json`. The extracted archive is checked again, relocated and smoked with a system-only PATH using CLI/gateway version output, driver help and gateway certificate generation. This is packaging verification, not installed sandbox lifecycle qualification.
+
+CI audits both the driver and matched OpenShell lockfiles with the policy from the exact compatible source commit. The Alpha.3 source passed that configured audit with the existing RSA advisory exception where no patched release is available and the existing unmaintained PEM dependency exception. See the [machine ledger](../patches/OpenShell/upstream-status.json) for the exact scope and exceptions.
 
 GitHub artifact attestation remains mandatory. [Private repositories require GitHub Enterprise Cloud](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) for this feature; an entitlement failure fails the workflow. The review archive is still uploaded for inspection, but no draft release is created on an attestation failure. Do not replace provenance verification with an unannounced fallback.
 

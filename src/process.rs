@@ -1134,7 +1134,8 @@ struct PtyStream {
 
 impl PtyStream {
     fn new(fd: OwnedFd) -> Result<Self, BackendError> {
-        AsyncFd::new(fd)
+        // SAFETY: `fd` owns the descriptor and never closes or replaces it while registered.
+        unsafe { AsyncFd::register(fd) }
             .map(|fd| Self { fd })
             .map_err(|error| BackendError::Process(format!("register terminal master: {error}")))
     }

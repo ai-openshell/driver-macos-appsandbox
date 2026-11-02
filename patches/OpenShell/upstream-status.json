@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "checked_at": "2026-11-02T23:44:12+05:30",
+  "checked_at": "2026-11-02T19:29:17.765601+00:00",
   "repository": "NVIDIA/OpenShell",
   "driver_pin": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
   "inspected_upstream_main": "00528d24a6c361349a3e5d4926c22a5aa4b8a978",
@@ -669,11 +669,23 @@
         "pr:5123"
       ],
       "remove_when": "The pin includes the patched SSH/Markdown dependencies and matching verified-key Handler API, with the locked driver and paired tools validated together."
+    },
+    {
+      "file": "0005-dependency-advisories.patch",
+      "sha256": "ce01a811cd1b0fd07588a301aedfe1cb9ff9d72f6b7e9b32c001d4d328fe571f",
+      "sources": [
+        "commit:95351a9c153c66936d3d0877b90151e3bca1776d",
+        "pr:4924",
+        "pr:5026",
+        "pr:5030"
+      ],
+      "scope": "Selected production dependency ownership/API adaptations and lockfile changes; complete-source audit policy and nested workspace locks remain outside the binary archive.",
+      "remove_when": "The pin contains the fixed dependency owners and compatible API adaptations, and the locked driver, paired tools, configured audit and native Z3 ABI are validated together."
     }
   ],
   "runtime_changed": true,
   "pin_advanced": false,
-  "publication_note": "All reviewed scoped source heads and required dependency bases are published and verified. PR #5116 and PR #5120 use their reviewed sibling stacks on the shared lifecycle correction; required Branch Checks and Core E2E pass on the recorded exact heads, with optional/skipped lanes and separate historical check results retained. The combined integration is dd1a55bf, qualified with upstream main be5. Alpha2 uses compatible source 9eb and four tracked patches. The driver pin and three original patch files are preserved; Alpha1 source 278 remains historical and immutable. No agent-created PR is involved.",
+  "publication_note": "The 2026-11-02 scoped PR and combined-integration snapshot remains unchanged: dd1a55bf is qualified with upstream main be5, with the recorded exact-head Branch Checks/Core E2E results and historical contexts retained. Alpha3 targets compatible source 95351a9c and five tracked production patches. The base pin and first four patch files are preserved. Alpha1 source 278 and Alpha2 source 9eb, tags and assets remain historical and immutable. The target tag and attested source manifest identify the eventual binary source; no publication or hosted result is predicted. No agent-created PR is involved.",
   "parent_issue": {
     "number": 5114,
     "url": "https://github.com/NVIDIA/OpenShell/issues/5114",
@@ -746,7 +758,6 @@
   },
   "driver_repository": "ai-openshell/driver-macos-appsandbox",
   "driver_repository_url": "https://github.com/ai-openshell/driver-macos-appsandbox",
-  "driver_repository_metadata_commit": "61d0462343462a5f2849094b39e70163e087419e",
   "latest_upstream_main": "00528d24a6c361349a3e5d4926c22a5aa4b8a978",
   "verified_source_baseline": "c92c2c7983b1307715f6a922366dd3759e41b35b",
   "stack_update": {
@@ -1098,19 +1109,41 @@
   "current_compatible_source": {
     "repository": "NVIDIA/OpenShell",
     "branch": "integration/appsandbox-v1alpha1/shiju-nv",
-    "head": "9ebca89ba854c85fb22e927387d703d464bbd6d3",
-    "tree": "bd5558d0770e545e8a564ff4969e298d40d0abdf",
-    "url": "https://github.com/NVIDIA/OpenShell/commit/9ebca89ba854c85fb22e927387d703d464bbd6d3",
+    "head": "95351a9c153c66936d3d0877b90151e3bca1776d",
+    "tree": "4d2e49f9be2f99c5a6014384ffb3d155309c73f2",
+    "url": "https://github.com/NVIDIA/OpenShell/commit/95351a9c153c66936d3d0877b90151e3bca1776d",
     "base_commit": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
-    "selected_archive_inventory_sha256": "1945f249777f59cd946d83c771b0ee83025145e5b33d111fd6957e0abade7eea",
+    "selected_archive_inventory_sha256": "1da6d205a282e53369c68c0bd7f7d91422e025afcbc7d3edd6e2dcb65cc05d44",
     "signature_verified": true,
     "remote_exact_head_verified": true,
     "driver_pin_advanced": false,
     "future_c92_contract_integration_drop_in_compatible": false,
-    "contains_exactly_all_four_tracked_patches": true,
+    "contains_all_tracked_patches": true,
     "dco_verified": true,
-    "previous_head": "278093921ccd2103baa8cc3d7feab501507aa2a0",
-    "patch_count": 4
+    "previous_head": "9ebca89ba854c85fb22e927387d703d464bbd6d3",
+    "patch_count": 5,
+    "selected_archive_paths": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "rust-toolchain.toml",
+      "LICENSE",
+      "crates",
+      "proto",
+      "scripts"
+    ],
+    "complete_source_ancillary_changes": [
+      "deny.toml",
+      "e2e/rust/Cargo.lock",
+      "examples/governance-interceptor/Cargo.lock",
+      "examples/isolation-backend-v8/Cargo.lock",
+      "examples/supervisor-middleware-content-guard/Cargo.lock",
+      "tests/suites/conformance/Cargo.lock",
+      "tests/suites/drivers/Cargo.lock",
+      "tests/suites/features/Cargo.lock",
+      "tests/tmachine/Cargo.lock"
+    ],
+    "ancillary_scope_note": "The complete source includes the updated dependency policy and eight nested workspace locks outside the selected binary archive; 0005 contains only selected production-source changes.",
+    "source_selection_and_pristine_digest_changed": false
   },
   "shared_lifecycle_fix": {
     "repository": "NVIDIA/OpenShell",
@@ -1159,6 +1192,137 @@
   "scoped_source_qualification_baseline": "c92c2c7983b1307715f6a922366dd3759e41b35b",
   "live_main_qualification_state": "The combined dd1a55bf source remains qualified with be5; later observed main00528 is recorded separately and has no new combined compile/runtime claim.",
   "security_backports": {
+    "recorded_at": "2026-11-02T19:29:17.765601+00:00",
+    "release_target": "v0.1.0-alpha.3",
+    "compatibility_commit": "95351a9c153c66936d3d0877b90151e3bca1776d",
+    "compatibility_tree": "4d2e49f9be2f99c5a6014384ffb3d155309c73f2",
+    "previous_compatibility_commit": "9ebca89ba854c85fb22e927387d703d464bbd6d3",
+    "production_patch": "0005-dependency-advisories.patch",
+    "production_patch_sha256": "ce01a811cd1b0fd07588a301aedfe1cb9ff9d72f6b7e9b32c001d4d328fe571f",
+    "driver_pin_advanced": false,
+    "first_four_patch_bytes_changed": false,
+    "protocol_or_host_qualification_changed": false,
+    "signed_compatible_source_publication": "signed_pushed_verified",
+    "native_inventory_sha256": "1da6d205a282e53369c68c0bd7f7d91422e025afcbc7d3edd6e2dcb65cc05d44",
+    "patchset_sha256": "76bb2a206f1b009dd02c59bb20fb75805fe224bf0c5ad887cb2a89659b6e311c",
+    "resolved_packages": {
+      "jsonwebtoken": "10.3.0",
+      "crypto-bigint": "0.7.10",
+      "ctutils": "0.4.6",
+      "tokio": "1.53.3",
+      "anyhow": "1.0.104",
+      "crossbeam-channel": "0.5.15",
+      "rustls": "0.23.46",
+      "rustls-webpki": "0.103.16",
+      "z3": "0.22.0",
+      "z3-sys": "0.14.0",
+      "zip": "9.1.3",
+      "zstd": "0.14.3",
+      "zstd-safe": "8.2.0",
+      "zstd-sys": "2.1.2+zstd.1.5.7"
+    },
+    "source_verification": {
+      "affected_crypto_ssh_spiffe_and_prover_checks": "passed",
+      "strict_affected_clippy": "passed",
+      "complete_source_full_configured_cargo_deny": "passed",
+      "app_full_configured_cargo_deny": "passed",
+      "prepared_native_full_configured_cargo_deny": "passed",
+      "app_existing_pty_tls_cases": "passed",
+      "app_strict_all_target_clippy": "passed",
+      "packaging_abi_regression": "passed"
+    },
+    "existing_advisory_exceptions": [
+      {
+        "id": "RUSTSEC-2023-0071",
+        "reason": "RSA Marvin attack: the existing SSH dependency/test-fixture chain has no patched release available."
+      },
+      {
+        "id": "RUSTSEC-2025-0134",
+        "reason": "Unmaintained rustls-pemfile: existing PEM consumers require a separate API migration."
+      }
+    ],
+    "new_advisory_ignores_added": false,
+    "native_z3_gate": "The release packager loads the bundled library, requires the qualified 5.3 ABI and records build.z3_version; actual tagged assets remain subject to the release gate.",
+    "qualification_limits": "Local prover tests use static prebuilt Z3 5.3.2. Actual dynamic tagged assets/attestations are verified separately; no installed macOS host qualification or universal security-clean claim is made."
+  },
+  "alpha1_compatible_source": {
+    "repository": "NVIDIA/OpenShell",
+    "branch": "integration/appsandbox-v1alpha1/shiju-nv",
+    "head": "278093921ccd2103baa8cc3d7feab501507aa2a0",
+    "tree": "6c6c2fd26044eba9c174a13d09cdf10515bb1c68",
+    "url": "https://github.com/NVIDIA/OpenShell/commit/278093921ccd2103baa8cc3d7feab501507aa2a0",
+    "base_commit": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
+    "contains_exactly_all_three_tracked_patches": true,
+    "selected_archive_inventory_sha256": "1dd0d56903057e9c986cc71da17ffb489433dcbba82f45da3b06fe6421747ee8",
+    "signature_verified": true,
+    "remote_exact_head_verified": true,
+    "driver_pin_advanced": false,
+    "future_c92_contract_integration_drop_in_compatible": false,
+    "release": "v0.1.0-alpha.1",
+    "driver_commit": "8867bd781b0471b422b5e9e99468f70e91f01218"
+  },
+  "binary_release": {
+    "tag": "v0.1.0-alpha.3",
+    "source_ref": "refs/tags/v0.1.0-alpha.3",
+    "url": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.3",
+    "prerelease": true,
+    "paired_openshell_source": "95351a9c153c66936d3d0877b90151e3bca1776d",
+    "source_identity_authority": "The immutable tag and the attested source-manifest.json identify the driver commit, locks, five patches, selected inventory and exact loaded Z3 version.",
+    "publication_authority": "The release page and its tag workflow provide the publication state and actual asset/attestation results; this source ledger does not predict those results.",
+    "configured_dependency_audit": "Passed for both locked driver and prepared-native graphs using the complete compatible source policy, with the two existing exceptions recorded below.",
+    "installed_native_runtime_qualification_claimed": false,
+    "alpha1_and_alpha2_tags_and_assets_preserved": true
+  },
+  "inspected_main_assessment": "00528 changes stable-release CI only and invalidates no existing product proof; combined source qualification remains at be5.",
+  "compatibility_source_updated_at": "2026-11-02T19:26:41.926575+00:00",
+  "compatibility_update_local_date": "2026-11-03",
+  "pr_snapshot_scope_note": "The PR heads, CI, integration and upstream-main fields retain the dated 2026-11-02 snapshot; the Alpha3 compatibility update does not refresh that snapshot.",
+  "driver_repository_metadata_ref": "refs/tags/v0.1.0-alpha.3",
+  "driver_repository_metadata_authority": "The tag and each release bundle source-manifest.json identify the exact driver source commit.",
+  "historical_driver_repository_metadata_commit": "61d0462343462a5f2849094b39e70163e087419e",
+  "alpha2_compatible_source": {
+    "repository": "NVIDIA/OpenShell",
+    "branch": "integration/appsandbox-v1alpha1/shiju-nv",
+    "head": "9ebca89ba854c85fb22e927387d703d464bbd6d3",
+    "tree": "bd5558d0770e545e8a564ff4969e298d40d0abdf",
+    "url": "https://github.com/NVIDIA/OpenShell/commit/9ebca89ba854c85fb22e927387d703d464bbd6d3",
+    "base_commit": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
+    "selected_archive_inventory_sha256": "1945f249777f59cd946d83c771b0ee83025145e5b33d111fd6957e0abade7eea",
+    "signature_verified": true,
+    "remote_exact_head_verified": true,
+    "driver_pin_advanced": false,
+    "future_c92_contract_integration_drop_in_compatible": false,
+    "contains_exactly_all_four_tracked_patches": true,
+    "dco_verified": true,
+    "previous_head": "278093921ccd2103baa8cc3d7feab501507aa2a0",
+    "patch_count": 4,
+    "release": "v0.1.0-alpha.2",
+    "driver_commit": "c48a51eca093cdd14e235d9b9c22e90ca1679090"
+  },
+  "alpha2_binary_release": {
+    "id": 431792436,
+    "tag": "v0.1.0-alpha.2",
+    "url": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.2",
+    "published_at": "2026-11-02T18:04:37Z",
+    "prerelease": true,
+    "source_commit": "c48a51eca093cdd14e235d9b9c22e90ca1679090",
+    "source_tree": "ee2fcc497a7ebd59537a86d96461277fedd71cd1",
+    "paired_openshell_source": "9ebca89ba854c85fb22e927387d703d464bbd6d3",
+    "source_ci": {
+      "result": "success",
+      "url": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41494823812"
+    },
+    "tag_build": {
+      "result": "success",
+      "url": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41494824370"
+    },
+    "actual_assets_and_tag_bound_attestations_verified": true,
+    "attestation_url": "https://github.com/ai-openshell/driver-macos-appsandbox/attestations/62759039",
+    "full_dependency_advisory_audit": "failed on inherited pinned-base findings; disclosed in release notes",
+    "installed_native_runtime_qualification_claimed": false,
+    "alpha1_tag_and_assets_preserved": true
+  },
+  "alpha2_security_backports": {
     "recorded_at": "2026-11-02T17:22:53.649749+00:00",
     "release": "v0.1.0-alpha.2",
     "upstream_prs": [
@@ -1194,45 +1358,5 @@
       "strict_affected_clippy": "pass",
       "full_cargo_deny": "Failed on inherited pinned-base findings; disclosed in the published Alpha2 release notes."
     }
-  },
-  "alpha1_compatible_source": {
-    "repository": "NVIDIA/OpenShell",
-    "branch": "integration/appsandbox-v1alpha1/shiju-nv",
-    "head": "278093921ccd2103baa8cc3d7feab501507aa2a0",
-    "tree": "6c6c2fd26044eba9c174a13d09cdf10515bb1c68",
-    "url": "https://github.com/NVIDIA/OpenShell/commit/278093921ccd2103baa8cc3d7feab501507aa2a0",
-    "base_commit": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
-    "contains_exactly_all_three_tracked_patches": true,
-    "selected_archive_inventory_sha256": "1dd0d56903057e9c986cc71da17ffb489433dcbba82f45da3b06fe6421747ee8",
-    "signature_verified": true,
-    "remote_exact_head_verified": true,
-    "driver_pin_advanced": false,
-    "future_c92_contract_integration_drop_in_compatible": false,
-    "release": "v0.1.0-alpha.1",
-    "driver_commit": "8867bd781b0471b422b5e9e99468f70e91f01218"
-  },
-  "binary_release": {
-    "id": 431792436,
-    "tag": "v0.1.0-alpha.2",
-    "url": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.2",
-    "published_at": "2026-11-02T18:04:37Z",
-    "prerelease": true,
-    "source_commit": "c48a51eca093cdd14e235d9b9c22e90ca1679090",
-    "source_tree": "ee2fcc497a7ebd59537a86d96461277fedd71cd1",
-    "paired_openshell_source": "9ebca89ba854c85fb22e927387d703d464bbd6d3",
-    "source_ci": {
-      "result": "success",
-      "url": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41494823812"
-    },
-    "tag_build": {
-      "result": "success",
-      "url": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41494824370"
-    },
-    "actual_assets_and_tag_bound_attestations_verified": true,
-    "attestation_url": "https://github.com/ai-openshell/driver-macos-appsandbox/attestations/62759039",
-    "full_dependency_advisory_audit": "failed on inherited pinned-base findings; disclosed in release notes",
-    "installed_native_runtime_qualification_claimed": false,
-    "alpha1_tag_and_assets_preserved": true
-  },
-  "inspected_main_assessment": "00528 changes stable-release CI only and invalidates no existing product proof; combined source qualification remains at be5."
+  }
 }

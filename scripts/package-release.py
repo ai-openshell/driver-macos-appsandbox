@@ -5,6 +5,7 @@
 """Package and verify matched tools around the unchanged privileged installation."""
 
 import argparse
+import ctypes
 import hashlib
 import importlib.util
 import io
@@ -176,6 +177,22 @@ def verify_macho(root):
         )
 
 
+def z3_version(root):
+    libraries = list((root / "lib").glob("libz3*.dylib"))
+    if len(libraries) != 1:
+        raise ValueError("Release must contain exactly one Z3 library")
+    library = ctypes.CDLL(str(libraries[0].resolve(strict=True)))
+    version = [ctypes.c_uint() for _ in range(4)]
+    library.Z3_get_version.argtypes = [ctypes.POINTER(ctypes.c_uint)] * 4
+    library.Z3_get_version.restype = None
+    library.Z3_get_version(*(ctypes.byref(part) for part in version))
+    values = [part.value for part in version]
+    # z3-sys 0.14's pregenerated enums require the qualified 5.3 ABI.
+    if values[:2] != [5, 3]:
+        raise ValueError(f"Release requires Z3 5.3; library reports {values}")
+    return ".".join(map(str, values))
+
+
 def source_manifest(source_repo, compatibility_commit):
     if not re.fullmatch(r"[0-9a-f]{40}", compatibility_commit):
         raise ValueError("Compatibility source must be an immutable full commit ID")
@@ -283,6 +300,9 @@ def verify(root):
     verify_checksums(root)
     check_layout(root)
     verify_macho(root)
+    recorded = json.loads((root / "source-manifest.json").read_text())
+    if recorded["build"].get("z3_version") != z3_version(root):
+        raise ValueError("Recorded Z3 version differs from the release library")
     # A relocated copy proves setup does not need the build directory or Homebrew.
     with tempfile.TemporaryDirectory(prefix="appsandbox-release-smoke-") as temporary:
         stage = Path(temporary)
@@ -349,6 +369,7 @@ def build(args):
     )
     bundle_z3(output)
     provenance = source_manifest(args.source_repo, args.compatibility_commit)
+    provenance["build"]["z3_version"] = z3_version(output)
     (output / "source-manifest.json").write_text(
         json.dumps(provenance, indent=2) + "\n"
     )

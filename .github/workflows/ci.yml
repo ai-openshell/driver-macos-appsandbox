@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      OPENSHELL_COMPATIBILITY_COMMIT: 95351a9c153c66936d3d0877b90151e3bca1776d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,6 +34,8 @@ jobs:
         run: |
           git init -q "$RUNNER_TEMP/OpenShell"
           git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/NVIDIA/OpenShell "$(cat UPSTREAM_REVISION)"
+          git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/NVIDIA/OpenShell "$OPENSHELL_COMPATIBILITY_COMMIT"
+          git -C "$RUNNER_TEMP/OpenShell" show "$OPENSHELL_COMPATIBILITY_COMMIT:deny.toml" > "$RUNNER_TEMP/openshell-deny.toml"
 
       - name: Prepare the pinned upstream snapshot
         run: ./scripts/prepare-upstream.sh --local-repo "$RUNNER_TEMP/OpenShell"
@@ -42,6 +45,12 @@ jobs:
 
       - name: Check release packaging contract
         run: /usr/bin/python3 scripts/test-release-package.py
+
+      - name: Audit the driver and matched OpenShell dependencies
+        run: |
+          cargo install cargo-deny --version 0.20.2 --locked
+          cargo deny --locked --config "$RUNNER_TEMP/openshell-deny.toml" check
+          cargo deny --locked --manifest-path .upstream/OpenShell-native/Cargo.toml --config "$RUNNER_TEMP/openshell-deny.toml" check
 
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings

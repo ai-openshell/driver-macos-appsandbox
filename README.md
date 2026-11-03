@@ -8,6 +8,115 @@ There's no VM and no Linux guest. Workloads are Mach-O processes on the host's D
 
 > **Alpha.** Expect breaking changes. It uses a root helper and Full Disk Access. Keep its bundled OpenShell CLI and gateway together; rolling OpenShell builds are not interchangeable. Only one macOS build has run the lifecycle live, and nothing has had an independent security review. Read [Before you rely on this](docs/security-model.md#before-you-rely-on-this) and [validation](docs/parity.md#validation) before you evaluate it.
 
+## Quick start
+
+Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.3). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
+
+For an agent-assisted installation, point your agent to [AGENTS.md](AGENTS.md) and the [OpenShell App Sandbox Agent Skill](.agents/skills/openshell-appsandbox/SKILL.md). Ask it to download and verify the release, install or upgrade this Mac, qualify the host and run a sandbox lifecycle check. You handle administrator authentication and the Full Disk Access grant locally.
+
+Already installed? Follow [Upgrade](docs/operations.md#upgrade) to preserve your configuration and credentials. The steps below are for a new installation.
+
+### Prerequisites
+
+- An Apple silicon Mac on macOS 26 with SIP on and a sealed system volume.
+- An administrator with `sudo` who can grant the helper [Full Disk Access](docs/install.md#full-disk-access) in System Settings, or an MDM privacy profile that grants it. Without it, no sandbox account can be deleted.
+- The GitHub CLI (`gh`), authenticated for this repository, to download and verify the release assets.
+- The complete release bundle from step 1. It includes the matching OpenShell CLI, gateway and Z3 library; Rust, uv, Homebrew and a source checkout are not required.
+- The Directory Services names `_osasb*` and UIDs and GIDs 62000..62999, reserved for the helper. No administrator, MDM or other root program may change them while the helper or its leases exist. A collision fails without repair.
+
+Qualification checks SIP, the sealed volume and Full Disk Access. Run each step as the operator from the extracted release directory, unless it uses `sudo`. Keep that directory at a stable path while the gateway runs.
+
+### 1. Download the complete release
+
+Download with `gh` or `curl`, because a browser quarantines the files. Verify the archive checksum and build provenance before extracting it:
+
+```bash
+release_dir="$HOME/Applications/OpenShellAppSandbox/v0.1.0-alpha.3"
+mkdir -p "$release_dir"
+cd "$release_dir"
+gh release download v0.1.0-alpha.3 --repo ai-openshell/driver-macos-appsandbox \
+  --pattern '*.tar.gz' --pattern '*.tar.gz.sha256' \
+  --pattern '*.manifest-sha256' --pattern 'helper-admin.sh*'
+shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-alpha.3-macos-arm64.tar.gz.sha256
+gh attestation verify openshell-driver-appsandbox-v0.1.0-alpha.3-macos-arm64.tar.gz \
+  --repo ai-openshell/driver-macos-appsandbox \
+  --source-ref refs/tags/v0.1.0-alpha.3 \
+  --signer-workflow ai-openshell/driver-macos-appsandbox/.github/workflows/release.yml
+gh attestation verify helper-admin.sh --repo ai-openshell/driver-macos-appsandbox \
+  --source-ref refs/tags/v0.1.0-alpha.3 \
+  --signer-workflow ai-openshell/driver-macos-appsandbox/.github/workflows/release.yml
+tar -xzf openshell-driver-appsandbox-v0.1.0-alpha.3-macos-arm64.tar.gz
+cd openshell-driver-appsandbox-v0.1.0-alpha.3-macos-arm64
+shasum -a 256 -c release-files-sha256.txt
+export PATH="$PWD/bin:$PATH"
+```
+
+The bundle contains `bin/openshell`, `bin/openshell-gateway`, their Z3 library, setup scripts and deploy templates. `installation/` contains the signed helper, driver, supervisor and runner. The release notes list the installation manifest SHA-256 and helper-admin SHA-256 for step 3. The binaries are ad hoc signed and are not notarized.
+
+`source-manifest.json` identifies the driver commit, the pinned OpenShell source and every tracked patch. The [patch directory](patches/OpenShell/README.md) contains all patches used by this driver. Complete compatible OpenShell source is published at [95351a9c](https://github.com/NVIDIA/OpenShell/commit/95351a9c153c66936d3d0877b90151e3bca1776d) on [integration/appsandbox-v1alpha1/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-v1alpha1/shiju-nv). The newer OpenShell contract integration is review and adoption work; it is not a replacement for this release's matched source. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
+
+### 2. Prepare the operator configuration
+
+```bash
+./scripts/setup-operator.sh prepare \
+  --cli-bin "$PWD/bin/openshell" --gateway-bin "$PWD/bin/openshell-gateway"
+```
+
+This creates the gateway TLS, the helper's client certificate, the gateway configuration and the LaunchAgent definitions under `~/Library/Application Support/OpenShellAppSandbox`. It registers the gateway `appsandbox` at `https://localhost:18780` with the CLI, then prints the step 3 commands with your paths filled in. See [installation details](docs/install.md#prepare) for its options.
+
+### 3. Install the root helper
+
+The administrator runs a root-owned copy of `scripts/helper-admin.sh` from a root-owned directory. Compare its SHA-256 with the release notes, or, for a source build, with the hash of the copy you reviewed.
+
+```bash
+helper_admin_sha256=$(cat ../helper-admin.sh.sha256)
+manifest_sha256=$(cat ../openshell-driver-appsandbox-v0.1.0-alpha.3-macos-arm64.manifest-sha256)
+stage=/private/var/root/openshell-appsandbox
+sudo /usr/bin/install -d -o root -g wheel -m 0700 "$stage"
+sudo /usr/bin/install -o root -g wheel -m 0500 scripts/helper-admin.sh "$stage/"
+printf '%s  %s\n' "$helper_admin_sha256" "$stage/helper-admin.sh" | sudo /usr/bin/shasum -a 256 -c
+sudo /bin/sh "$stage/helper-admin.sh" install \
+    --artifacts-dir "$PWD/installation" \
+    --expected-manifest-sha256 "$manifest_sha256" \
+    --credentials-dir "$HOME/Library/Application Support/OpenShellAppSandbox/helper-credentials" \
+    --operator-uid "$(id -u)" \
+    --gateway-endpoint https://localhost:18780 \
+    --bootstrap
+```
+
+`install` verifies the candidate before it writes anything, and `--bootstrap` starts the LaunchDaemon.
+
+Then grant Full Disk Access. In System Settings > Privacy & Security > Full Disk Access, add `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper` and turn it on. Press Cmd-Shift-G in the file dialog to type the path. The grant names this exact build, so you grant it again after every [upgrade](docs/operations.md#upgrade).
+
+### 4. Qualify the host and start the services
+
+```bash
+./scripts/setup-operator.sh start
+```
+
+This runs `appsandbox-helper qualify`, then loads the driver and gateway LaunchAgents. If qualification fails, it names the failed stage. Fix it and run `start` again.
+
+### 5. Create a sandbox
+
+```bash
+openshell --gateway appsandbox sandbox create --name demo \
+    --from appsandbox:offline --policy deploy/native-policy.yaml \
+    --detach --no-tty --no-auto-providers \
+    -- /bin/sleep 3600
+openshell --gateway appsandbox sandbox exec demo --no-tty --no-login-shell -- /usr/bin/id
+```
+
+`id` reports a UID in 62000..62999. Try the lifecycle and remove the example when finished:
+
+```bash
+openshell --gateway appsandbox sandbox stop demo
+openshell --gateway appsandbox sandbox start demo
+openshell --gateway appsandbox sandbox exec demo --no-tty --no-login-shell -- /usr/bin/id
+openshell --gateway appsandbox sandbox delete demo
+```
+
+Labels are optional. The `required_labels` table in `gateway.toml` admits external resources, such as the volumes that the Docker and Podman drivers attach, not sandboxes, and this driver attaches none. Keep it equal to the driver's `--resource-admission-config`, because the gateway refuses a driver whose admission policy differs.
+
 ## How it works
 
 | Component | Runs as | What it does |
@@ -60,93 +169,6 @@ Share OpenShell's protocol contracts and move generic fixes upstream. Extract a 
 | Workloads | No setuid programs. Generated binaries and scripts inherit App Sandbox; existing quarantine is preserved. The Command Line Tools are on `PATH`; see [running workloads](docs/workloads.md). |
 | Fleet | An MDM can grant Full Disk Access with the profile each release attaches; see [Full Disk Access](docs/install.md#full-disk-access). |
 | Accounts | At most 1,000 sandboxes over the life of an installation; see the [account lifetime limit](docs/operations.md#account-lifetime-limit). |
-
-## Quick start
-
-### Prerequisites
-
-- An Apple silicon Mac on macOS 26 with SIP on and a sealed system volume.
-- An administrator with `sudo` who can grant the helper [Full Disk Access](docs/install.md#full-disk-access) in System Settings, or an MDM privacy profile that grants it. Without it, no sandbox account can be deleted.
-- The GitHub CLI (`gh`), authenticated for this repository, to download and verify the release assets.
-- The complete release bundle from step 1. It includes the matching OpenShell CLI, gateway and Z3 library; Rust, uv, Homebrew and a source checkout are not required.
-- The Directory Services names `_osasb*` and UIDs and GIDs 62000..62999, reserved for the helper. No administrator, MDM or other root program may change them while the helper or its leases exist. A collision fails without repair.
-
-Qualification checks SIP, the sealed volume and Full Disk Access. Run each step as the operator from the extracted release directory, unless it uses `sudo`. Keep that directory at a stable path while the gateway runs.
-
-### 1. Download the complete release
-
-Download with `gh` or `curl`, because a browser quarantines the files. Verify the archive checksum and build provenance before extracting it:
-
-```bash
-gh release download v0.1.0-alpha.3 --repo ai-openshell/driver-macos-appsandbox \
-  --pattern '*.tar.gz' --pattern '*.tar.gz.sha256' \
-  --pattern '*.manifest-sha256' --pattern 'helper-admin.sh*'
-shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-alpha.3-macos-arm64.tar.gz.sha256
-gh attestation verify openshell-driver-appsandbox-v0.1.0-alpha.3-macos-arm64.tar.gz \
-  --repo ai-openshell/driver-macos-appsandbox
-gh attestation verify helper-admin.sh --repo ai-openshell/driver-macos-appsandbox
-tar -xzf openshell-driver-appsandbox-v0.1.0-alpha.3-macos-arm64.tar.gz
-cd openshell-driver-appsandbox-v0.1.0-alpha.3-macos-arm64
-shasum -a 256 -c release-files-sha256.txt
-export PATH="$PWD/bin:$PATH"
-```
-
-The bundle contains `bin/openshell`, `bin/openshell-gateway`, their Z3 library, setup scripts and deploy templates. `installation/` contains the signed helper, driver, supervisor and runner. The release notes list the installation manifest SHA-256 and helper-admin SHA-256 for step 3. The binaries are ad hoc signed and are not notarized.
-
-`source-manifest.json` identifies the driver commit, the pinned OpenShell source and every tracked patch. The [patch directory](patches/OpenShell/README.md) contains all patches used by this driver. Complete compatible OpenShell source is published at [95351a9c](https://github.com/NVIDIA/OpenShell/commit/95351a9c153c66936d3d0877b90151e3bca1776d) on [integration/appsandbox-v1alpha1/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-v1alpha1/shiju-nv). The newer OpenShell contract integration is review and adoption work; it is not a replacement for this release's matched source. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
-
-### 2. Prepare the operator configuration
-
-```bash
-./scripts/setup-operator.sh prepare \
-  --cli-bin "$PWD/bin/openshell" --gateway-bin "$PWD/bin/openshell-gateway"
-```
-
-This creates the gateway TLS, the helper's client certificate, the gateway configuration and the LaunchAgent definitions under `~/Library/Application Support/OpenShellAppSandbox`. It registers the gateway `appsandbox` at `https://localhost:18780` with the CLI, then prints the step 3 commands with your paths filled in. See [installation details](docs/install.md#prepare) for its options.
-
-### 3. Install the root helper
-
-The administrator runs a root-owned copy of `scripts/helper-admin.sh` from a root-owned directory. Compare its SHA-256 with the release notes, or, for a source build, with the hash of the copy you reviewed.
-
-```bash
-stage=/private/var/root/openshell-appsandbox
-sudo /usr/bin/install -d -o root -g wheel -m 0700 "$stage"
-sudo /usr/bin/install -o root -g wheel -m 0500 scripts/helper-admin.sh "$stage/"
-echo "HELPER_ADMIN_SHA256  $stage/helper-admin.sh" | sudo /usr/bin/shasum -a 256 -c
-sudo /bin/sh "$stage/helper-admin.sh" install \
-    --artifacts-dir "$PWD/installation" \
-    --expected-manifest-sha256 MANIFEST_SHA256 \
-    --credentials-dir "$HOME/Library/Application Support/OpenShellAppSandbox/helper-credentials" \
-    --operator-uid "$(id -u)" \
-    --gateway-endpoint https://localhost:18780 \
-    --bootstrap
-```
-
-`install` verifies the candidate before it writes anything, and `--bootstrap` starts the LaunchDaemon.
-
-Then grant Full Disk Access. In System Settings > Privacy & Security > Full Disk Access, add `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper` and turn it on. Press Cmd-Shift-G in the file dialog to type the path. The grant names this exact build, so you grant it again after every [upgrade](docs/operations.md#upgrade).
-
-### 4. Qualify the host and start the services
-
-```bash
-./scripts/setup-operator.sh start
-```
-
-This runs `appsandbox-helper qualify`, then loads the driver and gateway LaunchAgents. If qualification fails, it names the failed stage. Fix it and run `start` again.
-
-### 5. Create a sandbox
-
-```bash
-openshell --gateway appsandbox sandbox create --name demo \
-    --from appsandbox:offline --policy deploy/native-policy.yaml \
-    --detach --no-tty --no-auto-providers \
-    -- /bin/sleep 3600
-openshell --gateway appsandbox sandbox exec demo --no-tty --no-login-shell -- /usr/bin/id
-```
-
-`id` reports a UID in 62000..62999. `sandbox stop`, `start` and `delete` work as usual.
-
-Labels are optional. The `required_labels` table in `gateway.toml` admits external resources, such as the volumes that the Docker and Podman drivers attach, not sandboxes, and this driver attaches none. Keep it equal to the driver's `--resource-admission-config`, because the gateway refuses a driver whose admission policy differs.
 
 ## Documentation
 

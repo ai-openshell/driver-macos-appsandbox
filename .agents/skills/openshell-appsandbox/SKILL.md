@@ -1,0 +1,74 @@
+---
+name: openshell-appsandbox
+description: Install, upgrade and use the released OpenShell App Sandbox driver and matched OpenShell tools on an Apple silicon Mac, and verify the installed sandbox lifecycle.
+---
+
+# OpenShell App Sandbox
+
+Use the published binary bundle for installation. Read the
+[quick start](../../../README.md#quick-start),
+[installation details](../../../docs/install.md) and, for an existing setup,
+[upgrade instructions](../../../docs/operations.md#upgrade).
+Use the release named by that guide; prereleases may not appear in GitHub's
+`latest` endpoint. No Rust, uv, Homebrew or OpenShell source build is needed.
+
+## Choose the installation path
+
+Check the host architecture and macOS version, the installed helper at
+`/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox`, the operator
+state at `~/Library/Application Support/OpenShellAppSandbox`, the existing
+LaunchAgents and the `appsandbox` gateway registration. Supported hosts are
+Apple silicon Macs on macOS 26 with SIP enabled and a sealed system volume.
+
+For a new setup, follow the quick start. For an existing setup, inspect its
+sandboxes and use the upgrade procedure. Retain credentials, data and leases.
+If another workload must stop before an upgrade and the user's request does
+not cover interrupting it, explain which workload needs attention and wait.
+
+## Download and install
+
+Download the release assets from `ai-openshell/driver-macos-appsandbox` into a
+new, stable directory. The repository currently requires authenticated GitHub
+access. Verify checksums and GitHub provenance for the archive and
+`helper-admin.sh` before extraction or execution. Bind verification to the
+chosen release tag and this repository's release workflow.
+
+Use `bin/openshell` and `bin/openshell-gateway` from that extracted bundle.
+Keep its bundled Z3 library beside them. Use explicit paths while setting up;
+a CLI elsewhere on PATH can speak a different protocol. The source manifest
+identifies the exact paired OpenShell revision.
+
+Run operator setup as the logged-in user. Obtain the installer and installation
+manifest hashes from the verified release assets, then follow the documented
+root-owned staging and helper installation commands. A root helper upgrade
+also needs the matching downloaded CLI and gateway: update the operator's
+gateway LaunchAgent path and restart both services as described in Operations.
+
+The user's request to install authorizes the necessary installation steps.
+When the Mac requires administrator authentication, let the user authenticate
+locally; never ask for a password in chat. Full Disk Access is a separate System
+Settings or MDM step for the exact helper build. Wait for that grant when needed,
+then run qualification again. Preserve SIP, qualification gates and retained
+account records.
+
+## Use and verify
+
+After qualification and service startup, run the bundled CLI against the
+`appsandbox` gateway. Follow the README's create and exec example, then stop,
+start and delete the test sandbox. Use a unique name of at most 19 bytes.
+Delete only resources created for this task. Check that the workload uses a
+dedicated UID in 62000..62999 and that its account and processes disappear after
+deletion; API acceptance alone does not prove cleanup.
+
+When working from this repository, the existing
+[lifecycle script](../../../scripts/e2e-lifecycle.sh) exercises those steps and
+[parity script](../../../scripts/e2e-parity.py) checks terminals, environment,
+file transfer and restart. Run them with the downloaded CLI on PATH against a
+qualified installation. The lifecycle script requires an empty gateway; inspect
+existing workloads before using it. These scripts do not build the product.
+
+Report the release and source identities, qualification result, actual checks
+run, cleanup result and any remaining local action. Keep private keys and
+credentials out of logs. A successful download or packaging check is not an
+installed lifecycle result. The binaries are ad hoc signed and not notarized;
+the alpha limitations in the README still apply.

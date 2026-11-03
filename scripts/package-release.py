@@ -59,11 +59,17 @@ def check_layout(root):
         *(f"bin/{name}" for name in TOOLS),
         "scripts/setup-operator.sh",
         "scripts/helper-admin.sh",
+        "scripts/e2e-lifecycle.sh",
+        "scripts/e2e-parity.py",
         *(f"deploy/{name}" for name in DEPLOY),
         "LICENSE",
         "licenses/OpenShell-LICENSE",
         "licenses/Z3-LICENSE.txt",
         "README.md",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+        ".agents/skills/openshell-appsandbox/SKILL.md",
         "docs/install.md",
         "source-manifest.json",
     ]
@@ -148,14 +154,27 @@ def bundle_z3(output):
         run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", path)
 
 
+def minimum_macos(path):
+    versions = re.findall(
+        r"^\s*minos\s+([0-9]+(?:\.[0-9]+)*)\s*$",
+        run("/usr/bin/vtool", "-show-build", path),
+        re.M,
+    )
+    if len(versions) != 1:
+        raise ValueError(f"Expected one macOS deployment target: {path}")
+    return versions[0]
+
+
 def verify_macho(root):
     root = root.resolve(strict=True)
+    minimum_versions = []
     for path in files(root):
         if "Mach-O" not in run("/usr/bin/file", "-b", path):
             continue
         if run("/usr/bin/lipo", "-archs", path) != "arm64":
             raise ValueError(f"Release executable is not arm64: {path}")
         run("/usr/bin/codesign", "--verify", "--strict", path)
+        minimum_versions.append(minimum_macos(path))
         for dependency in dependencies(path):
             if dependency.startswith(("/System/Library/", "/usr/lib/")):
                 continue
@@ -175,6 +194,7 @@ def verify_macho(root):
             "--strict",
             root / "installation" / name,
         )
+    return max(minimum_versions, key=lambda version: tuple(map(int, version.split("."))))
 
 
 def z3_version(root):
@@ -288,7 +308,7 @@ def source_manifest(source_repo, compatibility_commit):
             "notarized": False,
         },
         "runtime": {
-            "macos_majors": [26],
+            "host_qualification_required": True,
             "architecture": "arm64",
             "root_helper_and_fda_required": True,
         },
@@ -299,8 +319,10 @@ def verify(root):
     root = root.resolve(strict=True)
     verify_checksums(root)
     check_layout(root)
-    verify_macho(root)
+    minimum = verify_macho(root)
     recorded = json.loads((root / "source-manifest.json").read_text())
+    if recorded["runtime"].get("minimum_macos") != minimum:
+        raise ValueError("Recorded minimum macOS differs from the release binaries")
     if recorded["build"].get("z3_version") != z3_version(root):
         raise ValueError("Recorded Z3 version differs from the release library")
     # A relocated copy proves setup does not need the build directory or Homebrew.
@@ -356,12 +378,16 @@ def build(args):
         ):
             raise ValueError(f"Missing matched OpenShell tool: {name}")
         shutil.copy2(source, output / "bin" / name)
-    for name in ("setup-operator.sh", "helper-admin.sh"):
+    for name in ("setup-operator.sh", "helper-admin.sh", "e2e-lifecycle.sh", "e2e-parity.py"):
         shutil.copy2(ROOT / "scripts" / name, output / "scripts" / name)
     for name in DEPLOY:
         shutil.copy2(ROOT / "deploy" / name, output / "deploy" / name)
-    for name in ("LICENSE", "README.md"):
+    for name in ("LICENSE", "README.md", "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md"):
         shutil.copy2(ROOT / name, output / name)
+    shutil.copytree(
+        ROOT / ".agents/skills/openshell-appsandbox",
+        output / ".agents/skills/openshell-appsandbox",
+    )
     shutil.copytree(ROOT / "docs", output / "docs")
     shutil.copy2(
         ROOT / ".upstream/OpenShell-native/LICENSE",
@@ -370,11 +396,11 @@ def build(args):
     bundle_z3(output)
     provenance = source_manifest(args.source_repo, args.compatibility_commit)
     provenance["build"]["z3_version"] = z3_version(output)
+    provenance["runtime"]["minimum_macos"] = verify_macho(output)
     (output / "source-manifest.json").write_text(
         json.dumps(provenance, indent=2) + "\n"
     )
     check_layout(output)
-    verify_macho(output)
     write_checksums(output)
     verify_checksums(output)
     print(f"Complete release bundle: {output}")

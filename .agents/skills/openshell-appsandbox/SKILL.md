@@ -17,8 +17,10 @@ Use the release named by that guide; prereleases may not appear in GitHub's
 Check the host architecture and macOS version, the installed helper at
 `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox`, the operator
 state at `~/Library/Application Support/OpenShellAppSandbox`, the existing
-LaunchAgents and the `appsandbox` gateway registration. Supported hosts are
-Apple silicon Macs on macOS 26 with SIP enabled and a sealed system volume.
+LaunchAgents and the `appsandbox` gateway registration. Hosts need Apple silicon, SIP enabled and a sealed system volume. Read the
+bundle’s compiled minimum macOS requirement from `source-manifest.json`; there
+is no macOS-major allowlist. Other versions may attempt qualification. Record
+the OS build and failed check when reporting a compatibility problem.
 
 For a new setup, follow the quick start. For an existing setup, inspect its
 sandboxes and use the upgrade procedure. Retain credentials, data and leases.
@@ -60,9 +62,9 @@ Delete only resources created for this task. Check that the workload uses a
 dedicated UID in 62000..62999 and that its account and processes disappear after
 deletion; API acceptance alone does not prove cleanup.
 
-When working from this repository, the existing
-[lifecycle script](../../../scripts/e2e-lifecycle.sh) exercises those steps and
-[parity script](../../../scripts/e2e-parity.py) checks terminals, environment,
+The bundle and this repository include the existing
+[lifecycle script](../../../scripts/e2e-lifecycle.sh) for those steps and
+[parity script](../../../scripts/e2e-parity.py) for terminals, environment,
 file transfer and restart. Run them with the downloaded CLI on PATH against a
 qualified installation. The lifecycle script requires an empty gateway; inspect
 existing workloads before using it. These scripts do not build the product.

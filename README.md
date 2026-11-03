@@ -10,7 +10,7 @@ There's no VM and no Linux guest. Workloads are Mach-O processes on the host's D
 
 ## Quick start
 
-Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.3). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
+Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.4). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
 
 For an agent-assisted installation, point your agent to [AGENTS.md](AGENTS.md) and the [OpenShell App Sandbox Agent Skill](.agents/skills/openshell-appsandbox/SKILL.md). Ask it to download and verify the release, install or upgrade this Mac, qualify the host and run a sandbox lifecycle check. You handle administrator authentication and the Full Disk Access grant locally.
 
@@ -18,7 +18,7 @@ Already installed? Follow [Upgrade](docs/operations.md#upgrade) to preserve your
 
 ### Prerequisites
 
-- An Apple silicon Mac on macOS 26 with SIP on and a sealed system volume.
+- An Apple silicon Mac with SIP on and a sealed system volume. The release manifest records the binaries’ minimum macOS requirement; host qualification checks whether this Mac can run the sandbox.
 - An administrator with `sudo` who can grant the helper [Full Disk Access](docs/install.md#full-disk-access) in System Settings, or an MDM privacy profile that grants it. Without it, no sandbox account can be deleted.
 - The GitHub CLI (`gh`), authenticated for this repository, to download and verify the release assets.
 - The complete release bundle from step 1. It includes the matching OpenShell CLI, gateway and Z3 library; Rust, uv, Homebrew and a source checkout are not required.
@@ -31,27 +31,27 @@ Qualification checks SIP, the sealed volume and Full Disk Access. Run each step 
 Download with `gh` or `curl`, because a browser quarantines the files. Verify the archive checksum and build provenance before extracting it:
 
 ```bash
-release_dir="$HOME/Applications/OpenShellAppSandbox/v0.1.0-alpha.3"
+release_dir="$HOME/Applications/OpenShellAppSandbox/v0.1.0-alpha.4"
 mkdir -p "$release_dir"
 cd "$release_dir"
-gh release download v0.1.0-alpha.3 --repo ai-openshell/driver-macos-appsandbox \
+gh release download v0.1.0-alpha.4 --repo ai-openshell/driver-macos-appsandbox \
   --pattern '*.tar.gz' --pattern '*.tar.gz.sha256' \
   --pattern '*.manifest-sha256' --pattern 'helper-admin.sh*'
-shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-alpha.3-macos-arm64.tar.gz.sha256
-gh attestation verify openshell-driver-appsandbox-v0.1.0-alpha.3-macos-arm64.tar.gz \
+shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-alpha.4-macos-arm64.tar.gz.sha256
+gh attestation verify openshell-driver-appsandbox-v0.1.0-alpha.4-macos-arm64.tar.gz \
   --repo ai-openshell/driver-macos-appsandbox \
-  --source-ref refs/tags/v0.1.0-alpha.3 \
+  --source-ref refs/tags/v0.1.0-alpha.4 \
   --signer-workflow ai-openshell/driver-macos-appsandbox/.github/workflows/release.yml
 gh attestation verify helper-admin.sh --repo ai-openshell/driver-macos-appsandbox \
-  --source-ref refs/tags/v0.1.0-alpha.3 \
+  --source-ref refs/tags/v0.1.0-alpha.4 \
   --signer-workflow ai-openshell/driver-macos-appsandbox/.github/workflows/release.yml
-tar -xzf openshell-driver-appsandbox-v0.1.0-alpha.3-macos-arm64.tar.gz
-cd openshell-driver-appsandbox-v0.1.0-alpha.3-macos-arm64
+tar -xzf openshell-driver-appsandbox-v0.1.0-alpha.4-macos-arm64.tar.gz
+cd openshell-driver-appsandbox-v0.1.0-alpha.4-macos-arm64
 shasum -a 256 -c release-files-sha256.txt
 export PATH="$PWD/bin:$PATH"
 ```
 
-The bundle contains `bin/openshell`, `bin/openshell-gateway`, their Z3 library, setup scripts and deploy templates. `installation/` contains the signed helper, driver, supervisor and runner. The release notes list the installation manifest SHA-256 and helper-admin SHA-256 for step 3. The binaries are ad hoc signed and are not notarized.
+The bundle contains `bin/openshell`, `bin/openshell-gateway`, their Z3 library, setup scripts, deploy templates, the Agent Skill and the installed e2e checks. `source-manifest.json` records the minimum macOS deployment target measured from the compiled binaries. `installation/` contains the signed helper, driver, supervisor and runner. The release notes list the installation manifest SHA-256 and helper-admin SHA-256 for step 3. The binaries are ad hoc signed and are not notarized.
 
 `source-manifest.json` identifies the driver commit, the pinned OpenShell source and every tracked patch. The [patch directory](patches/OpenShell/README.md) contains all patches used by this driver. Complete compatible OpenShell source is published at [95351a9c](https://github.com/NVIDIA/OpenShell/commit/95351a9c153c66936d3d0877b90151e3bca1776d) on [integration/appsandbox-v1alpha1/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-v1alpha1/shiju-nv). The newer OpenShell contract integration is review and adoption work; it is not a replacement for this release's matched source. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
 
@@ -70,7 +70,7 @@ The administrator runs a root-owned copy of `scripts/helper-admin.sh` from a roo
 
 ```bash
 helper_admin_sha256=$(cat ../helper-admin.sh.sha256)
-manifest_sha256=$(cat ../openshell-driver-appsandbox-v0.1.0-alpha.3-macos-arm64.manifest-sha256)
+manifest_sha256=$(cat ../openshell-driver-appsandbox-v0.1.0-alpha.4-macos-arm64.manifest-sha256)
 stage=/private/var/root/openshell-appsandbox
 sudo /usr/bin/install -d -o root -g wheel -m 0700 "$stage"
 sudo /usr/bin/install -o root -g wheel -m 0500 scripts/helper-admin.sh "$stage/"
@@ -161,7 +161,7 @@ Share OpenShell's protocol contracts and move generic fixes upstream. Extract a 
 
 | Area | Support |
 |---|---|
-| macOS | 26 on Apple silicon. Any macOS 26 build that passes [host qualification](docs/operations.md#host-qualification) is admitted, but only 26.7.1 (25G241) has run the lifecycle live with the pinned gateway. macOS 14 and 15 aren't admitted until they pass the lifecycle on a Mac with SIP on; see [CI](docs/development.md#ci). Intel Macs aren't supported. |
+| macOS | Apple silicon Macs that meet the bundle’s compiled minimum and pass [host qualification](docs/operations.md#host-qualification). There is no macOS-major allowlist. The installed lifecycle has been tested on 26.7.1 (25G241); other versions can attempt qualification. Report the macOS build and failed check if it does not pass. Intel Macs are not supported. |
 | Network | Explicit policy-enforcing HTTP(S)/CONNECT proxy, provider rewriting and admitted service forwarding; direct TCP/UDP/DNS remain denied. See [scope and validation](docs/parity.md). |
 | Filesystem | Root-signed per-generation policies and explicit host path mappings; see [request admission](docs/request-profile.md). |
 | Terminal | Main and exec PTYs, raw mode, job control and resize; TIOCSTI input injection remains denied. |
@@ -177,6 +177,6 @@ Share OpenShell's protocol contracts and move generic fixes upstream. Extract a 
 - [Running workloads](docs/workloads.md): files, toolchains, ports and other differences from a Linux sandbox.
 - [Operations](docs/operations.md): logs, host qualification, restarts, policy revisions, upgrade, uninstall, the account limit and performance.
 - [Security model](docs/security-model.md): who controls what, what each launch checks, and the accepted limitations.
-- [Development](docs/development.md): tests, CI, admitting a macOS major, and releases.
+- [Development](docs/development.md): tests, CI, macOS compatibility, and releases.
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md), not in public issues. See [CONTRIBUTING.md](CONTRIBUTING.md) for commit and sign-off rules. Licensed under [Apache-2.0](LICENSE).

@@ -127,7 +127,7 @@ jobs:
         run: |
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft --prerelease --verify-tag \
             --title "$RELEASE_TAG" \
-            --notes "$(printf 'Complete macOS 26 Apple silicon alpha bundle, including the matched OpenShell CLI and gateway.\n\nInstallation manifest SHA-256: %s\nhelper-admin.sh SHA-256: %s\n\nAd hoc signed; not notarized. Administrator installation, Full Disk Access and host qualification are required.\nVerify provenance with: gh attestation verify FILE --repo %s\n' \
+            --notes "$(printf 'Complete Apple silicon macOS alpha bundle, including the matched OpenShell CLI and gateway.\n\nInstallation manifest SHA-256: %s\nhelper-admin.sh SHA-256: %s\n\nAd hoc signed; not notarized. Administrator installation, Full Disk Access and host qualification are required.\nVerify provenance with: gh attestation verify FILE --repo %s\n' \
               "$(cat "$RELEASE_NAME.manifest-sha256")" "$(cat helper-admin.sh.sha256)" "$GITHUB_REPOSITORY")" \
             "$RELEASE_NAME.tar.gz" "$RELEASE_NAME.tar.gz.sha256" "$RELEASE_NAME.manifest-sha256" \
             helper-admin.sh helper-admin.sh.sha256 "$RELEASE_NAME.fda.mobileconfig"

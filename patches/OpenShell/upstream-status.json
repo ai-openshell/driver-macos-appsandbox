@@ -685,7 +685,7 @@
   ],
   "runtime_changed": true,
   "pin_advanced": false,
-  "publication_note": "The 2026-11-02 scoped PR and combined-integration snapshot remains unchanged: dd1a55bf is qualified with upstream main be5, with the recorded exact-head Branch Checks/Core E2E results and historical contexts retained. Alpha3 targets compatible source 95351a9c and five tracked production patches. The base pin and first four patch files are preserved. Alpha1 source 278 and Alpha2 source 9eb, tags and assets remain historical and immutable. The target tag and attested source manifest identify the eventual binary source; no publication or hosted result is predicted. No agent-created PR is involved.",
+  "publication_note": "The 2026-11-02 scoped PR and combined-integration snapshot remains unchanged: dd1a55bf is qualified with upstream main be5, with the recorded exact-head Branch Checks/Core E2E results and historical contexts retained. Alpha4 targets compatible source 95351a9c and the same five tracked production patches. The base pin and patch files are preserved. Alpha1, Alpha2 and Alpha3 tags and assets remain historical and immutable; Alpha3 was published and its GitHub binaries were installed and qualified on the recorded macOS26.7.1 host. The Alpha4 target tag and attested source manifest identify its eventual binary source; no Alpha4 publication or hosted result is predicted. No agent-created PR is involved.",
   "parent_issue": {
     "number": 5114,
     "url": "https://github.com/NVIDIA/OpenShell/issues/5114",
@@ -1262,22 +1262,25 @@
     "driver_commit": "8867bd781b0471b422b5e9e99468f70e91f01218"
   },
   "binary_release": {
-    "tag": "v0.1.0-alpha.3",
-    "source_ref": "refs/tags/v0.1.0-alpha.3",
-    "url": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.3",
+    "tag": "v0.1.0-alpha.4",
+    "source_ref": "refs/tags/v0.1.0-alpha.4",
+    "url": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.4",
     "prerelease": true,
     "paired_openshell_source": "95351a9c153c66936d3d0877b90151e3bca1776d",
     "source_identity_authority": "The immutable tag and the attested source-manifest.json identify the driver commit, locks, five patches, selected inventory and exact loaded Z3 version.",
     "publication_authority": "The release page and its tag workflow provide the publication state and actual asset/attestation results; this source ledger does not predict those results.",
     "configured_dependency_audit": "Passed for both locked driver and prepared-native graphs using the complete compatible source policy, with the two existing exceptions recorded below.",
     "installed_native_runtime_qualification_claimed": false,
-    "alpha1_and_alpha2_tags_and_assets_preserved": true
+    "alpha1_and_alpha2_tags_and_assets_preserved": true,
+    "runtime_admission": "Apple silicon with valid measured platform identity and passing host qualification; no macOS-major allowlist. Actual compiled minimum is measured in the bundle manifest.",
+    "included_agent_guidance": "AGENTS.md and .agents/skills/openshell-appsandbox/SKILL.md, with installed lifecycle and parity scripts.",
+    "alpha1_alpha2_alpha3_tags_and_assets_preserved": true
   },
   "inspected_main_assessment": "00528 changes stable-release CI only and invalidates no existing product proof; combined source qualification remains at be5.",
   "compatibility_source_updated_at": "2026-11-02T19:26:41.926575+00:00",
   "compatibility_update_local_date": "2026-11-03",
   "pr_snapshot_scope_note": "The PR heads, CI, integration and upstream-main fields retain the dated 2026-11-02 snapshot; the Alpha3 compatibility update does not refresh that snapshot.",
-  "driver_repository_metadata_ref": "refs/tags/v0.1.0-alpha.3",
+  "driver_repository_metadata_ref": "refs/tags/v0.1.0-alpha.4",
   "driver_repository_metadata_authority": "The tag and each release bundle source-manifest.json identify the exact driver source commit.",
   "historical_driver_repository_metadata_commit": "61d0462343462a5f2849094b39e70163e087419e",
   "alpha2_compatible_source": {
@@ -1358,5 +1361,20 @@
       "strict_affected_clippy": "pass",
       "full_cargo_deny": "Failed on inherited pinned-base findings; disclosed in the published Alpha2 release notes."
     }
+  },
+  "alpha3_binary_release": {
+    "tag": "v0.1.0-alpha.3",
+    "source_ref": "refs/tags/v0.1.0-alpha.3",
+    "url": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.3",
+    "prerelease": true,
+    "paired_openshell_source": "95351a9c153c66936d3d0877b90151e3bca1776d",
+    "source_identity_authority": "The immutable tag and the attested source-manifest.json identify the driver commit, locks, five patches, selected inventory and exact loaded Z3 version.",
+    "publication_authority": "The release page and its tag workflow provide the publication state and actual asset/attestation results; this source ledger does not predict those results.",
+    "configured_dependency_audit": "Passed for both locked driver and prepared-native graphs using the complete compatible source policy, with the two existing exceptions recorded below.",
+    "installed_native_runtime_qualification_claimed": true,
+    "alpha1_and_alpha2_tags_and_assets_preserved": true,
+    "id": 431898655,
+    "driver_commit": "28fde0acfcd1ef7bfe00682cd2d4e332114c12b1",
+    "installed_validation_scope": "GitHub binaries installed and qualified on macOS26.7.1(25G241); lifecycle and network-enabled parity passed on2026-11-03. Additional older source-built scenarios were not rerun."
   }
 }

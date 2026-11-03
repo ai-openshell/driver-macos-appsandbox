@@ -63,8 +63,8 @@ Host coverage:
 |---|---|---|---|
 | 26.7.1 (25G241), a physical Mac | Pass | Not applicable | Downloaded Alpha3 installed and qualified; lifecycle and installed parity with `--network` pass |
 | 26, hosted runner | Not run | Pass | Not run |
-| 15, hosted runner | Pass (CI) | Pass | Not run; not admitted |
-| 14, hosted runner | Not run | Pass | Not run; not admitted |
+| 15, hosted runner | Pass (CI) | Pass | Not run on a SIP-enabled host; untested |
+| 14, hosted runner | Not run | Pass | Not run on a SIP-enabled host; untested |
 
 `ci/reviewed-application-sb.txt` records which builds' base profiles a person has read (26: 25G241 and 25G83, 15: 24G830, 14: 23J631). That review is not a lifecycle run.
 

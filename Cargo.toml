@@ -3,7 +3,7 @@
 
 [package]
 name = "openshell-driver-appsandbox"
-version = "0.1.0-alpha.3"
+version = "0.1.0-alpha.4"
 edition = "2024"
 rust-version = "1.95"
 description = "Native macOS App Sandbox compute driver for OpenShell"
@@ -23,8 +23,6 @@ runtime = [
     "dep:rustls-pemfile", "dep:tokio-rustls",
     "dep:russh-sftp", "dep:rustix",
 ]
-# Also admit macOS 14 and 15, for the e2e workflow only. See docs/development.md.
-unqualified-macos-majors = []
 
 [[bin]]
 name = "openshell-driver-appsandbox"

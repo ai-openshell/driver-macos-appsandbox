@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Install the root helper on each supported macOS major, qualify the host, and
+# Install the root helper on each available macOS runner, qualify the host, and
 # run the sandbox lifecycle through the OpenShell CLI and gateway built from
 # the pinned commit.
 # Qualification has no override for System Integrity Protection, and GitHub's
@@ -31,13 +31,9 @@ jobs:
       matrix:
         runner: [macos-14, macos-15]
         experimental: [false]
-        # Releases admit only macOS 26. This build also admits 14 and 15 so
-        # CI can qualify them; see docs/development.md.
-        features: [unqualified-macos-majors]
         include:
           - runner: macos-26
             experimental: true
-            features: ""
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       STAGE: /private/var/root/openshell-appsandbox
@@ -102,10 +98,8 @@ jobs:
           git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/NVIDIA/OpenShell "$(cat UPSTREAM_REVISION)"
 
       - name: Build the release installation with ad hoc signing
-        env:
-          FEATURES: ${{ matrix.features }}
         run: |
-          ./scripts/build-driver.sh --local-repo "$RUNNER_TEMP/OpenShell" --target-dir "$CARGO_TARGET_DIR" --release ${FEATURES:+--features "$FEATURES"}
+          ./scripts/build-driver.sh --local-repo "$RUNNER_TEMP/OpenShell" --target-dir "$CARGO_TARGET_DIR" --release
           ./build-runner.sh --runtime-dir "$CARGO_TARGET_DIR/release" --output-dir "$RUNNER_TEMP/candidate"
           echo "MANIFEST_SHA256=$(shasum -a 256 "$RUNNER_TEMP/candidate/artifacts-sha256.txt" | cut -c 1-64)" >> "$GITHUB_ENV"
 

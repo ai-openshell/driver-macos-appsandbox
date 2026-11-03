@@ -29,14 +29,6 @@ use crate::uid::{DedicatedUid, MAX_DEDICATED_ID, MIN_DEDICATED_ID};
 pub const BACKEND_NAME: &str = crate::compute::ISOLATION_BACKEND;
 /// Native descriptor format accepted by this release.
 pub const DESCRIPTOR_VERSION: u32 = 6;
-/// macOS major versions whose `application.sb` was reviewed against the strict
-/// forms. Adding one takes a reviewed profile diff and a recorded passing e2e run.
-#[cfg(not(feature = "unqualified-macos-majors"))]
-pub const SUPPORTED_MACOS_MAJORS: &[u32] = &[26];
-/// The default majors plus 14 and 15, which the e2e workflow builds with so CI
-/// can qualify them. Releases never enable this feature.
-#[cfg(feature = "unqualified-macos-majors")]
-pub const SUPPORTED_MACOS_MAJORS: &[u32] = &[14, 15, 26];
 /// Reserved sandbox ID of the helper's host-qualification lease, the one
 /// descriptor ID that is not a gateway UUID.
 pub const QUALIFICATION_ID: &str = "host-qualification";
@@ -111,8 +103,7 @@ impl NativePlatform {
         }
     }
 
-    /// Admit arm64 and the reviewed macOS majors; any build within one is
-    /// accepted once it passes host qualification.
+    /// Validate the measured host identity; host qualification decides admission.
     pub fn validate(&self) -> Result<(), BackendError> {
         let major = self
             .product_version
@@ -121,10 +112,10 @@ impl NativePlatform {
             .and_then(|major| major.parse::<u32>().ok());
         if self.architecture != "aarch64"
             || self.build_version.is_empty()
-            || !major.is_some_and(|major| SUPPORTED_MACOS_MAJORS.contains(&major))
+            || major.is_none_or(|major| major == 0)
         {
             return Err(invalid(format!(
-                "macOS {} is not supported; this driver supports arm64 macOS majors {SUPPORTED_MACOS_MAJORS:?}",
+                "macOS {} is not supported; this driver requires Apple silicon and a valid macOS version and build identity",
                 self.describe()
             )));
         }
@@ -1194,28 +1185,20 @@ network_middlewares: {}
     }
 
     #[test]
-    fn platform_admits_only_arm64_on_allowlisted_majors() {
+    fn platform_admits_arm64_versions_without_a_major_allowlist() {
         let platform = |version: &str, architecture: &str| NativePlatform {
             product_version: version.to_owned(),
             build_version: "25G241".to_owned(),
             architecture: architecture.to_owned(),
         };
-        for version in ["26", "26.7.1"] {
+        for version in [
+            "11.7", "13.7.1", "14.7.6", "15.6.1", "16.0", "26", "26.7.1", "27.0",
+        ] {
             assert!(platform(version, "aarch64").validate().is_ok(), "{version}");
         }
-        for version in ["14.0", "14.7.6", "15.6.1"] {
-            assert_eq!(
-                platform(version, "aarch64").validate().is_ok(),
-                cfg!(feature = "unqualified-macos-majors"),
-                "{version}"
-            );
-        }
-        let expected = format!("arm64 macOS majors {SUPPORTED_MACOS_MAJORS:?}");
+        let expected = "Apple silicon and a valid macOS version and build identity";
         for (version, architecture) in [
-            ("13.7.1", "aarch64"),
-            ("16.0", "aarch64"),
-            ("27.0", "aarch64"),
-            ("11.7", "aarch64"),
+            ("0.0", "aarch64"),
             ("", "aarch64"),
             ("x.1", "aarch64"),
             ("26.7.1", "x86_64"),
@@ -1228,7 +1211,7 @@ network_middlewares: {}
             assert!(
                 error
                     .as_deref()
-                    .is_some_and(|message| message.contains(&expected)),
+                    .is_some_and(|message| message.contains(expected)),
                 "{version} {architecture}: {error:?}"
             );
         }

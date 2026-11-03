@@ -17,7 +17,7 @@ When a service starts, its log moves to `.1` if it's over 10 MiB. Each component
 
 ## Host qualification
 
-The helper runs the full assurance suite once per host in a reserved account, `host-qualification`, and writes the record. The suite covers signatures, Unix socket, Mach and LaunchServices trials, and a root cleanup rehearsal. Qualification requires SIP, a sealed system volume, Full Disk Access for the helper, the helper running as the LaunchDaemon, and a supported macOS major on arm64. There's no override.
+The helper runs the full assurance suite once per host in a reserved account, `host-qualification`, and writes the record. The suite covers signatures, Unix socket, Mach and LaunchServices trials, and a root cleanup rehearsal. Qualification requires SIP, a sealed system volume, Full Disk Access for the helper, the helper running as the LaunchDaemon, and an Apple silicon Mac whose required probes pass. There's no override.
 
 The helper qualifies:
 

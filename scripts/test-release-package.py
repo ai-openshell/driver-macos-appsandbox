@@ -51,11 +51,17 @@ with tempfile.TemporaryDirectory(prefix="appsandbox-release-contract-") as tempo
         *(f"bin/{name}" for name in package.TOOLS),
         "scripts/setup-operator.sh",
         "scripts/helper-admin.sh",
+        "scripts/e2e-lifecycle.sh",
+        "scripts/e2e-parity.py",
         *(f"deploy/{name}" for name in package.DEPLOY),
         "LICENSE",
         "licenses/OpenShell-LICENSE",
         "licenses/Z3-LICENSE.txt",
         "README.md",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+        ".agents/skills/openshell-appsandbox/SKILL.md",
         "docs/install.md",
         "source-manifest.json",
         "lib/libz3.fixture.dylib",
@@ -92,7 +98,7 @@ with tempfile.TemporaryDirectory(prefix="appsandbox-z3-abi-") as temporary:
         (root / "lib").mkdir(parents=True)
         library = root / "lib/libz3.fixture.dylib"
         subprocess.run(
-            ["/usr/bin/clang", "-dynamiclib", "-x", "c", "-", "-o", str(library)],
+            ["/usr/bin/clang", "-mmacosx-version-min=11.0", "-dynamiclib", "-x", "c", "-", "-o", str(library)],
             input=(
                 "void Z3_get_version(unsigned *a, unsigned *b, unsigned *c, unsigned *d) {"
                 f"*a={major}; *b={minor}; *c=2; *d=0;"
@@ -101,6 +107,7 @@ with tempfile.TemporaryDirectory(prefix="appsandbox-z3-abi-") as temporary:
             text=True,
             check=True,
         )
+        assert package.minimum_macos(library) == "11.0"
         if major == 4:
             rejected(lambda: package.z3_version(root))
         else:

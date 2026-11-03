@@ -192,9 +192,14 @@ for i in $(/usr/bin/seq "$repeat"); do
     [ "$(exec_uid 08-exec-after-start)" = "$uid" ] || fail "UID changed across stop and start (expected $uid)"
 
     step 09-delete sandbox delete "$name"
-    step 10-list "${cli_list_args[@]}"
+    # Delete is accepted before the driver finishes background account cleanup.
+    for _ in $(/usr/bin/seq 60); do
+        step 10-list "${cli_list_args[@]}"
+        [ ! -s "$run_dir/10-list.out" ] && break
+        /bin/sleep 0.5
+    done
     if [ -s "$run_dir/10-list.out" ]; then
-        fail 'sandbox list is not empty after delete'
+        fail 'sandbox list is not empty after waiting for background delete cleanup'
     fi
     accounts_after=$(osasb_accounts)
     while IFS= read -r account; do

@@ -53,7 +53,7 @@ What each kind of check covers, and what it doesn't. Nothing below the first row
 | Check | Where it runs | What it shows | What it doesn't show |
 |---|---|---|---|
 | Rootless suite (`scripts/test.sh`) | Any Apple silicon Mac, and `macos-15` in CI on every push | Signed profiles against the live kernel, network bypass denials, socket ownership, safe publication, SFTP, environment, resource accounting, installer and manifest checks | Anything that needs the root helper, a qualified host or the gateway |
-| Installed lifecycle (`scripts/e2e-lifecycle.sh`) | A Mac with SIP on and the helper installed | Create, exec, terminal exec, stop, start, restart from Completed, policy revision and recovery, delete, UID and cleanup | Provider rewriting, service forwarding |
+| Installed lifecycle (`scripts/e2e-lifecycle.sh`) | A Mac with SIP on and the helper installed | Create, exec, stop, start with the same UID, delete, account and process cleanup | Terminals, restart from Completed, policy revision and recovery, provider rewriting, service forwarding |
 | Installed parity (`scripts/e2e-parity.py [--network]`) | The same host, with the matching patched CLI and gateway | Environment, terminals, transfers, SFTP, restart persistence, explicit HTTPS policy | Hosts other than the one it ran on |
 | Nightly `macos-e2e` | GitHub-hosted `macos-14`, `15`, `26` | The helper installs, and qualification refuses a host without SIP | The lifecycle. Hosted runners lack SIP, so the lifecycle step never runs there. A green nightly is not lifecycle evidence |
 
@@ -61,16 +61,18 @@ Host coverage:
 
 | macOS | Rootless suite | Nightly: qualification refuses a no-SIP host | Installed lifecycle |
 |---|---|---|---|
-| 26.7.1 (25G241), a physical Mac | Pass | Not applicable | Current candidate installed and qualified; parity, workspace, provider rewriting and admitted forwarding pass |
+| 26.7.1 (25G241), a physical Mac | Pass | Not applicable | Downloaded Alpha3 installed and qualified; lifecycle and installed parity with `--network` pass |
 | 26, hosted runner | Not run | Pass | Not run |
 | 15, hosted runner | Pass (CI) | Pass | Not run; not admitted |
 | 14, hosted runner | Not run | Pass | Not run; not admitted |
 
 `ci/reviewed-application-sb.txt` records which builds' base profiles a person has read (26: 25G241 and 25G83, 15: 24G830, 14: 23J631). That review is not a lifecycle run.
 
-Intel Macs are not supported. Installed acceptance on the physical Mac covers the explicit HTTPS proxy, synthetic provider credential rewriting, admitted service forwarding, host path mappings, SFTP/SCP, native compilation and generated programs, environment overrides, terminals, and stop/start persistence. These results do not establish coverage on another host. No independent security review has been done; see [Before you rely on this](security-model.md#before-you-rely-on-this).
+The Alpha3 binary bundle was downloaded from GitHub and installed on this Mac on 2026-11-03. Provenance, checksums and host qualification passed. The installed checks passed create, exec, stop/start with the same dedicated UID, account/process cleanup, terminals, environment, file transfer, SFTP, foreground and scratch shells, and explicit HTTPS allow/deny behavior. The existing configuration and credentials were preserved during the upgrade.
 
-Typed sampled CPU-time and RSS budgets also terminate active workloads on this host while idle controls remain ready. Unsupported portable CPU-rate and hard-memory requests are refused. These observations do not strengthen the sampling guarantees described above.
+Earlier source-built candidates on this Mac also exercised synthetic provider credential rewriting, admitted service forwarding, host path mappings, SCP, native compilation and generated programs. Those additional scenarios were not rerun for the Alpha3 binary bundle. These results do not establish coverage on another host. Intel Macs are unsupported. No independent security review has been done; see [Before you rely on this](security-model.md#before-you-rely-on-this).
+
+Earlier installed checks of typed sampled CPU-time and RSS budgets terminated active workloads on this host while idle controls remained ready. Unsupported portable CPU-rate and hard-memory requests were refused. These scenarios were not rerun for Alpha3 and do not strengthen the sampling guarantees described above.
 
 Static filesystem narrowing still has installed validation gaps. A policy that removes the root read grant failed supervisor startup; its cause is unresolved. A policy that disables `include_workdir` and allows writes only below a container subdirectory also fails: preflight requires its positive-control file at the container root. Keep the documented example policies while evaluating this alpha; arbitrary narrower policies are not qualified by these results.
 

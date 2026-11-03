@@ -95,7 +95,7 @@ Download and verify the new complete bundle as in [quick start step 1](../README
    for gateway_agent in \
        "$HOME/Library/LaunchAgents/com.nvidia.openshell.appsandbox.gateway.plist" \
        "$HOME/Library/Application Support/OpenShellAppSandbox/launchd/com.nvidia.openshell.appsandbox.gateway.plist"; do
-       /usr/bin/plutil -replace ProgramArguments.5 -string "$PWD/bin/openshell-gateway" "$gateway_agent"
+       /usr/libexec/PlistBuddy -c "Set :ProgramArguments:5 $PWD/bin/openshell-gateway" "$gateway_agent"
    done
    ```
 

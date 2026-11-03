@@ -41,7 +41,7 @@ The current development source is published on [NVIDIA/OpenShell:integration/nat
 
 The reviewed PR heads are signed and published. PR #5118 follows #4791, PR #5121 follows [#4735](https://github.com/NVIDIA/OpenShell/pull/4735), and PR #5116 and #5120 share the stopped-sandbox lifecycle fix. Other scoped PRs target `main`. The separate #4145/#4359 stack still needs its owner's latest-main update.
 
-Local validation passes. Hosted qualification of this corrected revision is in progress; wait for it before adopting this source. Earlier check results in the ledger apply to their recorded revisions. Install [Alpha.4](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.4) with its matched tools for the currently supported installation.
+The matching [qualification revision c31e56ee](https://github.com/NVIDIA/OpenShell/commit/c31e56eee01c0037dce1b47aa76fb68436e958c8) passed [Branch Checks](https://github.com/NVIDIA/OpenShell/actions/runs/41648227509) and [Core E2E](https://github.com/NVIDIA/OpenShell/actions/runs/41648236130). Driver adoption still requires adaptation and installed lifecycle qualification. Earlier check results in the ledger apply to their recorded revisions. Install [Alpha.4](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.4) with its matched tools for the currently supported installation.
 
 The public API additions target the next minor OpenShell release. Maintainers must qualify that release; do not backport these additions into the active `0.1.x` patch series.
 

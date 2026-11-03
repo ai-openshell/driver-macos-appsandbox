@@ -1378,7 +1378,7 @@
     "installed_validation_scope": "GitHub binaries installed and qualified on macOS26.7.1(25G241); lifecycle and network-enabled parity passed on2026-11-03. Additional older source-built scenarios were not rerun."
   },
   "active_upstream_work": {
-    "observed_at": "2026-11-03T19:18:13.506212+05:30",
+    "observed_at": "2026-11-03T20:25:03.724751+05:30",
     "parent_issue": "https://github.com/NVIDIA/OpenShell/issues/5114",
     "verified_subissues": [
       4804,
@@ -1405,9 +1405,9 @@
     "source_url": "https://github.com/NVIDIA/OpenShell/tree/integration/native-contracts-20261103/shiju-nv",
     "qualification_branch": "qualification/native-contracts-20261103/shiju-nv",
     "qualification_head": "c31e56eee01c0037dce1b47aa76fb68436e958c8",
-    "state": "signed_published_hosted_qualification_pending",
-    "hosted_branch_checks": "pending on corrected revision; initial3eca qualification failed",
-    "hosted_core_e2e": "pending on corrected revision; initial3eca qualification failed",
+    "state": "signed_published_openshell_core_qualified_driver_adoption_pending",
+    "hosted_branch_checks": "passed on c31e56eee01c0037dce1b47aa76fb68436e958c8",
+    "hosted_core_e2e": "passed on c31e56eee01c0037dce1b47aa76fb68436e958c8 after one unchanged-source failed-job retry",
     "scope": "Complete combined development source, including #5041, #3519 and #5201; not yet adopted by this driver release.",
     "historical_ledger_note": "Other source and CI objects retain their original exact revision scope; current_compatible_source remains authoritative for released binaries.",
     "driver_pin_advanced": false,
@@ -1417,6 +1417,29 @@
     "previous_qualification_head": "3eca2f6adaf1ae4de95a7616b55da9f227a3d0a6",
     "local_validation": "Affected compute and policy tests, strict server all-target Clippy and formatting pass; independent source and execution reviews pass.",
     "source_baseline": "cc0642fa8955be9db480937193693968ada92a49",
-    "main_ancestry_verified": true
+    "main_ancestry_verified": true,
+    "qualification": {
+      "source_head": "c31e56eee01c0037dce1b47aa76fb68436e958c8",
+      "branch_checks": {
+        "run": 41648227509,
+        "conclusion": "success",
+        "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41648227509"
+      },
+      "core_e2e": {
+        "run": 41648236130,
+        "attempt": 2,
+        "conclusion": "success",
+        "result_job": 125992181324,
+        "url": "https://github.com/NVIDIA/OpenShell/actions/runs/41648236130"
+      },
+      "qualification_only_difference": [
+        ".github/workflows/branch-e2e.yml"
+      ],
+      "product_runtime_source_matches": true,
+      "gpu_e2e": "not requested; jobs and result skipped",
+      "installed_native_driver_qualified": false,
+      "first_attempt": "Kubernetes API update timed out after 30 seconds. The one failed-job retry passed without source/test/timeout changes; cause remains unproven.",
+      "first_failed_job_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41648236130/job/125963850313"
+    }
   }
 }

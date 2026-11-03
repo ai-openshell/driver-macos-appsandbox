@@ -135,7 +135,7 @@ The helper reads the previous native profile identity in retained leases only as
 
 ## Account lifetime limit
 
-Every create takes a new UID from 62000..62999. The helper never reuses one, even after delete, so one sandbox's leftover files can't pass to the next. A create that the driver rejects at validation, such as one with `--env` or `--cpu`, doesn't use a UID. A create that passes validation uses one even if its launch fails, and the host-qualification account holds one. Account homes stay on disk after delete. Plan for the accounts that test, benchmark and probe runs use: each create in them takes one.
+Every create takes a new UID from 62000..62999. The helper never reuses one, even after delete, so one sandbox's leftover files can't pass to the next. A create that the driver rejects at validation, such as one with `--cpu`, doesn't use a UID. A create that passes validation uses one even if its launch fails, and the host-qualification account holds one. Account homes stay on disk after delete. Plan for the accounts that test, benchmark and probe runs use: each create in them takes one.
 
 Once all 1,000 are used, every create fails with `all 1000 dedicated accounts ... are leased or retired`. To reset the range, delete every sandbox, [uninstall](#uninstall) with `--remove-state`, and install again. The new installation reuses the UIDs.
 

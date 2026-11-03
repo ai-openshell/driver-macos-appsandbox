@@ -115,7 +115,7 @@ openshell --gateway appsandbox sandbox exec demo --no-tty --no-login-shell -- /u
 openshell --gateway appsandbox sandbox delete demo
 ```
 
-Labels are optional. The `required_labels` table in `gateway.toml` admits external resources, such as the volumes that the Docker and Podman drivers attach, not sandboxes, and this driver attaches none. Keep it equal to the driver's `--resource-admission-config`, because the gateway refuses a driver whose admission policy differs.
+Labels are optional. The `required_labels` table in `gateway.toml` admits external resources, such as the volumes that the Docker and Podman drivers attach, not sandboxes, and this example attaches none. Keep it equal to the driver's `--resource-admission-config`, because the gateway refuses a driver whose admission policy differs.
 
 ## How it works
 

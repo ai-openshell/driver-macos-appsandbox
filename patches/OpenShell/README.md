@@ -4,7 +4,7 @@
 
 The [App Sandbox driver](https://github.com/ai-openshell/driver-macos-appsandbox) applies temporary backports to the exact commit in [UPSTREAM_REVISION](../../UPSTREAM_REVISION), currently `1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97`. Adopt the required OpenShell changes, validate the driver against that source, then advance the pin and remove the covered patches. An open PR does not replace code in the pinned source.
 
-The upstream adoption and PR snapshot below was checked on 2026-11-02 (Asia/Kolkata). Scoped PR source qualification uses baseline `c92c2c7983b1307715f6a922366dd3759e41b35b`; the combined integration remains qualified with [be5e4949](https://github.com/NVIDIA/OpenShell/commit/be5e4949976e47b49de78ebef770735e198f8b06). Inspected upstream `main` at that snapshot was [00528d24](https://github.com/NVIDIA/OpenShell/commit/00528d24a6c361349a3e5d4926c22a5aa4b8a978). [upstream-status.json](upstream-status.json) separately records the 2026-11-03 compatibility-source update.
+The current release source is listed below. [Adoption status](#adoption-status) tracks the newer OpenShell work; [upstream-status.json](upstream-status.json) retains exact source revisions and historical check evidence.
 
 ## Current compatible source
 
@@ -16,7 +16,7 @@ The release target is [Alpha.4](https://github.com/ai-openshell/driver-macos-app
 
 ## Upstream coverage
 
-[OpenShell #5114](https://github.com/NVIDIA/OpenShell/issues/5114) tracks the complete admission and lifecycle work. Its ten scoped issues now have implementation PRs.
+[OpenShell #5114](https://github.com/NVIDIA/OpenShell/issues/5114) tracks admission, lifecycle and workload compatibility. The ten original contracts have implementation PRs. Filesystem status [#5041](https://github.com/NVIDIA/OpenShell/issues/5041), entrypoint failures [#3519](https://github.com/NVIDIA/OpenShell/issues/3519) and workload compatibility [#5201](https://github.com/NVIDIA/OpenShell/issues/5201) extend that coverage. Restart reliability is tracked in [#4932](https://github.com/NVIDIA/OpenShell/issues/4932) and [#4981](https://github.com/NVIDIA/OpenShell/issues/4981).
 
 | Backport | Contract | OpenShell tracking | Adoption coverage |
 |---|---|---|---|
@@ -37,13 +37,13 @@ The release target is [Alpha.4](https://github.com/ai-openshell/driver-macos-app
 
 ## Adoption status
 
-The reviewed source heads are signed, pushed and verified on the existing PR branches. PR #5118 now follows the exact published parent for #4791, and PR #5121 follows the exact published parent for [#4735](https://github.com/NVIDIA/OpenShell/pull/4735). PR #5116 and PR #5120 follow the shared lifecycle correction. Other scoped PRs target `main`.
+The current development source is published on [NVIDIA/OpenShell:integration/native-contracts-20261103/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/native-contracts-20261103/shiju-nv), currently [0cd51131](https://github.com/NVIDIA/OpenShell/commit/0cd511316bc023db2aba0f24175d07a87b04d0bd). It combines the scoped changes with main [255e1683](https://github.com/NVIDIA/OpenShell/commit/255e1683ebef94ea131493af7ca57c7c31a37f97), including the three additional workflow implementations above. Use this branch to review the complete development source.
+
+The reviewed PR heads are signed and published. PR #5118 follows #4791, PR #5121 follows [#4735](https://github.com/NVIDIA/OpenShell/pull/4735), and PR #5116 and #5120 share the stopped-sandbox lifecycle fix. Other scoped PRs target `main`. The separate #4145/#4359 stack still needs its owner's latest-main update.
+
+Local validation passes. Hosted qualification of this corrected revision is in progress; wait for it before adopting this source. Earlier check results in the ledger apply to their recorded revisions. Install [Alpha.4](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.4) with its matched tools for the currently supported installation.
 
 The public API additions target the next minor OpenShell release. Maintainers must qualify that release; do not backport these additions into the active `0.1.x` patch series.
-
-The [combined integration branch](https://github.com/shiju-nv/OpenShell/tree/integration/5114-native-contracts/shiju-nv) is signed and published at [dd1a55bf](https://github.com/shiju-nv/OpenShell/commit/dd1a55bf54144796d706f6e31899e2dca7368913). It includes the shared [stopped-driver lifecycle correction](https://github.com/NVIDIA/OpenShell/commit/d104104f6e0f8c0d88f937cd5158f10255762d6d) and the qualified upstream main revision. Independent source reviews, focused checks and dependency checks pass. Hosted runtime qualification for this integration revision remains pending.
-
-All 15 tracked PR heads passed Branch Checks and Core E2E, including #5116 and #5120. The ledger links each run and distinguishes executed tests, skipped lanes and historical check results.
 
 ## Removing the backports
 

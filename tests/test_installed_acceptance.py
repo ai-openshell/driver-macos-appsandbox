@@ -7,6 +7,7 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -71,6 +72,30 @@ class InstalledAcceptanceTests(unittest.TestCase):
         receipt = json.loads((self.root / "receipt.json").read_text())
         self.assertEqual(receipt["checks"][0]["exit"], 7)
         self.assertEqual((self.root / "01-fixture.err").read_text(), "failed")
+
+    def test_credentials_never_reach_output_or_nested_receipt(self):
+        secret = "fixture-upstream-secret-123"
+        acceptance = MODULE.Acceptance(self.root, self.root, secret_values=[secret, "fixture-upstream"])
+        output = acceptance.run("credential", [sys.executable, "-c",
+            "import os,sys; print(os.environ['ACCEPTANCE_SECRET']); "
+            "print(os.environ['ACCEPTANCE_SECRET'], file=sys.stderr)"],
+            env={"ACCEPTANCE_SECRET": secret})
+        self.assertEqual(output.strip(), secret, "caller can compare a credential without logging it")
+        acceptance.receipt["nested"] = [{"error": secret + " rejected"}]
+        acceptance.save()
+        for path in self.root.iterdir():
+            self.assertNotIn(secret, path.read_text(), str(path))
+        receipt = json.loads((self.root / "receipt.json").read_text())
+        self.assertEqual(receipt["nested"], [{"error": "[REDACTED] rejected"}])
+        self.assertEqual((self.root / "01-credential.out").read_text(), "[REDACTED]\n")
+
+    def test_expected_rejection_cannot_pass_on_success(self):
+        acceptance = MODULE.Acceptance(self.root, self.root)
+        with self.assertRaisesRegex(RuntimeError, "unexpectedly succeeded"):
+            acceptance.run("revocation", ["/usr/bin/true"], expected_failure=True)
+        self.assertNotIn("expected_failure", acceptance.receipt["checks"][0])
+        acceptance.run("revocation", ["/usr/bin/false"], expected_failure=True)
+        self.assertTrue(acceptance.receipt["checks"][1]["expected_failure"])
 
     def test_parent_recovers_resources_if_parity_is_killed(self):
         acceptance = MODULE.Acceptance(self.root, self.root)

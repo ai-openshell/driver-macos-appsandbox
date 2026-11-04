@@ -12,8 +12,13 @@ on:
       release:
         description: Published release already installed on the qualification Mac
         required: true
-        default: v0.1.0-alpha.5
+        default: v0.1.0-alpha.6
         type: string
+      codex_mock:
+        description: Also run the actual Codex tool loop with the credential fixture (requires administered test-tool path and private interface variables)
+        required: false
+        default: false
+        type: boolean
   schedule:
     - cron: "43 4 * * *"
 
@@ -32,7 +37,7 @@ jobs:
     timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
-      RELEASE_TAG: ${{ inputs.release || vars.INSTALLED_E2E_RELEASE || 'v0.1.0-alpha.5' }}
+      RELEASE_TAG: ${{ inputs.release || vars.INSTALLED_E2E_RELEASE || 'v0.1.0-alpha.6' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,12 +65,27 @@ jobs:
         shell: bash
         run: |
           python3 scripts/accept-installed-release.py --bundle "$BUNDLE" \
-            --output-dir "$RUNNER_TEMP/installed-evidence" --repeat 2 --network --toolchain --budgets
+            --output-dir "$RUNNER_TEMP/installed-evidence" --repeat 2 --network --toolchain --budgets --terminal
+
+      - name: Exercise Codex with the authenticated mock Responses endpoint
+        if: inputs.codex_mock == true
+        env:
+          CODEX_TEST_BINARY: ${{ vars.INSTALLED_E2E_CODEX_BINARY }}
+          CODEX_FIXTURE_HOST: ${{ vars.INSTALLED_E2E_CODEX_FIXTURE_HOST }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CODEX_TEST_BINARY"
+          test -n "$CODEX_FIXTURE_HOST"
+          python3 scripts/e2e-codex.py --bundle "$BUNDLE" --codex-bin "$CODEX_TEST_BINARY" \
+            --fixture-host "$CODEX_FIXTURE_HOST" --output-dir "$RUNNER_TEMP/codex-evidence"
 
       - name: Upload acceptance receipt and test output
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: installed-release-acceptance
-          path: ${{ runner.temp }}/installed-evidence
+          path: |
+            ${{ runner.temp }}/installed-evidence
+            ${{ runner.temp }}/codex-evidence
           if-no-files-found: ignore

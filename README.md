@@ -13,10 +13,13 @@ test runs and launches that fail after admission. Delete does not replenish
 them. Read the [account capacity and reset limits](docs/operations.md#account-lifetime-limit)
 before repeated evaluation. The [release readiness record](docs/release-readiness.md)
 separates published-binary results from development changes and external gates.
+Current Codex has a macOS managed-preference compatibility failure before model
+requests; see [Codex/OpenAI qualification](docs/workloads.md#codex-with-openai).
+Do not assume every coding-agent CLI works because basic sandbox commands pass.
 
 ## Quick start
 
-Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.5). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
+Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.6). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
 
 For an agent-assisted installation, point your agent to [AGENTS.md](AGENTS.md) and the [OpenShell App Sandbox Agent Skill](.agents/skills/openshell-appsandbox/SKILL.md). Ask it to download and verify the release, install or upgrade this Mac, qualify the host and run a sandbox lifecycle check. You handle administrator authentication and the Full Disk Access grant locally.
 
@@ -37,29 +40,29 @@ Qualification checks SIP, the sealed volume and Full Disk Access. Run each step 
 Download with `gh` or `curl`, because a browser quarantines the files. Verify the archive checksum and build provenance before extracting it:
 
 ```bash
-release_dir="$HOME/Applications/OpenShellAppSandbox/v0.1.0-alpha.5"
+release_dir="$HOME/Applications/OpenShellAppSandbox/v0.1.0-alpha.6"
 mkdir -p "$release_dir"
 cd "$release_dir"
-gh release download v0.1.0-alpha.5 --repo ai-openshell/driver-macos-appsandbox \
+gh release download v0.1.0-alpha.6 --repo ai-openshell/driver-macos-appsandbox \
   --pattern '*.tar.gz' --pattern '*.tar.gz.sha256' \
   --pattern '*.manifest-sha256' --pattern 'helper-admin.sh*'
-shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-alpha.5-macos-arm64.tar.gz.sha256
-gh attestation verify openshell-driver-appsandbox-v0.1.0-alpha.5-macos-arm64.tar.gz \
+shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-alpha.6-macos-arm64.tar.gz.sha256
+gh attestation verify openshell-driver-appsandbox-v0.1.0-alpha.6-macos-arm64.tar.gz \
   --repo ai-openshell/driver-macos-appsandbox \
-  --source-ref refs/tags/v0.1.0-alpha.5 \
+  --source-ref refs/tags/v0.1.0-alpha.6 \
   --signer-workflow ai-openshell/driver-macos-appsandbox/.github/workflows/release.yml
 gh attestation verify helper-admin.sh --repo ai-openshell/driver-macos-appsandbox \
-  --source-ref refs/tags/v0.1.0-alpha.5 \
+  --source-ref refs/tags/v0.1.0-alpha.6 \
   --signer-workflow ai-openshell/driver-macos-appsandbox/.github/workflows/release.yml
-tar -xzf openshell-driver-appsandbox-v0.1.0-alpha.5-macos-arm64.tar.gz
-cd openshell-driver-appsandbox-v0.1.0-alpha.5-macos-arm64
+tar -xzf openshell-driver-appsandbox-v0.1.0-alpha.6-macos-arm64.tar.gz
+cd openshell-driver-appsandbox-v0.1.0-alpha.6-macos-arm64
 shasum -a 256 -c release-files-sha256.txt
 export PATH="$PWD/bin:$PATH"
 ```
 
 The bundle contains `bin/openshell`, `bin/openshell-gateway`, their Z3 library, setup scripts, deploy templates, the Agent Skill and the installed e2e checks. `source-manifest.json` records the minimum macOS deployment target measured from the compiled binaries. `installation/` contains the signed helper, driver, supervisor and runner. The release notes list the installation manifest SHA-256 and helper-admin SHA-256 for step 3. The binaries are ad hoc signed and are not notarized.
 
-`source-manifest.json` identifies the driver commit, the pinned OpenShell source and every tracked patch. The [patch directory](patches/OpenShell/README.md) contains all patches used by this driver. Complete compatible OpenShell source is published at [95351a9c](https://github.com/NVIDIA/OpenShell/commit/95351a9c153c66936d3d0877b90151e3bca1776d) on [integration/appsandbox-v1alpha1/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-v1alpha1/shiju-nv). The [newer OpenShell contract integration](https://github.com/NVIDIA/OpenShell/tree/integration/native-contracts-20261103/shiju-nv) is for future driver adoption. Use this release's matched tools for installation. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
+`source-manifest.json` identifies the driver commit, the pinned OpenShell source and every tracked patch. The [patch directory](patches/OpenShell/README.md) contains all patches used by this driver. Complete compatible OpenShell source is published at [39d52ab7](https://github.com/NVIDIA/OpenShell/commit/39d52ab7804be50652f84e833fe311e1fe21ab54) on [integration/appsandbox-alpha6/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-alpha6/shiju-nv). The [newer OpenShell contract integration](https://github.com/NVIDIA/OpenShell/tree/integration/native-contracts-20261103/shiju-nv) is for future driver adoption. Use this release's matched tools for installation. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
 
 ### 2. Prepare the operator configuration
 
@@ -76,7 +79,7 @@ The administrator runs a root-owned copy of `scripts/helper-admin.sh` from a roo
 
 ```bash
 helper_admin_sha256=$(cat ../helper-admin.sh.sha256)
-manifest_sha256=$(cat ../openshell-driver-appsandbox-v0.1.0-alpha.5-macos-arm64.manifest-sha256)
+manifest_sha256=$(cat ../openshell-driver-appsandbox-v0.1.0-alpha.6-macos-arm64.manifest-sha256)
 stage=/private/var/root/openshell-appsandbox
 sudo /usr/bin/install -d -o root -g wheel -m 0700 "$stage"
 sudo /usr/bin/install -o root -g wheel -m 0500 scripts/helper-admin.sh "$stage/"

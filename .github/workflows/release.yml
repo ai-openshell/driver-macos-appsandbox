@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 120
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
-      OPENSHELL_COMPATIBILITY_COMMIT: 95351a9c153c66936d3d0877b90151e3bca1776d
+      OPENSHELL_COMPATIBILITY_COMMIT: 39d52ab7804be50652f84e833fe311e1fe21ab54
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -47,3 +47,40 @@ Native path mappings and explicit resource watchdog budgets are documented in [r
 ## Accounts
 
 Every create that passes the driver's validation uses one of the 1,000 dedicated accounts, even if the launch fails later. Test, benchmark and probe runs use one per create too. See the [account lifetime limit](operations.md#account-lifetime-limit).
+
+## Codex with OpenAI
+
+Networking requires an immutable root-owned tool and parent directories. An
+uploaded executable can run, but cannot supply the trusted executable digest
+required for proxy authorization. Keep Codex outside the protected helper
+installation, for example `/Library/OpenShellTools/codex/VERSION/codex`, installed
+by an administrator after verifying the official release's checksum and code
+signature. Do not make that tree writable by a workload or the operator.
+
+Codex 0.166.0 currently fails mandatory macOS managed-preference synchronization
+in the native sandbox before making a model request. Existing upstream reports
+include [Codex #50072](https://github.com/openai/codex/issues/50072) and
+[#59160](https://github.com/openai/codex/issues/59160). This is a workload
+compatibility limit; installation health and a successful simple command do
+not establish Codex compatibility. Keep the Mach denial and administrator
+policy checks intact. Older-version qualification, if successful, applies only
+to the exact version and release recorded in its receipt.
+
+The opt-in `scripts/e2e-codex.py` runs a real CLI against an authenticated mock
+Responses endpoint, with streaming and a command/edit/test/tool-result loop.
+`--live --model MODEL` uses OpenAI with the operator's existing Codex login.
+Only the access credential enters a temporary gateway provider; the workload
+gets a placeholder and synthetic local auth file. The host auth file and real
+refresh token are never uploaded. This check does not test refresh-token
+renewal. It creates and removes only its own sandbox, provider and profile.
+Command Line Tools are required for the Python task.
+
+```bash
+python3 scripts/e2e-codex.py --bundle /path/to/verified/bundle \
+  --codex-bin /Library/OpenShellTools/codex/VERSION/codex \
+  --fixture-host PRIVATE_IPV4_ADDRESS_ON_THIS_MAC \
+  --output-dir /path/to/new/mock-evidence
+python3 scripts/e2e-codex.py --bundle /path/to/verified/bundle \
+  --codex-bin /Library/OpenShellTools/codex/VERSION/codex \
+  --output-dir /path/to/new/openai-evidence --live --model MODEL
+```

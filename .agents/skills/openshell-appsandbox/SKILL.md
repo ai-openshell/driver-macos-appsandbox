@@ -77,6 +77,18 @@ preserving existing sandboxes. It never installs or restarts services. Its
 receipt identifies the release binaries and test script hashes separately.
 Optional `--toolchain --budgets` checks require Command Line Tools and consume
 four additional account IDs for sampled-budget active/idle controls.
+Alpha6's `--terminal` also checks CLI stop from Completed and failed main,
+without replay, then fresh Start with the retained account and data. Older
+Alpha4/Alpha5 gateways have a known Completed-stop limitation.
+
+For Codex/OpenAI, follow [workload compatibility](../../../docs/workloads.md#codex-with-openai).
+Use an administrator-owned Codex executable for network authorization and run
+`scripts/e2e-codex.py` mock and live modes separately. The current Codex macOS
+managed-preference failure is not evidence of an installation failure. Do not
+copy the host auth file or refresh token into a sandbox or bypass managed policy.
+Use [recovery qualification](../../../docs/development.md) for optional
+service restart and durable helper/reboot checkpoints. Prepared actions remain
+pending until their actual resume checks pass.
 
 Report the release and source identities, qualification result, actual checks
 run, cleanup result and any remaining local action. Keep private keys and

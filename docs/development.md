@@ -52,6 +52,11 @@ one is administered; scheduled runs stay disabled until the repository variable
 `INSTALLED_E2E_ENABLED` is `true`. Set `INSTALLED_E2E_RELEASE` to the installed
 release tag when enabling the schedule. A queued or skipped job is not evidence.
 
+The [runner investigation](ci-runners.md) records direct SIP measurements for
+the available larger macOS runners and the requirements for an installed-test
+host. `macos-runner-probe.yml` repeats those read-only protection facts on a
+selected hosted Apple silicon label.
+
 `macos-e2e.yml` runs nightly and on demand, on `macos-14`, `macos-15` and `macos-26`, which is allowed to fail. A green run is not lifecycle evidence: on hosted runners it only shows that the helper installs and that qualification refuses the host for lacking SIP. A red run at the qualification step with `System Integrity Protection is not fully enabled` means the workflow predates that handling; it is not a driver failure. All jobs use the same runtime admission rules as the release. Each job installs the helper with `sudo`, then checks System Integrity Protection. GitHub's hosted runners don't have it fully enabled, and qualification has no override, so there the job only checks that qualification refuses the host at that precondition. On a host with SIP on, such as a self-hosted Mac, it qualifies the host, runs the lifecycle twice and warns about creates and starts above 15 s. Last, it uninstalls and uploads the logs and the qualification record. Run the lifecycle on a physical Mac with `scripts/e2e-lifecycle.sh` until such a runner exists.
 
 ## macOS compatibility and profile review

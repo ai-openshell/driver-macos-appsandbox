@@ -12,7 +12,7 @@ on:
       release:
         description: Published release already installed on the qualification Mac
         required: true
-        default: v0.1.0-alpha.4
+        default: v0.1.0-alpha.5
         type: string
   schedule:
     - cron: "43 4 * * *"
@@ -32,7 +32,7 @@ jobs:
     timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
-      RELEASE_TAG: ${{ inputs.release || vars.INSTALLED_E2E_RELEASE || 'v0.1.0-alpha.4' }}
+      RELEASE_TAG: ${{ inputs.release || vars.INSTALLED_E2E_RELEASE || 'v0.1.0-alpha.5' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -2,9 +2,10 @@
 
 # Public alpha readiness
 
-The latest published binary is Alpha4. Alpha5 is a development candidate, not
-a published or installed-qualified release. Public developer evaluation is the
-intended scope; production and multi-tenant readiness are not claimed.
+Alpha5 is prepared as an experimental prerelease. Its exact tagged bundle
+requires installed qualification before publication; Alpha4 results do not
+qualify it. Public developer evaluation is the intended scope; production
+and multi-tenant readiness are not claimed.
 
 ## Completed work
 

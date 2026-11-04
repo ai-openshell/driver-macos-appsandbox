@@ -4,9 +4,7 @@
 
 This file records notable changes for each release. Release tags are `v<version>`, matching `version` in `Cargo.toml`. `UPSTREAM_REVISION` records the OpenShell commit each release builds against.
 
-## 0.1.0 (unreleased)
-
-### Alpha5 development candidate
+## 0.1.0-alpha.5 (2026-11-04)
 
 - Reject filesystem policies without the qualified root-read and writable-workdir envelope before allocating a dedicated account, rather than letting them fail launch confirmation.
 - Grow socket-owner FD inventories within a fixed maximum; full, malformed, unavailable and ambiguous inventories still refuse attribution. This supports processes above the former 16,384-descriptor scan limit.
@@ -14,6 +12,8 @@ This file records notable changes for each release. Release tags are `v<version>
 - Extend installed parity with SCP, generated programs, optional native compilation and sampled CPU/RSS active/idle controls.
 - Add an opt-in self-hosted acceptance workflow for attested published bundles, and record the macOS 15 24H232 base-profile source review.
 - Record the Alpha4 binary validation and the remaining external release requirements in [release readiness](docs/release-readiness.md).
+
+## 0.1.0 (unreleased)
 
 The first public release. It builds against OpenShell `1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97` from `main`, with tracked compatibility patches. It requires the `openshell` CLI and `openshell-gateway` built from the derived source. No OpenShell release has the isolation backend protocol yet.
 

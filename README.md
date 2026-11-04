@@ -16,7 +16,7 @@ separates published-binary results from development changes and external gates.
 
 ## Quick start
 
-Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.4). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
+Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.5). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
 
 For an agent-assisted installation, point your agent to [AGENTS.md](AGENTS.md) and the [OpenShell App Sandbox Agent Skill](.agents/skills/openshell-appsandbox/SKILL.md). Ask it to download and verify the release, install or upgrade this Mac, qualify the host and run a sandbox lifecycle check. You handle administrator authentication and the Full Disk Access grant locally.
 
@@ -37,22 +37,22 @@ Qualification checks SIP, the sealed volume and Full Disk Access. Run each step 
 Download with `gh` or `curl`, because a browser quarantines the files. Verify the archive checksum and build provenance before extracting it:
 
 ```bash
-release_dir="$HOME/Applications/OpenShellAppSandbox/v0.1.0-alpha.4"
+release_dir="$HOME/Applications/OpenShellAppSandbox/v0.1.0-alpha.5"
 mkdir -p "$release_dir"
 cd "$release_dir"
-gh release download v0.1.0-alpha.4 --repo ai-openshell/driver-macos-appsandbox \
+gh release download v0.1.0-alpha.5 --repo ai-openshell/driver-macos-appsandbox \
   --pattern '*.tar.gz' --pattern '*.tar.gz.sha256' \
   --pattern '*.manifest-sha256' --pattern 'helper-admin.sh*'
-shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-alpha.4-macos-arm64.tar.gz.sha256
-gh attestation verify openshell-driver-appsandbox-v0.1.0-alpha.4-macos-arm64.tar.gz \
+shasum -a 256 -c openshell-driver-appsandbox-v0.1.0-alpha.5-macos-arm64.tar.gz.sha256
+gh attestation verify openshell-driver-appsandbox-v0.1.0-alpha.5-macos-arm64.tar.gz \
   --repo ai-openshell/driver-macos-appsandbox \
-  --source-ref refs/tags/v0.1.0-alpha.4 \
+  --source-ref refs/tags/v0.1.0-alpha.5 \
   --signer-workflow ai-openshell/driver-macos-appsandbox/.github/workflows/release.yml
 gh attestation verify helper-admin.sh --repo ai-openshell/driver-macos-appsandbox \
-  --source-ref refs/tags/v0.1.0-alpha.4 \
+  --source-ref refs/tags/v0.1.0-alpha.5 \
   --signer-workflow ai-openshell/driver-macos-appsandbox/.github/workflows/release.yml
-tar -xzf openshell-driver-appsandbox-v0.1.0-alpha.4-macos-arm64.tar.gz
-cd openshell-driver-appsandbox-v0.1.0-alpha.4-macos-arm64
+tar -xzf openshell-driver-appsandbox-v0.1.0-alpha.5-macos-arm64.tar.gz
+cd openshell-driver-appsandbox-v0.1.0-alpha.5-macos-arm64
 shasum -a 256 -c release-files-sha256.txt
 export PATH="$PWD/bin:$PATH"
 ```
@@ -76,7 +76,7 @@ The administrator runs a root-owned copy of `scripts/helper-admin.sh` from a roo
 
 ```bash
 helper_admin_sha256=$(cat ../helper-admin.sh.sha256)
-manifest_sha256=$(cat ../openshell-driver-appsandbox-v0.1.0-alpha.4-macos-arm64.manifest-sha256)
+manifest_sha256=$(cat ../openshell-driver-appsandbox-v0.1.0-alpha.5-macos-arm64.manifest-sha256)
 stage=/private/var/root/openshell-appsandbox
 sudo /usr/bin/install -d -o root -g wheel -m 0700 "$stage"
 sudo /usr/bin/install -o root -g wheel -m 0500 scripts/helper-admin.sh "$stage/"

@@ -77,8 +77,7 @@ Preparation extracts `UPSTREAM_REVISION` into `.upstream/OpenShell`, verifies it
 
 ## Releases
 
-The development candidate is `v0.1.0-alpha.5`; the latest published binary
-release remains `v0.1.0-alpha.4`. A tag must equal `v` plus the driver version
+The release version is `v0.1.0-alpha.5`. A tag must equal `v` plus the driver version
 in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or
 non-arm64 build host before building. See [release readiness](release-readiness.md)
 for completed evidence and remaining external gates.

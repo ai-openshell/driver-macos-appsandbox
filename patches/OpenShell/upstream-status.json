@@ -1516,5 +1516,12 @@
     ],
     "ancillary_scope_note": "The complete source includes the updated dependency policy and eight nested workspace locks outside the selected binary archive; 0005 contains only selected production-source changes.",
     "source_selection_and_pristine_digest_changed": false
+  },
+  "source_status": {
+    "published_release": "v0.1.0-alpha.5",
+    "published_compatibility_commit": "95351a9c153c66936d3d0877b90151e3bca1776d",
+    "development_version": "0.1.0-alpha.7",
+    "development_compatibility_commit": "39d52ab7804be50652f84e833fe311e1fe21ab54",
+    "scope": "Dated historical records below retain their original scope. Published tags and attested source manifests identify released binaries."
   }
 }

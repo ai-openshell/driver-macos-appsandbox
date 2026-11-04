@@ -69,7 +69,7 @@ file transfer and restart. Run them with the downloaded CLI on PATH against a
 qualified installation. The lifecycle script requires an empty gateway; inspect
 existing workloads before using it. These scripts do not build the product.
 
-The development checkout also supplies
+The development checkout supplies the expanded acceptance harness:
 `scripts/accept-installed-release.py --bundle /path/to/verified/bundle --output-dir NEW_DIR --network`.
 It verifies that exact installed helper and running gateway, repeats lifecycle
 checks with unique names, checks account/process cleanup, and runs parity while
@@ -77,17 +77,18 @@ preserving existing sandboxes. It never installs or restarts services. Its
 receipt identifies the release binaries and test script hashes separately.
 Optional `--toolchain --budgets` checks require Command Line Tools and consume
 four additional account IDs for sampled-budget active/idle controls.
-The `--terminal` option also checks CLI stop from Completed and failed main,
-without replay, then fresh Start with the retained account and data. Older
-Alpha4/Alpha5 gateways have a known Completed-stop limitation.
+The development `--terminal` option checks CLI stop from Completed and failed
+main without replay, followed by fresh Start with retained account/data. The
+published Alpha5 gateway has a known Completed-stop limitation; do not report
+that scenario as passed on Alpha5.
 
 For Codex/OpenAI, follow [workload compatibility](../../../docs/workloads.md#codex-with-openai).
 Use an administrator-owned Codex executable for network authorization and run
 `scripts/e2e-codex.py` mock and live modes separately. The current Codex macOS
 managed-preference failure is not evidence of an installation failure. Do not
 copy the host auth file or refresh token into a sandbox or bypass managed policy.
-Use [recovery qualification](../../../docs/development.md) for optional
-service restart and durable helper/reboot checkpoints. Prepared actions remain
+Use [installed validation](../../../docs/development.md#installed-validation) for
+optional service restart and durable helper/reboot checkpoints. Prepared actions remain
 pending until their actual resume checks pass.
 
 Report the release and source identities, qualification result, actual checks

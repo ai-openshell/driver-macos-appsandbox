@@ -2,9 +2,11 @@
 
 # Installation details
 
-This page explains what each [quick start](../README.md#quick-start) step does.
+This page explains the published-bundle [quick start](../README.md#quick-start).
+Use the release named there and its complete matched tools. Development builds
+have their own [build and validation workflow](development.md).
 
-## Get a candidate
+## Get the published bundle
 
 A complete release includes the driver installation under `installation/`, the matched OpenShell CLI and gateway under `bin/`, a bundled Z3 library, setup scripts and deploy templates. No Rust, uv, Homebrew or source checkout is needed to install it. Keep the extracted directory at a stable path because the gateway LaunchAgent records its executable path.
 

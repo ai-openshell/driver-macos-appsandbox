@@ -8,16 +8,14 @@ Main and exec commands can use pipes or a controlling PTY, including raw termina
 
 Filesystem read-only/read-write paths and `include_workdir` become deterministic, root-signed per-generation restrictions. `/sandbox` maps to the app container. Mandatory denials protect supervisor state, other account homes and installed code. Paths must be absolute, bounded and free of traversal/control characters. App Sandbox and DAC can restrict them further. Identity overrides, hard Linux Landlock, Linux namespaces, custom platform config, unregistered middleware and portable CPU/memory/GPU requests are rejected.
 
-Alpha5 requires `include_workdir: true` and `/` in
+The qualified request envelope requires `include_workdir: true` and `/` in
 `read_only`. Unsupported narrower policies are rejected before account
-allocation. Alpha4 could admit them and subsequently fail startup: the launch
-probe requires a writable container root, and removal of the root-read envelope
-has not passed installed qualification. This guard does not grant extra paths
-or weaken the launch probes. `/` retains Apple's base read restrictions and the
-driver's mandatory denials; it does not make the whole host readable. Policies
-that satisfy these prerequisites still need their own workload validation.
-Historical records remain readable for stop/delete after an upgrade; retaining
-one does not authorize another launch with an unqualified policy.
+allocation. Launch probes need a writable container root, and removal of the
+root-read envelope has not passed installed qualification. `/` retains Apple's
+base read restrictions and the driver's mandatory denials; it does not make the
+whole host readable. Policies that satisfy these prerequisites still need
+workload validation. Historical records remain readable for stop/delete after
+an upgrade; retaining one does not authorize a launch with an unqualified policy.
 
 With initial network rules, the workload can reach only its root-reserved explicit CONNECT proxy. OpenShell evaluates endpoint/binary rules, TLS and provider rewriting there. The adapter publishes proxy routing, a public CA bundle and prepared provider placeholders for workloads. Caller proxy settings cannot replace the managed route. Direct sockets, UDP, direct DNS and Unix socket bypasses remain denied.
 
@@ -43,7 +41,7 @@ Both gateway and driver must enable the existing `allow_driver_config` gate. Ext
 }
 ```
 
-Pass this object with `--driver-config-json`. Keep both admission gates enabled while resources using caller configuration are retained: the driver revalidates those records at startup. Delete those resources and wait for cleanup before disabling the gates. Unknown keys are rejected. At most 32 service ports and 32 nonoverlapping container-relative mount destinations are admitted. Sources must exist and cannot resolve into control-plane paths. These are native path grants with container-relative links, not kernel mounts. Read-only sources carry explicit write denials. Existing unrelated destinations are never overwritten, and publication never follows workload-created directory symlinks.
+Pass this object with `--driver-config-json`. Keep the matching opted-in configuration while resources using caller configuration are retained: the driver revalidates those records at startup. Delete those resources and wait for cleanup before restoring restrictive gates. Unknown keys are rejected. At most 32 service ports and 32 nonoverlapping container-relative mount destinations are admitted. Sources must exist and cannot resolve into control-plane paths. These are native path grants with container-relative links, not kernel mounts. Read-only sources carry explicit write denials. Existing unrelated destinations are never overwritten, and publication never follows workload-created directory symlinks.
 
 Service ports require explicit `allow_host_network_services: true` because macOS localhost rules allow wildcard binding and host-interface ingress. Forwarding accepts only configured IPv4 localhost destinations and verifies the connected server socket's UID. The host network namespace remains shared; see [scope limits](parity.md#scope-and-external-gaps). Portable `--cpu`, `--memory` and GPU/CDI requests remain unsupported. Native limits are per-process kernel rlimits plus a sampled workload-account watchdog (supervisor excluded), with the weaker guarantees described in the parity matrix.
 

@@ -2,6 +2,10 @@
 
 # Development
 
+Run these commands from a driver source checkout. Binary bundles contain the
+installation tools and user guides; build scripts and implementation files live
+in the [source repository](https://github.com/ai-openshell/driver-macos-appsandbox).
+
 Run the checks that need no root, installed helper or network:
 
 ```bash
@@ -15,27 +19,80 @@ cargo clippy --locked --all-targets -- -D warnings
 Set `RUST_TEST_THREADS=1` to serialize Rust tests on a busy Mac and record that
 setting with the results. CI runs the normal parallel suite on its clean host.
 
-`prepare-upstream.sh` verifies the pristine `.upstream/OpenShell` snapshot, then applies `patches/OpenShell` to `.upstream/OpenShell-native`. Both inventories are checked; unexpected edits are never overwritten. The [patch inventory](../patches/OpenShell/README.md) records the upstream sources and removal condition. Patching runs outside parent repository discovery so Git cannot silently skip a nested staging tree.
-
-`scripts/e2e-lifecycle.sh` runs create, exec, stop, start, exec and delete against an installed helper, and checks the dedicated UID and cleanup.
-
-For a gateway with existing sandboxes, use
-`python3 scripts/accept-installed-release.py --bundle /path/to/verified/bundle --output-dir NEW_DIR --network`.
-It verifies the selected bundle, installed artifacts and running gateway;
-qualifies the host; runs two unique lifecycle sandboxes; and runs installed
-parity. It deletes only its own test resources and waits for account/process
-cleanup. It never installs or restarts services. The receipt records binary,
-source, host and test-script identities, including failed steps. Add
-`--toolchain --budgets` to check native compilation and sampled CPU/RSS
-active/idle controls; those options require Command Line Tools. Each lifecycle
-repeat uses one UID; parity uses three, or four with `--network`, plus four
-with `--budgets`. These UIDs are never reused.
-
-After installing a rebuilt candidate on a qualified Mac, run `python3 scripts/e2e-parity.py --cli /path/to/pinned/openshell`. It checks create-time environment, main and exec terminals, upload/download, SFTP, restart persistence, a foreground command and a persistent default scratch shell. Add `--network` to also check allowed/denied HTTPS endpoints and direct-network refusal against the native proxy; that run creates four sandboxes. The baseline run creates three uniquely named sandboxes and requests their deletion on success or failure; each create consumes a dedicated account ID. See [driver parity](parity.md) for remaining feature gaps and qualification status.
-
-`scripts/benchmark-lifecycle.py` compares lifecycle timings across gateways; start from `scripts/benchmark-config.example.json`. Every create in a run, warmups included, uses one of the 1,000 accounts.
+`prepare-upstream.sh` verifies the pristine `.upstream/OpenShell` snapshot, then applies `patches/OpenShell` to `.upstream/OpenShell-native`. Both inventories are checked; unexpected edits are never overwritten. The [patch inventory](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md) records the upstream sources and removal condition. Patching runs outside parent repository discovery so Git cannot silently skip a nested staging tree.
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for commit and sign-off rules.
+
+## Installed validation
+
+Use a complete verified bundle already installed on a qualified Mac. These
+checks do not compile or install the product. Give each run a new evidence
+directory outside the checkout. Preserve existing credentials, leases and user
+workloads, and record the exact bundle and harness hashes with every result.
+
+```bash
+python3 scripts/accept-installed-release.py --bundle "$bundle" \
+  --output-dir "$evidence/lifecycle" --repeat 2 --network --toolchain --budgets
+```
+
+The acceptance harness verifies installed/running binary identity, qualifies the
+host, runs unique create/exec/stop/start/exec/delete cases and extended parity,
+and verifies account/process cleanup. It never restarts services. Toolchain
+and sampled-budget controls require Command Line Tools. The development
+`--terminal` option adds successful and failed-main Stop/Start cases; published
+Alpha5 has a known Stop-from-Completed limitation and does not pass that case.
+
+`e2e-lifecycle.sh` is a smaller lifecycle check that requires an empty gateway.
+`e2e-parity.py` checks terminals, environment, transfer, SFTP/SCP and restart
+persistence; select `--network`, `--toolchain` and `--budgets` for their separate
+scenarios. The acceptance harness already invokes parity. Each create consumes
+one non-reusable UID, including failed launches; plan test and benchmark runs
+within [the account limit](operations.md#account-lifetime-limit).
+
+### Coding agents and host resources
+
+The development `e2e-codex.py` harness runs an actual Codex CLI with a streamed
+Responses tool/edit/test loop. Mock mode checks credential rewriting, rotation
+and detachment; live mode uses OpenAI. See
+[Codex with OpenAI](workloads.md#codex-with-openai) for the immutable tool path,
+explicit fixture interface, exact-version compatibility and credential rules.
+A text-only response is not a passing tool-loop result.
+
+For host mappings and service forwarding, use:
+
+```bash
+python3 scripts/e2e-host-resources.py --bundle "$bundle" \
+  --output-dir "$evidence/host-resources" --allow-host-attachments
+```
+
+This explicit opt-in requires existing sandboxes to be Stopped. It temporarily
+uses separate, matching operator service definitions and a gateway configuration;
+normal configuration files stay unchanged. It checks read-only and writable
+sources across restart, admitted/unadmitted forwards and replacement-listener
+UID refusal. It restores normal services after owned account/process cleanup
+and records the original configuration hashes. If cleanup is unresolved, keep
+the matching test configuration until its resources are removed; the receipt
+identifies the recovery action. Production defaults remain restrictive.
+
+### Service and reboot recovery
+
+`e2e-recovery.py gateway` and `driver` restart the selected operator LaunchAgent.
+They require existing sandboxes to be Stopped and verify that the test main
+process, account and data survive. The development driver declares that the root
+helper owns compute independently of the gateway. That declaration is separate
+from release acceptance of the restart scenario.
+
+`helper-prepare` and `reboot-prepare` leave one uniquely named test sandbox and a
+durable checkpoint. The operator performs the printed local action, then runs
+`resume --checkpoint PATH` with the same bundle and a new output directory.
+Resume verifies an actual helper PID or boot-session change, requalification,
+Stopped process absence, retained account/data, explicit fresh Start and cleanup.
+Preparation reports `pending_local_action`; it is not a passing recovery result.
+The script never restarts the root helper or reboots automatically.
+
+`scripts/benchmark-lifecycle.py` provides comparative timing runs using
+`scripts/benchmark-config.example.json`. Keep benchmark results bound to the
+exact release and host; every warmup and measured create consumes a UID.
 
 ## CI
 
@@ -44,11 +101,12 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) for commit and sign-off rules.
 `installed-release.yml` is a separate installed-binary acceptance workflow.
 It downloads and attests a published bundle and requires that exact helper and
 gateway to already be running on a SIP-enabled self-hosted Apple silicon Mac
-with the label `openshell-appsandbox-qualified`. It runs the acceptance harness
-with networking, toolchain and budget checks and uploads only test output and
-the receipt. There is no PR trigger or automatic installation/uninstallation.
-No such runner is currently registered. Manual dispatch is available after
-one is administered; scheduled runs stay disabled until the repository variable
+with the label `openshell-appsandbox-qualified`. It runs installed acceptance with networking, toolchain, sampled-budget and
+terminal checks. Its optional Codex mock step requires the administered tool
+path and fixture-interface repository variables. The job uploads test output
+and receipts; live OpenAI credentials are not required by this workflow. There is no PR trigger or automatic installation/uninstallation.
+Manual dispatch requires an administered matching runner; scheduled runs stay
+disabled until the repository variable
 `INSTALLED_E2E_ENABLED` is `true`. Set `INSTALLED_E2E_RELEASE` to the installed
 release tag when enabling the schedule. A queued or skipped job is not evidence.
 
@@ -83,7 +141,7 @@ Preparation extracts `UPSTREAM_REVISION` into `.upstream/OpenShell`, verifies it
 ## Releases
 
 The development release target is `v0.1.0-alpha.7`. Alpha5 remains the published
-installation until Alpha6 passes installed qualification. A tag must equal `v` plus the driver version
+installation until a successor passes installed qualification and is published. A tag must equal `v` plus the driver version
 in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or
 non-arm64 build host before building. See [release readiness](release-readiness.md)
 for completed evidence and remaining external gates.
@@ -92,7 +150,7 @@ A manual `Release` workflow run builds a review artifact without creating a tag 
 
 Packaging checks every Mach-O architecture, ad hoc signature and dynamic dependency, and records the bundle’s compiled minimum macOS version. It reads the actual bundled Z3 version, requires the qualified 5.3 ABI and records that version in `source-manifest.json`. The extracted archive is checked again, relocated and smoked with a system-only PATH using CLI/gateway version output, driver help and gateway certificate generation. This is packaging verification, not installed sandbox lifecycle qualification.
 
-CI audits both the driver and matched OpenShell lockfiles with the policy from the exact compatible source commit. The Alpha.3 source passed that configured audit with the existing RSA advisory exception where no patched release is available and the existing unmaintained PEM dependency exception. See the [machine ledger](../patches/OpenShell/upstream-status.json) for the exact scope and exceptions.
+CI audits both the driver and matched OpenShell lockfiles with the policy from the exact compatible source commit. The configured policy includes an existing RSA advisory exception where no patched release is available and an existing unmaintained PEM dependency exception. Record the audit result for the exact candidate lockfiles. See the [machine ledger](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/upstream-status.json) for the exact scope and exceptions.
 
 GitHub artifact attestation remains mandatory. [Private repositories require GitHub Enterprise Cloud](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) for this feature; an entitlement failure fails the workflow. The review archive is still uploaded for inspection, but no draft release is created on an attestation failure. Do not replace provenance verification with an unannounced fallback.
 

@@ -2,13 +2,16 @@
 
 # Running workloads
 
-A workload is a native macOS process in App Sandbox, so some things work differently from a Linux OpenShell sandbox. The base profile was qualified on macOS 26.7.1 (25G241). The parity additions described below also require installing the rebuilt candidate; see [validation status](parity.md#validation).
+A workload is a native macOS process in App Sandbox. Use the complete release
+named in the [quick start](../README.md#quick-start). Its installed coverage is
+recorded in [validation](parity.md#validation); an implementation feature does
+not by itself establish that every application works.
 
 ## Commands
 
-- `exec --tty`, automatic TTY selection and `ssh -t` use a controlling PTY. The new signed profile admits raw termios, line discipline reads, foreground process groups and window size controls. TIOCSTI input injection remains denied; see [terminal sessions](security-model.md#terminal-sessions).
+- `exec --tty`, automatic TTY selection and `ssh -t` use a controlling PTY. The signed profile admits raw termios, line discipline reads, foreground process groups and window size controls. TIOCSTI input injection remains denied; see [terminal sessions](security-model.md#terminal-sessions).
 - Commands run under `/bin/sh -c`, and a login-shell request doesn't add `-l`, because App Sandbox denies reading `/etc/profile`. `~/.profile` isn't sourced; source it in the command if you keep one.
-- `exec --workdir DIR` becomes `cd DIR && ...` in the shell. The driver confines only the starting directory to the app container, so any directory App Sandbox lets the account enter works, including `/tmp`. App Sandbox, not the working directory, is the boundary.
+- `exec --workdir DIR` becomes `cd DIR && ...` in the shell. Commands initially start in the app container; an explicit directory change remains subject to App Sandbox. Entering a readable path does not grant permission to write there.
 - `sandbox connect` uses the terminal selected at create. Use `create --tty` for a terminal and resizing, or `--no-tty` for separate stdout/stderr pipes. Foreground create is accepted. An omitted command starts `/bin/sh`.
 - App Sandbox refuses to run setuid programs, so `ps` fails with `Operation not permitted`.
 
@@ -38,7 +41,7 @@ If the tools are missing or fail the check, `PATH` is `/usr/bin:/bin:/usr/sbin:/
 
 `appsandbox:native` with initial network rules publishes authenticated HTTP(S)/CONNECT proxy variables and a public CA bundle. OpenShell policy, TLS inspection and credential rewriting apply in the supervisor. Prepared provider placeholders and provider files are published safely for new commands. Applications must honor an explicit proxy; direct TCP, UDP and DNS remain denied.
 
-Native service ports require `allow_host_network_services: true` in the gated driver configuration. These ports share host interfaces and can be reached by host clients; they are not guest-private loopback. The backend forwards only to an admitted port whose actual server socket belongs to this sandbox. The gateway currently cannot pre-admit the port or scope itself; see the [upstream contract limitations](parity.md#scope-and-external-gaps).
+Native service ports require `allow_host_network_services: true` in the gated driver configuration. These ports share host interfaces and can be reached by host clients; they are not guest-private loopback. The backend forwards only to an admitted port whose actual server socket belongs to this sandbox. The matched gateway checks admitted targets before opening a forward; see the [scope and validation](parity.md#scope-and-external-gaps).
 
 An offline-created generation has no broker envelope. A later network policy cannot manufacture that kernel permission. Filesystem revisions likewise must match the grants signed at create; see [policy revisions](operations.md#policy-revisions).
 
@@ -57,7 +60,7 @@ installation, for example `/Library/OpenShellTools/codex/VERSION/codex`, install
 by an administrator after verifying the official release's checksum and code
 signature. Do not make that tree writable by a workload or the operator.
 
-Codex 0.166.0 currently fails mandatory macOS managed-preference synchronization
+In testing on 2026-11-04, Codex 0.166.0 failed mandatory macOS managed-preference synchronization
 in the native sandbox before making a model request. Existing upstream reports
 include [Codex #50072](https://github.com/openai/codex/issues/50072) and
 [#59160](https://github.com/openai/codex/issues/59160). This is a workload
@@ -66,7 +69,7 @@ not establish Codex compatibility. Keep the Mach denial and administrator
 policy checks intact. Older-version qualification, if successful, applies only
 to the exact version and release recorded in its receipt.
 
-The opt-in `scripts/e2e-codex.py` runs a real CLI against an authenticated mock
+The development checkout supplies opt-in `scripts/e2e-codex.py`. It runs a real CLI against an authenticated mock
 Responses endpoint, with streaming and a command/edit/test/tool-result loop.
 `--live --model MODEL` uses OpenAI with the operator's existing Codex login.
 Only the access credential enters a temporary gateway provider; the workload
@@ -80,7 +83,8 @@ the coding task and independent tests using `gpt-6-sol`, with its matching
 `codex-code-mode-host` installed beside Codex. That companion must also be
 immutable and root-owned. OpenAI rejected `gpt-6.1-sol` for that older client;
 model discovery alone did not establish a successful request. These development
-probes do not qualify Alpha6 or Codex 0.166.0.
+probes apply to the recorded Alpha5 binaries and Codex version; they do not
+qualify an unreleased driver or Codex 0.166.0.
 
 ```bash
 python3 scripts/e2e-codex.py --bundle /path/to/verified/bundle \

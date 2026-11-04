@@ -2,7 +2,15 @@
 
 # Changelog
 
-This file records notable changes for each release. Release tags are `v<version>`, matching `version` in `Cargo.toml`. `UPSTREAM_REVISION` records the OpenShell commit each release builds against.
+This file records notable changes for each release. Release tags are `v<version>`, matching `version` in `Cargo.toml`. `UPSTREAM_REVISION` records the pristine OpenShell base; each bundle's `source-manifest.json` records the exact compatible source and tracked patches.
+
+## Unreleased
+
+- Backport OpenShell's terminal-workload Stop fix: Completed and failed-main workloads require confirmed compute cleanup before reporting Stopped; a fresh Start remains explicit.
+- Declare helper-owned compute lifetime so a gateway restart does not request a stop/replay sweep of independently running native workloads. Keep launch-generation and credential replay checks intact.
+- Add opt-in installed checks for terminal Stop/Start, gateway and driver restarts, resumable helper/reboot recovery, and host-path/service forwarding with restoration of normal configuration.
+- Add actual Codex Responses streaming and tool/edit/test acceptance, temporary OpenAI providers, credential rotation/revocation checks and credential-safe receipts.
+- Clarify published-release evidence, development-only features, immutable network-client requirements and macOS workload differences throughout the documentation.
 
 ## 0.1.0-alpha.5 (2026-11-04)
 
@@ -13,9 +21,12 @@ This file records notable changes for each release. Release tags are `v<version>
 - Add an opt-in self-hosted acceptance workflow for attested published bundles, and record the macOS 15 24H232 base-profile source review.
 - Qualify the exact tagged Alpha5 bundle after an Alpha4 upgrade on macOS 26.7.1 (25G241), with two lifecycle repetitions, extended parity and actual test account/process cleanup. Record the retained Completed runtime's driver-stop workaround and remaining release requirements in [release readiness](docs/release-readiness.md).
 
-## 0.1.0 (unreleased)
+## Initial alpha implementation
 
-The first public release. It builds against OpenShell `1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97` from `main`, with tracked compatibility patches. It requires the `openshell` CLI and `openshell-gateway` built from the derived source. No OpenShell release has the isolation backend protocol yet.
+The following summarizes the initial implementation carried by the alpha series.
+The pristine OpenShell base is `1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97`,
+with tracked compatibility patches. Users install the complete matched bundle;
+source builds use that release's derived source.
 
 ### Added
 
@@ -37,13 +48,13 @@ The first public release. It builds against OpenShell `1d880c9acdf0bbd5b5cedeba2
 
 - Explicit proxies rather than transparent Linux networking; shared host loopback; sampled resource budgets rather than portable aggregate hard limits. SFTP does not traverse symlinks. New parity paths require an installed-candidate lifecycle check; see [driver parity](docs/parity.md).
 - At most 1,000 sandboxes per installation, because dedicated UIDs are never reused.
-- The matched gateway can leave a Completed sandbox's idle supervisor running when the CLI stops it. Preserving that finished workload during upgrade required the driver's exact stop RPC; see [operations](docs/operations.md#restarts-and-reboots).
+- Alpha5 and earlier matched gateways can leave a Completed sandbox's idle supervisor running when the CLI stops it. Preserving that finished workload during upgrade required the driver's exact stop RPC; see [operations](docs/operations.md#restarts-and-reboots).
 - The helper needs Full Disk Access, granted by an administrator or an MDM profile, to delete sandbox accounts. Releases are ad hoc signed, so the grant names one build and must be repeated after every upgrade.
 - A macOS point release that widens `application.sb` is caught by the CI review against `ci/reviewed-application-sb.txt`, not at runtime. A host that installs such a release qualifies again and runs workloads under the new base profile if the probes pass.
 
 ### Open questions
 
 - Alpha5 installed lifecycle and extended parity passed on one qualified Mac after upgrade from Alpha4. Provider rewriting, admitted service forwarding and host mappings still need new binary-release results. Hosted nightly e2e does not run the lifecycle because hosted runners lack SIP.
-- The tracked OpenShell patches are not upstream, so the gateway and CLI must be built from the derived source; see [patches](patches/OpenShell/README.md).
+- Released bundles still depend on tracked OpenShell compatibility patches, so their gateway and CLI use the exact derived source; see [compatibility patches](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md).
 - Other macOS builds still need passing installed lifecycle runs on SIP-enabled Macs. GitHub's hosted runners lack SIP, so nightly e2e only checks qualification refusal there.
-- Notarization may reject the private `com.apple.security.temporary-exception.sbpl` entitlement in `strict-runner-entitlements.plist`, and the hardened runtime may change the native probe results. Both matter only for a Developer ID signed release.
+- Notarization may reject the private `com.apple.security.temporary-exception.sbpl` entitlement in the [runner entitlements](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/strict-runner-entitlements.plist), and the hardened runtime may change the native probe results. Both matter only for a Developer ID signed release.

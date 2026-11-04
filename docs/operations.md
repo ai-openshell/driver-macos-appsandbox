@@ -29,14 +29,19 @@ Creates wait up to 180 s for a running qualification. A run that fails at any st
 
 ## Restarts and reboots
 
-Alpha7 advertises helper-owned compute lifetime. Its root helper runs
-independently of the gateway; gateway shutdown/start sweeps are not appropriate
-for it. Qualify gateway and driver restart behavior with the separate
-[recovery harness](development.md). The unpublished Alpha6 candidate
-incorrectly opted into gateway-managed lifetime and failed the gateway restart
-test with `completed runtime generation cannot be replayed`.
+Before planned service changes, inspect and stop the affected workloads while
+retaining their accounts and data. Published Alpha5 does not claim validated
+gateway/driver restart recovery. The development driver declares helper-owned
+compute lifetime; its service-restart checks are described in
+[Development](development.md#installed-validation).
 
-Supervisors exit with the helper. A helper restart, an upgrade or a reboot stops every sandbox, and each one comes back as Stopped. Start it again with `openshell --gateway appsandbox sandbox start NAME`.
+Supervisors are designed to exit with the helper. After a helper restart,
+upgrade or reboot, the intended recovery state is Stopped, retaining the account
+and data for an explicit Start. This is not a qualified published Alpha5
+reboot-recovery guarantee. Inspect `sandbox list` and the affected sandbox's
+status, verify the account has no remaining processes, and qualify the host
+before starting it again with `openshell --gateway appsandbox sandbox start NAME`.
+Report a recovery failure rather than assuming every stored phase is current.
 
 When a sandbox's command exits, the sandbox is Completed. Its supervisor keeps running, but the gateway refuses `exec` until the sandbox is Ready again. `sandbox start` on a Completed sandbox starts a new runtime generation without stopping the sandbox first; the driver stops the old supervisor and launches a new one with the credentials the gateway issued for the start, and the command runs again.
 
@@ -54,12 +59,9 @@ A supervisor that exits before it attaches to the gateway is reported as Error w
 
 The driver and gateway are LaunchAgents, so after a reboot they start when the operator logs in. If that's more than about 30 minutes after boot, the helper's boot-time qualification has already failed. Run `qualify` after logging in.
 
-Delete, Completed, and the Error recovery above were checked live with the pinned gateway. The cleanup failure and retry behavior were observed with OpenShell v0.1.3 and haven't been rechecked.
-
-The matched Alpha4/Alpha5 gateway treats `stop` on a Completed sandbox as
+The published Alpha5 gateway treats `stop` on a Completed sandbox as
 already settled. It can leave that sandbox's idle supervisor running while the
-CLI waits for Stopped and times out. This was observed during the Alpha5 upgrade
-on 2026-11-04. Do not start a finished workload merely to stop it: that runs its
+CLI waits for Stopped and times out. Do not start a finished workload merely to stop it: that runs its
 command again. An operator can stop the exact retained runtime with the compute
 driver's `StopSandbox` RPC, then verify its UID has no processes before upgrading.
 That preserves its account and data; the gateway can still display Completed.
@@ -160,20 +162,15 @@ The reset removes the accounts' homes, but macOS keeps each account's folder und
 
 ## Performance
 
-These numbers are from macOS 26.7.1 on Apple silicon, before the per-sandbox locking, background delete, cached artifact hashing and backoff changes. **They need to be re-measured.** A release build hashes the installed artifact set (42.1 MB) in 0.15 s, against 1.6 s for a debug build. The helper hashes it on the first launch after each helper start and again whenever a file's stamp changes, as described in the [security model](security-model.md#shortcuts-that-keep-the-checks). The cleanup rehearsal runs only at qualification.
+Measure the exact installed release on the target Mac. The acceptance receipt
+records step durations and binary identities; results from older builds are not
+current performance guarantees. The driver serializes each sandbox's operations,
+while account creation, verification, removal and UID allocation share a
+host-wide Directory Services lock.
 
-Lifecycle timings on a release build over 5 runs (to be re-measured):
-
-| Step | Time |
-|---|---|
-| create | 4.1 to 5.4 s |
-| exec | 0.15 to 0.19 s |
-| stop | 1.2 to 1.4 s |
-| start | 2.6 to 3.0 s |
-| delete | 3.0 to 3.2 s, before Delete returned ahead of account removal |
-| host qualification | 24 to 29 s, about 80 s the first time after an install |
-
-Concurrent creates of different sandboxes now overlap: the driver holds a lock per sandbox, not one lock for all of them. `get`, `list` and `watch` no longer wait for another sandbox's create, start, stop or delete, or for another create's state-file sync. The helper still runs one sandbox's Directory Services work at a time (account creation, verification and removal, about 1.4 to 1.9 s per create), so concurrent creates overlap everywhere except in their `provision account` step.
+For comparative runs, use `scripts/benchmark-lifecycle.py` with
+`scripts/benchmark-config.example.json`. Every create, including a warmup,
+permanently consumes an account ID.
 
 ### Step timings
 

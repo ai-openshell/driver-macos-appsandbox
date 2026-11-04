@@ -2,7 +2,11 @@
 
 # Native macOS feature parity
 
-The reference is the Docker driver and Sandbox Protocol at `UPSTREAM_REVISION`. This backend continues to run native macOS processes under App Sandbox. The checkout implements the four previously prioritized areas: mediated networking and forwarding, executable workspaces, terminal controls, and filesystem/resource enforcement. Installing and qualifying the complete rebuilt candidate is required to use them.
+This driver runs native macOS processes under App Sandbox. The table describes
+the implementation; [validation](#validation) separately states what the
+published Alpha5 bundle has passed. The development checkout targets Alpha7 and
+uses a newer compatible OpenShell snapshot. Install the complete release named
+in the [quick start](../README.md#quick-start), with its matched CLI and gateway.
 
 | Capability | macOS implementation |
 |---|---|
@@ -34,9 +38,10 @@ Compared with the matched Docker and microVM implementations:
 | Resource guarantees | Per-process rlimits and sampled account budgets; portable hard aggregate limits rejected | Runtime-specific controls and admission | VM allocation and runtime-specific controls/admission |
 | Current coding-agent evidence here | Exact CLI versions only; latest Codex has a macOS preference failure | Not rerun in this milestone | Not rerun in this milestone |
 
-This is an implementation comparison at compatible source
-`39d52ab7804be50652f84e833fe311e1fe21ab54`, not a benchmark or a claim that all
-three backends passed the same installed suite. See the matched
+This comparison uses development compatible source
+`39d52ab7804be50652f84e833fe311e1fe21ab54`; published Alpha5 uses
+`95351a9c153c66936d3d0877b90151e3bca1776d`. It is not a benchmark or a claim that
+all three backends passed the same installed suite. See the matched
 [VM driver guide](https://github.com/NVIDIA/OpenShell/blob/39d52ab7804be50652f84e833fe311e1fe21ab54/crates/openshell-driver-vm/README.md)
 and [Docker driver guide](https://github.com/NVIDIA/OpenShell/blob/39d52ab7804be50652f84e833fe311e1fe21ab54/crates/openshell-driver-docker/README.md)
 for their own configuration and limitations. Native lifecycle and CLI familiarity
@@ -47,7 +52,7 @@ do not establish Linux, networking, isolation or resource-guarantee parity.
 - Mutable workspace executables have no trusted content digest. Current proxy identity validation requires a digest for the leaf and every supplied ancestor before policy evaluation, including endpoint rules without binary restrictions. Network clients therefore need an immutable root-owned executable chain. Same-UID ancestors are resolved from kernel parent edges, rechecked for changes, and stop before the unsandboxed supervisor. Uploading an executable proves execution support, not network authorization.
 - The watchdog excludes the unsandboxed supervisor and samples the other account processes every 100 ms, may overshoot budgets, and can miss work completed between samples. Startup and boundary-probe processes consume these account budgets, so configured budgets must cover their cost. It terminates the sandbox on an exceeded budget or unavailable live counters. Kernel PID limits include supervisor overhead; CPU rlimits are per process and round up to whole seconds. None of these are advertised as portable hard CPU/memory quotas or reservations.
 - Filesystem grants and the broker envelope are fixed when root signs a generation. Network policy can reload within that envelope. Stop/update/start captures a fresh admitted policy for the next generation; same-generation retries cannot change its grants. The `appsandbox:offline` image continues to reject network policy.
-- This checkout backports the shared OpenShell contracts for early port admission, backend filesystem prerequisites, generation-bound restart policy, startup failure status, typed configuration and explicit sampled budgets. Build the CLI and gateway from the same derived source. The [patch inventory](../patches/OpenShell/README.md) records the upstream proposals; these changes are not a claim that an upstream release contains them.
+- This checkout backports the shared OpenShell contracts for early port admission, backend filesystem prerequisites, generation-bound restart policy, startup failure status, typed configuration and explicit sampled budgets. Build the CLI and gateway from the same derived source. The [patch inventory](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md) records the upstream proposals; these changes are not a claim that an upstream release contains them.
 
 ## Usage
 
@@ -68,92 +73,74 @@ Native driver options are described in [request admission](request-profile.md). 
 
 ## Validation
 
-What each kind of check covers, and what it doesn't. Nothing below the first row proves the installed flows on another host.
+Each result applies to its exact binaries, harness and host. Source tests,
+package verification and installed acceptance establish different facts.
 
-| Check | Where it runs | What it shows | What it doesn't show |
-|---|---|---|---|
-| Rootless suite (`scripts/test.sh`) | Any Apple silicon Mac, and `macos-15` in CI on every push | Signed profiles against the live kernel, network bypass denials, socket ownership, safe publication, SFTP, environment, resource accounting, installer and manifest checks | Anything that needs the root helper, a qualified host or the gateway |
-| Installed lifecycle (`scripts/e2e-lifecycle.sh`) | A Mac with SIP on and the helper installed | Create, exec, stop, start with the same UID, delete, account and process cleanup | Terminals, restart from Completed, policy revision and recovery, provider rewriting, service forwarding |
-| Installed parity (`scripts/e2e-parity.py [--network]`) | The same host, with the matching patched CLI and gateway | Environment, terminals, transfers, SFTP, restart persistence, explicit HTTPS policy | Hosts other than the one it ran on |
-| Installed release acceptance (`scripts/accept-installed-release.py`) | An already qualified Mac with the selected release installed | Exact artifact and running gateway identity, repeated lifecycle, same UID, cleanup, parity; optional compilation and sampled-budget controls | Installation or upgrade automation, hosts not exercised, independent security review |
-| Nightly `macos-e2e` | GitHub-hosted `macos-14`, `15`, `26` | The helper installs, and qualification refuses a host without SIP | The lifecycle. Hosted runners lack SIP, so the lifecycle step never runs there. A green nightly is not lifecycle evidence |
+| Check | What it establishes | Scope limit |
+|---|---|---|
+| Rootless suite (`scripts/test.sh`) | Disposable signed kernel probes, network bypass denials, socket identity, publication, SFTP, environment, resource accounting, installer and manifest checks | Does not install or qualify the root helper or gateway. |
+| Package verification | Complete inventories, Mach-O architecture/signatures/dependencies, bundled Z3 and relocation smoke checks | Does not create a sandbox. |
+| Installed lifecycle (`scripts/e2e-lifecycle.sh`) | Create, exec, stop/start under the same UID, delete and account/process cleanup | Requires an empty gateway; does not cover provider or recovery scenarios. |
+| Installed parity (`scripts/e2e-parity.py`) | Environment, terminals, transfers, SFTP and restart persistence; optional network, toolchain and sampled-budget checks | Covers only the host and flags actually exercised. |
+| Installed acceptance (`scripts/accept-installed-release.py`) | Verifies exact installed/running artifacts, preserves existing sandboxes and records lifecycle/parity results | Never installs or restarts services; optional checks must be selected explicitly. |
+| Additional development harnesses | Actual Codex tool loops, service/helper/reboot recovery and opted-in host-resource scenarios | Separate receipts are required; availability of a script is not a passing result. |
+| Hosted nightly `macos-e2e` | Installation and qualification refusal when SIP is disabled | A green no-SIP run is not installed lifecycle evidence. |
 
-Host coverage:
+### Published Alpha5
 
-| macOS | Rootless suite | Nightly: qualification refuses a no-SIP host | Installed lifecycle |
-|---|---|---|---|
-| 26.7.1 (25G241), a physical Mac | Pass | Not applicable | Downloaded Alpha5 upgraded, installed and qualified; repeated lifecycle and parity with `--network --toolchain --budgets` pass |
-| 26, hosted runner | Not run | Pass | Not run |
-| 15, hosted runner | Pass (CI) | Pass | Not run on a SIP-enabled host; untested |
-| 14, hosted runner | Not run | Pass | Not run on a SIP-enabled host; untested |
+| Identity | Value |
+|---|---|
+| Release | `v0.1.0-alpha.5` |
+| Driver source | `7172c4ffe25ce48abde8ce7545e70ca502e24be2` |
+| Matched OpenShell | `95351a9c153c66936d3d0877b90151e3bca1776d` |
+| Archive SHA-256 | `9a9b486662332d8036a878b6e32b0f088a1c23e9693c753ca88b986913b3f023` |
+| Installation manifest SHA-256 | `5849a9e333947d6d6c849fd87fa202a0c70be154734abe8ba194850b8b9caee9` |
+| Installed host | Apple silicon, macOS 26.7.1 (25G241), one physical Mac |
+| Acceptance date | 2026-11-04 |
 
-`ci/reviewed-application-sb.txt` records source review of base profiles (26: 25G241 and 25G83, 15: 24G830 and 24H232, 14: 23J631). That review is not a lifecycle run.
+The tagged bundle passed provenance, inventories, running-gateway identity and
+host qualification after an upgrade that preserved existing account/data and
+mTLS access. Two lifecycle repetitions and extended parity passed terminals,
+environment, SFTP/SCP, generated executables, native C compilation, HTTPS
+allow/deny and direct-network refusal. Sampled CPU/RSS active workloads were
+terminated while their idle controls remained Ready. All test accounts and
+processes were removed. These checks do not establish hard quotas.
 
-The exact tagged Alpha5 bundle passed installed acceptance on 2026-11-04 after
-an upgrade from Alpha4 on that physical Mac. Driver source is
-`7172c4ffe25ce48abde8ce7545e70ca502e24be2`; matched OpenShell source remains
-`95351a9c153c66936d3d0877b90151e3bca1776d`. Its archive SHA-256 is
-`9a9b486662332d8036a878b6e32b0f088a1c23e9693c753ca88b986913b3f023`;
-its installation manifest SHA-256 is
-`5849a9e333947d6d6c849fd87fa202a0c70be154734abe8ba194850b8b9caee9`.
-All 50 bundle files, 19 installed artifacts, the running gateway and host
-qualification passed verification. Two create/exec/stop/start/exec/delete
-repetitions preserved their UIDs. Extended parity passed terminals, environment,
-SFTP/SCP, restart persistence, HTTPS allow/deny and direct-network refusal,
-generated programs, native C compilation and sampled CPU/RSS active/idle
-controls. Test UIDs 62124..62133 had no accounts or processes after cleanup.
-The existing sandbox and its account/data were retained, and mTLS access still
-worked. The matched gateway's Completed stop behavior required the
-[driver stop workaround](operations.md#restarts-and-reboots) before upgrade;
-this is not a passing CLI stop-from-Completed result. The release includes a
+The release includes a
 [portable acceptance receipt](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.5/installed-acceptance-v0.1.0-alpha.5.json).
+The same Mac passed
+[installed-release CI](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41788804225)
+from the immutable tag; the ephemeral runner unregistered after its one job.
+That adds repeatability on the existing host, not another host's coverage.
 
-The same Mac then passed [installed-release CI 41788804225](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41788804225)
-from the immutable Alpha5 tag. That job downloaded and attested the published
-bundle and repeated qualification, both lifecycle runs and the full extended
-parity suite. Its receipt and logs are workflow artifacts. Test UIDs
-62134..62143 were removed. The explicitly authorized ephemeral runner
-unregistered after its one job; the repository runner inventory returned zero.
-This adds CI integration on the existing host; coverage remains one physical Mac.
+Alpha5's CLI stop on Completed can leave the retained supervisor running and
+wait indefinitely for Stopped. The upgrade used the exact driver's stop RPC and
+verified process absence, preserving account/data. This is an
+[operational workaround](operations.md#restarts-and-reboots), not a passing
+CLI Stop-from-Completed result. Provider rewriting, host mappings, admitted
+forwarding, helper/reboot recovery and long-lived provider renewal are not
+claimed as published Alpha5 acceptance results.
 
-The Alpha4 binary bundle was installed on this Mac on 2026-11-03 and verified
-and exercised again on 2026-11-04. Its archive SHA-256 is
-`3be5dc3eb16685a9dedc2d77033ad0ae4f6b27d525d63555e02bac22f2062294`;
-its installation manifest SHA-256 is
-`527fe71a522178708370386bb63ccccd7fd8f202d84f7473d825831a84d0e932`.
-Driver source is `c7957921c932c6254aa23e542b5962073e965ab1`, with matched
-OpenShell source `95351a9c153c66936d3d0877b90151e3bca1776d`.
-GitHub provenance, all 48 extracted release files, all 19 installed artifact
-members and host qualification passed. The installed checks passed create,
-exec, stop/start with the same dedicated UID, account/process cleanup,
-terminals, environment, file transfer, SFTP, foreground and scratch shells,
-and explicit HTTPS allow/deny behavior. The existing `demo` sandbox was
-preserved. Host-specific receipts remain outside the checkout; the portable
-acceptance harness records those identities and its exact test script hashes.
+Separate development probes using the Alpha5 installation passed an actual
+Codex 0.156.1 streamed tool/edit/test loop, credential rotation and detachment,
+and a live OpenAI coding task with `gpt-6-sol` and its matching code-mode host.
+They do not qualify newer Codex versions or an unreleased driver. See
+[workload compatibility](workloads.md#codex-with-openai).
 
-The expanded 2026-11-04 Alpha4 run also passed SCP round trips, generated
-scripts, copied executables and native C compilation. Its sampled-budget
-controls terminated an active CPU workload with a 12-second cumulative budget
-and a 256 MiB allocation under a 128 MiB RSS budget, while the corresponding
-idle controls remained Ready at the comparison point. Cleanup waited for the
-helper to remove all test accounts and processes. This validates the sampled
-termination scenarios only, not hard quotas or a later candidate's binaries.
+### Host coverage
 
-Earlier source-built candidates on this Mac also exercised synthetic provider credential rewriting, admitted service forwarding and host path mappings. Those additional scenarios were not rerun for the Alpha4 or Alpha5 binary bundles. These results do not establish coverage on another host. Intel Macs are unsupported. No independent security review has been done; see [Before you rely on this](security-model.md#before-you-rely-on-this).
+| Host | Rootless/source checks | Installed release acceptance |
+|---|---|---|
+| Physical Apple silicon Mac, 26.7.1 (25G241) | Passed | Alpha5 passed with the scope above. |
+| Hosted macOS 15 | Passed in CI | Not run on a SIP-enabled host. |
+| Hosted macOS 14 and 26 | Nightly install/refusal checks | Not run on a SIP-enabled host. |
 
-Unsupported portable CPU-rate and hard-memory requests were refused in earlier
-installed checks. Use `--budgets` on the parity or acceptance script to repeat
-the active/idle controls; this does not strengthen the sampling guarantees
-described above.
+`ci/reviewed-application-sb.txt` records base-profile source review for specific
+builds. Source review of a macOS profile is not installed acceptance of that
+build. Intel Macs are unsupported. No independent security review has taken
+place.
 
-Static filesystem narrowing is not qualified. Alpha4 could accept a policy
-without the root-read envelope and then fail startup. Disabling
-`include_workdir` also fails because preflight writes its positive-control file
-at the container root. Alpha5 rejects both shapes
-before allocating an account. Policy-aware probes and installed qualification
-are still needed before admitting them; the guard is not a claim that narrower
-policies work. Keep the documented example policies while evaluating Alpha5.
-
-To validate a build, record the candidate manifest digest, the host qualification result, the macOS build and the logs of each row you ran. Keep host-specific receipts and privileged logs outside the source checkout.
-
-Installed acceptance requires a qualified root helper and the matching driver, supervisor and runner. Run `python3 scripts/e2e-parity.py --network --cli /path/to/pinned/openshell` after installing and qualifying the complete candidate. It checks lifecycle, terminals, transfers and explicit HTTPS policy. Provider rewriting and admitted service forwarding require additional installed checks. Passing rootless probes is not evidence that these installed flows have passed; consult the validation receipt for their actual status.
+To qualify another bundle, record its source and artifact identities, host
+qualification, OS build, exact harness hashes and selected scenarios. Keep
+host-specific receipts and privileged logs outside the checkout. The
+[development guide](development.md#installed-validation) provides the commands.

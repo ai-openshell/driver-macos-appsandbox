@@ -31,6 +31,19 @@ DEPLOY = (
     "native-policy.yaml",
     "native-network-policy.yaml",
 )
+# Keep release documentation explicit. Local planning files and new source
+# directories must never enter a distribution through a recursive copy.
+PUBLIC_DOCS = (
+    "ci-runners.md",
+    "development.md",
+    "install.md",
+    "operations.md",
+    "parity.md",
+    "release-readiness.md",
+    "request-profile.md",
+    "security-model.md",
+    "workloads.md",
+)
 
 
 def run(*args, **kwargs):
@@ -54,6 +67,32 @@ def files(root):
     return result
 
 
+def check_public_docs(directory):
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("Release documentation must be a regular directory")
+    expected = set(PUBLIC_DOCS)
+    actual = set()
+    for path in directory.rglob("*"):
+        relative = path.relative_to(directory).as_posix()
+        if path.is_symlink() or not path.is_file() or relative not in expected:
+            raise ValueError(f"Unlisted release documentation member: {relative}")
+        actual.add(relative)
+    if actual != expected:
+        raise ValueError("Release documentation is incomplete")
+
+
+def copy_public_docs(source, destination):
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError("Documentation source must be a regular directory")
+    destination.mkdir()
+    for name in PUBLIC_DOCS:
+        path = source / name
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Missing public documentation: {name}")
+        shutil.copy2(path, destination / name)
+    check_public_docs(destination)
+
+
 def check_layout(root):
     required = [
         *(f"bin/{name}" for name in TOOLS),
@@ -70,11 +109,12 @@ def check_layout(root):
         "licenses/OpenShell-LICENSE",
         "licenses/Z3-LICENSE.txt",
         "README.md",
+        "CHANGELOG.md",
         "AGENTS.md",
         "CONTRIBUTING.md",
         "SECURITY.md",
         ".agents/skills/openshell-appsandbox/SKILL.md",
-        "docs/install.md",
+        *(f"docs/{name}" for name in PUBLIC_DOCS),
         "source-manifest.json",
     ]
     for name in required:
@@ -84,6 +124,7 @@ def check_layout(root):
     for name in TOOLS:
         if not os.access(root / "bin" / name, os.X_OK):
             raise ValueError(f"Release tool is not executable: {name}")
+    check_public_docs(root / "docs")
     if not list((root / "lib").glob("libz3*.dylib")):
         raise ValueError("Release is missing its Z3 library")
     installation = root / "installation"
@@ -386,13 +427,13 @@ def build(args):
         shutil.copy2(ROOT / "scripts" / name, output / "scripts" / name)
     for name in DEPLOY:
         shutil.copy2(ROOT / "deploy" / name, output / "deploy" / name)
-    for name in ("LICENSE", "README.md", "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md"):
+    for name in ("LICENSE", "README.md", "CHANGELOG.md", "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md"):
         shutil.copy2(ROOT / name, output / name)
     shutil.copytree(
         ROOT / ".agents/skills/openshell-appsandbox",
         output / ".agents/skills/openshell-appsandbox",
     )
-    shutil.copytree(ROOT / "docs", output / "docs")
+    copy_public_docs(ROOT / "docs", output / "docs")
     shutil.copy2(
         ROOT / ".upstream/OpenShell-native/LICENSE",
         output / "licenses/OpenShell-LICENSE",

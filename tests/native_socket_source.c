@@ -4,6 +4,7 @@
 // Exercise full/truncated FD inventories through the production resolver with
 // deterministic SDK-shaped replies; no root or large real FD allocation needed.
 #include <assert.h>
+#include <errno.h>
 #include <libproc.h>
 #include <netinet/in.h>
 #include <stdint.h>
@@ -39,6 +40,8 @@ static int fixture_info(int pid, int flavor, uint64_t arg, void *buffer, int siz
     if (scenario == 1) return size; // Never a complete census.
     if (scenario == 2) return sizeof(struct proc_fdinfo) + 1; // Partial record.
     if (scenario == 3) return -1; // Unavailable evidence.
+    if (scenario == 5) {errno = EIO; return 0;} // SDK-style failed query.
+    if (scenario == 6) return 0; // A genuinely empty inventory.
     const int count = scenario == 4 ? 20002 : 20001;
     int needed = count * (int)sizeof(struct proc_fdinfo);
     memset(buffer, 0, (size_t)(size < needed ? size : needed));
@@ -97,5 +100,9 @@ int main(void) {
     }
     scenario = 4;
     assert(native_socket_owner(501, 1234, 4321, 0, &owner) == -6);
+    scenario = 5;
+    assert(native_socket_owner(501, 1234, 4321, 0, &owner) == -4);
+    scenario = 6;
+    assert(native_socket_owner(501, 1234, 4321, 0, &owner) == 1);
     return 0;
 }

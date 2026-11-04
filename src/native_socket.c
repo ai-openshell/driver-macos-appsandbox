@@ -75,8 +75,9 @@ int native_socket_owner(uint32_t uid, uint16_t local_port, uint16_t remote_port,
         if (before.pbi_uid != uid || before.pbi_ruid != uid || before.pbi_svuid != uid) continue;
         int bytes;
         for (;;) {
+            errno = 0;
             bytes = proc_pidinfo(pids[i], PROC_PIDLISTFDS, 0, fds, fd_capacity * (int)sizeof(*fds));
-            if (bytes < 0) {result=-4;goto done;}
+            if (bytes < 0 || (bytes == 0 && errno != 0)) {result=-4;goto done;}
             if (bytes < fd_capacity * (int)sizeof(*fds)) break;
             // A full buffer is not a complete inventory. Grow to a bounded
             // maximum (also used by the runner's FD closure census), then

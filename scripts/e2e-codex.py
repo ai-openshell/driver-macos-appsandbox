@@ -224,6 +224,11 @@ def main():
     check.receipt.update(suite="codex", provider_mode=mode, model=args.model,
                          codex_script_sha256=installed.sha256(Path(__file__)),
                          codex_binary_sha256=installed.sha256(args.codex_bin.resolve()))
+    companion = args.codex_bin.resolve().with_name("codex-code-mode-host")
+    if companion.is_file():
+        if not immutable_tool(companion):
+            parser.error("Codex code-mode host must also have an immutable root-owned path")
+        check.receipt["codex_code_mode_host_sha256"] = installed.sha256(companion)
     name = "c-" + uuid.uuid4().hex[:10]
     provider_name = "a6-" + uuid.uuid4().hex[:10]
     profile_created = provider_created = False

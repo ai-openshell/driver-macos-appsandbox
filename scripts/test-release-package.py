@@ -56,6 +56,7 @@ with tempfile.TemporaryDirectory(prefix="appsandbox-release-contract-") as tempo
         "scripts/accept-installed-release.py",
         "scripts/e2e-codex.py",
         "scripts/e2e-recovery.py",
+        "scripts/e2e-host-resources.py",
         *(f"deploy/{name}" for name in package.DEPLOY),
         "LICENSE",
         "licenses/OpenShell-LICENSE",

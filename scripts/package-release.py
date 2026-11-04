@@ -64,6 +64,7 @@ def check_layout(root):
         "scripts/accept-installed-release.py",
         "scripts/e2e-codex.py",
         "scripts/e2e-recovery.py",
+        "scripts/e2e-host-resources.py",
         *(f"deploy/{name}" for name in DEPLOY),
         "LICENSE",
         "licenses/OpenShell-LICENSE",
@@ -381,7 +382,7 @@ def build(args):
         ):
             raise ValueError(f"Missing matched OpenShell tool: {name}")
         shutil.copy2(source, output / "bin" / name)
-    for name in ("setup-operator.sh", "helper-admin.sh", "e2e-lifecycle.sh", "e2e-parity.py", "accept-installed-release.py", "e2e-codex.py", "e2e-recovery.py"):
+    for name in ("setup-operator.sh", "helper-admin.sh", "e2e-lifecycle.sh", "e2e-parity.py", "accept-installed-release.py", "e2e-codex.py", "e2e-recovery.py", "e2e-host-resources.py"):
         shutil.copy2(ROOT / "scripts" / name, output / "scripts" / name)
     for name in DEPLOY:
         shutil.copy2(ROOT / "deploy" / name, output / "deploy" / name)

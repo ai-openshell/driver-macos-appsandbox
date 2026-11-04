@@ -14,13 +14,13 @@ them. Read the [account capacity and reset limits](docs/operations.md#account-li
 before repeated evaluation. The [release readiness record](docs/release-readiness.md)
 separates published-binary results from development changes and external gates.
 Codex compatibility is version-specific; see [Codex with OpenAI](docs/workloads.md#codex-with-openai).
-The published installation is Alpha5. This checkout targets an unreleased
-Alpha7; source changes and review artifacts are described in
-[Development](docs/development.md), separately from published validation.
+The published installation is Alpha7. Its installed coverage and exact artifact
+identities are recorded in [validation](docs/parity.md#validation). Source
+builds and review artifacts are described in [Development](docs/development.md).
 
 ## Quick start
 
-Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.5). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
+Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.7). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
 
 For an agent-assisted installation, point your agent to [AGENTS.md](AGENTS.md) and the [OpenShell App Sandbox Agent Skill](.agents/skills/openshell-appsandbox/SKILL.md). Ask it to download and verify the release, install or upgrade this Mac, qualify the host and run a sandbox lifecycle check. You handle administrator authentication and the Full Disk Access grant locally.
 
@@ -41,7 +41,7 @@ Qualification checks SIP, the sealed volume and Full Disk Access. Run each step 
 Download with `gh` or `curl`, because a browser quarantines the files. Verify the archive checksum and build provenance before extracting it:
 
 ```bash
-release=v0.1.0-alpha.5
+release=v0.1.0-alpha.7
 release_name="openshell-driver-appsandbox-$release-macos-arm64"
 release_dir="$HOME/Applications/OpenShellAppSandbox/$release"
 mkdir -p "$release_dir"
@@ -65,7 +65,7 @@ export PATH="$PWD/bin:$PATH"
 
 The bundle contains `bin/openshell`, `bin/openshell-gateway`, their Z3 library, setup scripts, deploy templates, the Agent Skill and the installed e2e checks. `source-manifest.json` records the minimum macOS deployment target measured from the compiled binaries. `installation/` contains the signed helper, driver, supervisor and runner. The release notes list the installation manifest SHA-256 and helper-admin SHA-256 for step 3. The binaries are ad hoc signed and are not notarized.
 
-`source-manifest.json` identifies the driver commit, the pinned OpenShell source and every tracked patch. The [Alpha5 compatibility patches](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v0.1.0-alpha.5/patches/OpenShell/README.md) contains all patches used by this driver. Alpha5's complete compatible OpenShell source is [95351a9c](https://github.com/NVIDIA/OpenShell/commit/95351a9c153c66936d3d0877b90151e3bca1776d). The [development patch inventory](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md) separately identifies the current development source and upstream adoption work. Use this release's matched tools for installation. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
+`source-manifest.json` identifies the driver commit, the pinned OpenShell source and every tracked patch. The [Alpha7 compatibility patches](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v0.1.0-alpha.7/patches/OpenShell/README.md) contain all patches used by this driver. Alpha7's complete compatible OpenShell source is [39d52ab7](https://github.com/NVIDIA/OpenShell/commit/39d52ab7804be50652f84e833fe311e1fe21ab54). The [development patch inventory](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md) separately identifies the current development source and upstream adoption work. Use this release's matched tools for installation. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
 
 ### 2. Prepare the operator configuration
 
@@ -142,7 +142,7 @@ Labels are optional. The `required_labels` table in `gateway.toml` admits extern
 
 Seatbelt is macOS's underlying sandbox enforcement mechanism. App Sandbox configures that mechanism through a signed executable's entitlements and Apple's base `application.sb` profile. A direct Seatbelt launcher instead supplies a custom Sandbox Profile Language (SBPL) policy, for example through `sandbox-exec` or the `sandbox_init` family. Apple confirms that [App Sandbox uses the same underlying implementation](https://developer.apple.com/forums/thread/777509).
 
-This driver already uses Seatbelt through App Sandbox. It also embeds custom SBPL in the private `com.apple.security.temporary-exception.sbpl` entitlement: see the [Alpha5 runner entitlements](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v0.1.0-alpha.5/strict-runner-entitlements.plist) and [Alpha5 policy compiler](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v0.1.0-alpha.5/src/profile.rs). Its account isolation, launch checks, proxy and cleanup are additional driver features.
+This driver already uses Seatbelt through App Sandbox. It also embeds custom SBPL in the private `com.apple.security.temporary-exception.sbpl` entitlement: see the [Alpha7 runner entitlements](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v0.1.0-alpha.7/strict-runner-entitlements.plist) and [Alpha7 policy compiler](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v0.1.0-alpha.7/src/profile.rs). Its account isolation, launch checks, proxy and cleanup are additional driver features.
 
 | Area | This App Sandbox driver | Rootless Seatbelt native subset |
 |---|---|---|

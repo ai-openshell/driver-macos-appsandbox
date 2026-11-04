@@ -4,8 +4,7 @@
 
 This driver runs native macOS processes under App Sandbox. The table describes
 the implementation; [validation](#validation) separately states what the
-published Alpha5 bundle has passed. The development checkout targets Alpha7 and
-uses a newer compatible OpenShell snapshot. Install the complete release named
+published Alpha7 bundle has passed. Install the complete release named
 in the [quick start](../README.md#quick-start), with its matched CLI and gateway.
 
 | Capability | macOS implementation |
@@ -38,8 +37,8 @@ Compared with the matched Docker and microVM implementations:
 | Resource guarantees | Per-process rlimits and sampled account budgets; portable hard aggregate limits rejected | Runtime-specific controls and admission | VM allocation and runtime-specific controls/admission |
 | Current coding-agent evidence here | Exact CLI versions only; latest Codex has a macOS preference failure | Not rerun in this milestone | Not rerun in this milestone |
 
-This comparison uses development compatible source
-`39d52ab7804be50652f84e833fe311e1fe21ab54`; published Alpha5 uses
+This comparison uses Alpha7's compatible source
+`39d52ab7804be50652f84e833fe311e1fe21ab54`; historical Alpha5 uses
 `95351a9c153c66936d3d0877b90151e3bca1776d`. It is not a benchmark or a claim that
 all three backends passed the same installed suite. See the matched
 [VM driver guide](https://github.com/NVIDIA/OpenShell/blob/39d52ab7804be50652f84e833fe311e1fe21ab54/crates/openshell-driver-vm/README.md)
@@ -86,7 +85,44 @@ package verification and installed acceptance establish different facts.
 | Additional development harnesses | Actual Codex tool loops, service/helper/reboot recovery and opted-in host-resource scenarios | Separate receipts are required; availability of a script is not a passing result. |
 | Hosted nightly `macos-e2e` | Installation and qualification refusal when SIP is disabled | A green no-SIP run is not installed lifecycle evidence. |
 
-### Published Alpha5
+### Published Alpha7
+
+| Identity | Value |
+|---|---|
+| Release | `v0.1.0-alpha.7` |
+| Driver source and archive SHA-256 | Recorded in the attested archive's `source-manifest.json` and release checksum asset |
+| Matched OpenShell | `39d52ab7804be50652f84e833fe311e1fe21ab54` |
+| Installation manifest SHA-256 | `aa7bce2621232484fe4488e69dea3637740d00cb774e523e574c75704d63fd4d` |
+| Installed host | Apple silicon, macOS 26.7.1 (25G241), one physical Mac |
+| Acceptance date | 2026-11-04 |
+
+The exact tagged bundle passed archive/installer provenance, package verification,
+installed/running binary identity, host qualification, two lifecycle repetitions,
+and terminal Stop/Start for both Completed and failed-main workloads. Extended
+parity covers terminals, environment, transfer, SFTP/SCP, generated programs,
+native C compilation, HTTPS allow/deny, direct-network refusal and sampled CPU/RSS
+active/idle controls. Test accounts and processes were removed; the preexisting
+sandbox and its data were retained.
+
+The release includes an
+[installed acceptance receipt](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.7/installed-acceptance-v0.1.0-alpha.7.json)
+and a
+[validation summary](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.7/release-validation-v0.1.0-alpha.7.json).
+The summary separately identifies binary-equivalent review builds and harness
+hashes for gateway/driver restart without replay, helper restart and actual
+reboot recovery, opted-in read-only/writable host mappings and forwarding with
+replacement-listener UID refusal, and Codex 0.156.1 mock/live tool loops.
+The reboot checkpoint was resumed after an actual boot-session change; recovery
+verified Stopped process absence, retained account/data, fresh Start and cleanup.
+Normal host-attachment gates were restored after the opted-in tests.
+
+Codex mock validation covered credential rewriting, rotation and detachment;
+the live coding task used `gpt-6-sol` and its matching code-mode host. Codex
+0.166.0 still fails mandatory macOS managed-preference synchronization before a
+model request. Long-lived provider renewal remains unqualified. See
+[workload compatibility](workloads.md#codex-with-openai).
+
+### Historical Alpha5
 
 | Identity | Value |
 |---|---|
@@ -131,7 +167,7 @@ They do not qualify newer Codex versions or an unreleased driver. See
 
 | Host | Rootless/source checks | Installed release acceptance |
 |---|---|---|
-| Physical Apple silicon Mac, 26.7.1 (25G241) | Passed | Alpha5 passed with the scope above. |
+| Physical Apple silicon Mac, 26.7.1 (25G241) | Passed | Alpha7 and historical Alpha5 passed with the scopes above. |
 | Hosted macOS 15 | Passed in CI | Not run on a SIP-enabled host. |
 | Hosted macOS 14 and 26 | Nightly install/refusal checks | Not run on a SIP-enabled host. |
 

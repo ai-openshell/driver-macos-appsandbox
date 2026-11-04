@@ -4,13 +4,14 @@
 
 This file records notable changes for each release. Release tags are `v<version>`, matching `version` in `Cargo.toml`. `UPSTREAM_REVISION` records the pristine OpenShell base; each bundle's `source-manifest.json` records the exact compatible source and tracked patches.
 
-## Unreleased
+## 0.1.0-alpha.7 (2026-11-04)
 
 - Backport OpenShell's terminal-workload Stop fix: Completed and failed-main workloads require confirmed compute cleanup before reporting Stopped; a fresh Start remains explicit.
 - Declare helper-owned compute lifetime so a gateway restart does not request a stop/replay sweep of independently running native workloads. Keep launch-generation and credential replay checks intact.
 - Add opt-in installed checks for terminal Stop/Start, gateway and driver restarts, resumable helper/reboot recovery, and host-path/service forwarding with restoration of normal configuration.
 - Add actual Codex Responses streaming and tool/edit/test acceptance, temporary OpenAI providers, credential rotation/revocation checks and credential-safe receipts.
 - Clarify published-release evidence, development-only features, immutable network-client requirements and macOS workload differences throughout the documentation.
+- Validate the Alpha7 runtime on macOS 26.7.1 (25G241), including terminal Stop/Start, service/helper restart and actual reboot recovery, opted-in host resources, Codex 0.156.1 mock/live tool loops and cleanup. Keep exact tagged-bundle acceptance and binary-equivalence evidence with the release assets.
 
 ## 0.1.0-alpha.5 (2026-11-04)
 
@@ -54,7 +55,7 @@ source builds use that release's derived source.
 
 ### Open questions
 
-- Alpha5 installed lifecycle and extended parity passed on one qualified Mac after upgrade from Alpha4. Provider rewriting, admitted service forwarding and host mappings still need new binary-release results. Hosted nightly e2e does not run the lifecycle because hosted runners lack SIP.
+- Alpha7 installed validation covers one qualified Mac, including provider rewriting, admitted service forwarding and host mappings under explicit opt-in configuration. Long-lived provider renewal remains unqualified. Hosted nightly e2e does not run the lifecycle because hosted runners lack SIP.
 - Released bundles still depend on tracked OpenShell compatibility patches, so their gateway and CLI use the exact derived source; see [compatibility patches](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md).
 - Other macOS builds still need passing installed lifecycle runs on SIP-enabled Macs. GitHub's hosted runners lack SIP, so nightly e2e only checks qualification refusal there.
 - Notarization may reject the private `com.apple.security.temporary-exception.sbpl` entitlement in the [runner entitlements](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/strict-runner-entitlements.plist), and the hardened runtime may change the native probe results. Both matter only for a Developer ID signed release.

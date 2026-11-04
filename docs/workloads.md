@@ -77,14 +77,15 @@ gets a placeholder and synthetic local auth file. The host auth file and real
 refresh token are never uploaded. This check does not test refresh-token
 renewal. It creates and removes only its own sandbox, provider and profile.
 Command Line Tools are required for the Python task.
-The baseline Alpha5 installation passed the mock streaming/tool loop, credential
+The Alpha7 runtime passed the mock streaming/tool loop, credential
 rotation and detachment checks with Codex 0.156.1. A live ChatGPT-login run passed
 the coding task and independent tests using `gpt-6-sol`, with its matching
 `codex-code-mode-host` installed beside Codex. That companion must also be
 immutable and root-owned. OpenAI rejected `gpt-6.1-sol` for that older client;
-model discovery alone did not establish a successful request. These development
-probes apply to the recorded Alpha5 binaries and Codex version; they do not
-qualify an unreleased driver or Codex 0.166.0.
+model discovery alone did not establish a successful request. The
+[release validation summary](parity.md#published-alpha7) binds these review-run
+receipts to the release's matching runtime binaries. The earlier Alpha5
+installation also passed these probes. Neither result qualifies Codex 0.166.0.
 
 ```bash
 python3 scripts/e2e-codex.py --bundle /path/to/verified/bundle \

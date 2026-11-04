@@ -79,7 +79,7 @@ Optional `--toolchain --budgets` checks require Command Line Tools and consume
 four additional account IDs for sampled-budget active/idle controls.
 The development `--terminal` option checks CLI stop from Completed and failed
 main without replay, followed by fresh Start with retained account/data. The
-published Alpha5 gateway has a known Completed-stop limitation; do not report
+historical Alpha5 gateway has a known Completed-stop limitation; do not report
 that scenario as passed on Alpha5.
 
 For Codex/OpenAI, follow [workload compatibility](../../../docs/workloads.md#codex-with-openai).

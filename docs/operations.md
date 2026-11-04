@@ -30,15 +30,17 @@ Creates wait up to 180 s for a running qualification. A run that fails at any st
 ## Restarts and reboots
 
 Before planned service changes, inspect and stop the affected workloads while
-retaining their accounts and data. Published Alpha5 does not claim validated
-gateway/driver restart recovery. The development driver declares helper-owned
-compute lifetime; its service-restart checks are described in
-[Development](development.md#installed-validation).
+retaining their accounts and data. Alpha7 declares helper-owned compute
+lifetime and passed gateway/driver restart checks without replaying the running
+main. Historical Alpha5 does not claim validated service-restart recovery.
+See [release validation](parity.md#validation) and the
+[recovery checks](development.md#installed-validation).
 
 Supervisors are designed to exit with the helper. After a helper restart,
 upgrade or reboot, the intended recovery state is Stopped, retaining the account
-and data for an explicit Start. This is not a qualified published Alpha5
-reboot-recovery guarantee. Inspect `sandbox list` and the affected sandbox's
+and data for an explicit Start. Alpha7 passed helper restart and actual reboot
+recovery on the recorded host; this does not qualify other builds or hosts.
+Inspect `sandbox list` and the affected sandbox's
 status, verify the account has no remaining processes, and qualify the host
 before starting it again with `openshell --gateway appsandbox sandbox start NAME`.
 Report a recovery failure rather than assuming every stored phase is current.
@@ -59,14 +61,16 @@ A supervisor that exits before it attaches to the gateway is reported as Error w
 
 The driver and gateway are LaunchAgents, so after a reboot they start when the operator logs in. If that's more than about 30 minutes after boot, the helper's boot-time qualification has already failed. Run `qualify` after logging in.
 
-The published Alpha5 gateway treats `stop` on a Completed sandbox as
+The historical Alpha5 gateway treats `stop` on a Completed sandbox as
 already settled. It can leave that sandbox's idle supervisor running while the
 CLI waits for Stopped and times out. Do not start a finished workload merely to stop it: that runs its
 command again. An operator can stop the exact retained runtime with the compute
 driver's `StopSandbox` RPC, then verify its UID has no processes before upgrading.
 That preserves its account and data; the gateway can still display Completed.
 The installer continues to refuse any remaining supervisors. This workaround
-does not establish successful CLI stop-from-Completed behavior.
+does not establish successful CLI stop-from-Completed behavior on Alpha5.
+Alpha7 includes the fix and passed CLI Stop from Completed and failed main,
+followed by explicit Start with retained account/data.
 
 ## Policy revisions
 

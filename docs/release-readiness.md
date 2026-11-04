@@ -3,7 +3,7 @@
 # Release readiness
 
 The published installation is
-[Alpha5](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.5),
+[Alpha7](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.7),
 an experimental prerelease. Its exact tagged bundle passed installed acceptance
 on one physical Apple silicon Mac running macOS 26.7.1 (25G241). This supports
 developer evaluation on that tested configuration. Production, multi-tenant use
@@ -12,29 +12,31 @@ separate publication decision.
 
 ## Published evidence
 
-Alpha5 passed archive and installer provenance, checksums, upgrade preservation,
+Alpha7 passed archive and installer provenance, checksums, upgrade preservation,
 host qualification, two create/exec/stop/start/exec/delete repetitions and
 account/process cleanup. Extended parity covered terminals, environment,
 upload/download, SFTP/SCP, generated programs, native C compilation, HTTPS
 allow/deny behavior, direct-network refusal and sampled CPU/RSS active/idle
-controls. The same physical Mac also passed the
-[installed-release workflow](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41788804225).
+controls. Terminal checks cover Stop from Completed and failed main without
+replay, followed by an explicit fresh Start with the retained account and data.
 See [validation identities and receipts](parity.md#validation).
 
-Alpha5 rejects unsupported filesystem envelopes before account allocation and
-refuses incomplete or ambiguous socket-owner evidence. Its gateway has a known
-CLI Stop-from-Completed limitation; use the
-[operational guidance](operations.md#restarts-and-reboots) when preserving a
-finished workload during upgrade. Service restart recovery, provider renewal,
-forwarding and host-path scenarios require their own installed results.
+Alpha7 rejects unsupported filesystem envelopes before account allocation and
+refuses incomplete or ambiguous socket-owner evidence. Its matched gateway
+fixes CLI Stop from Completed. The binary-equivalent review runtime passed
+gateway/driver restart without replay, helper restart and actual reboot recovery,
+opted-in host paths and service forwarding, and Codex 0.156.1 mock/live tool
+loops. Release evidence distinguishes these review runs from exact tagged-bundle
+acceptance. Long-lived provider renewal remains unqualified.
 
-## Development target
+## Release evidence
 
-The checkout targets Alpha7, which is not yet a published release. It includes
-a terminal-workload Stop backport and a helper-owned lifetime declaration, plus
-expanded coding-agent, recovery and host-resource acceptance harnesses. These
-changes do not extend Alpha5's release evidence. New binary results must be
-recorded against the exact verified bundle before publication.
+Alpha7 includes a terminal-workload Stop backport and a helper-owned lifetime
+declaration, plus coding-agent, recovery and host-resource acceptance harnesses.
+The release assets retain exact tagged-bundle acceptance and a validation
+summary that binds supplemental review receipts to matching runtime hashes.
+Review artifacts do not replace tagged archive provenance or final installed
+acceptance. Alpha6 was a review candidate and was not published.
 
 The [development guide](development.md#installed-validation) describes the
 checks. Keep host-specific receipts, privileged logs and working qualification

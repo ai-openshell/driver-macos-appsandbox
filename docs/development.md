@@ -39,7 +39,7 @@ The acceptance harness verifies installed/running binary identity, qualifies the
 host, runs unique create/exec/stop/start/exec/delete cases and extended parity,
 and verifies account/process cleanup. It never restarts services. Toolchain
 and sampled-budget controls require Command Line Tools. The development
-`--terminal` option adds successful and failed-main Stop/Start cases; published
+`--terminal` option adds successful and failed-main Stop/Start cases; historical
 Alpha5 has a known Stop-from-Completed limitation and does not pass that case.
 
 `e2e-lifecycle.sh` is a smaller lifecycle check that requires an empty gateway.
@@ -140,8 +140,7 @@ Preparation extracts `UPSTREAM_REVISION` into `.upstream/OpenShell`, verifies it
 
 ## Releases
 
-The development release target is `v0.1.0-alpha.7`. Alpha5 remains the published
-installation until a successor passes installed qualification and is published. A tag must equal `v` plus the driver version
+The current release is `v0.1.0-alpha.7`. A tag must equal `v` plus the driver version
 in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or
 non-arm64 build host before building. See [release readiness](release-readiness.md)
 for completed evidence and remaining external gates.

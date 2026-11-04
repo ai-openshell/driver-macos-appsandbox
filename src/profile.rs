@@ -127,6 +127,23 @@ pub fn validate_policy(policy: &SandboxPolicy) -> Result<(), BackendError> {
     Ok(())
 }
 
+/// New-launch admission is stricter than historical record decoding. Old
+/// unqualified policies must remain readable for stop/delete after an upgrade.
+pub fn validate_launch_policy(policy: &SandboxPolicy) -> Result<(), BackendError> {
+    validate_policy(policy)?;
+    let fs = policy
+        .filesystem
+        .as_ref()
+        .ok_or_else(|| invalid("native filesystem policy is required"))?;
+    // Keep the live container proof intact instead of silently adding grants.
+    if !fs.include_workdir || !fs.read_only.iter().any(|path| path == "/") {
+        return Err(invalid(
+            "this alpha requires filesystem_policy.include_workdir: true and a read_only / entry; narrower filesystem policies are not qualified",
+        ));
+    }
+    Ok(())
+}
+
 impl NativeRuntimeOptions {
     pub fn validate(&self) -> Result<(), BackendError> {
         if self.service_ports.len() > 32
@@ -266,7 +283,7 @@ impl NativeExecutionProfile {
         proxy_addr: Option<SocketAddr>,
         options: NativeRuntimeOptions,
     ) -> Result<Self, BackendError> {
-        validate_policy(policy)?;
+        validate_launch_policy(policy)?;
         options.validate()?;
         let fs = policy
             .filesystem

@@ -6,13 +6,21 @@ This file records notable changes for each release. Release tags are `v<version>
 
 ## 0.1.0 (unreleased)
 
+### Alpha5 development candidate
+
+- Reject filesystem policies without the qualified root-read and writable-workdir envelope before allocating a dedicated account, rather than letting them fail launch confirmation.
+- Add installed-release acceptance with exact binary identity checks, unique repeated lifecycles, receipts and actual account/process cleanup while retaining existing workloads.
+- Extend installed parity with SCP, generated programs, optional native compilation and sampled CPU/RSS active/idle controls.
+- Add an opt-in self-hosted acceptance workflow for attested published bundles, and record the macOS 15 24H232 base-profile source review.
+- Record the Alpha4 binary validation and the remaining external release requirements in [release readiness](docs/release-readiness.md).
+
 The first public release. It builds against OpenShell `1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97` from `main`, with tracked compatibility patches. It requires the `openshell` CLI and `openshell-gateway` built from the derived source. No OpenShell release has the isolation backend protocol yet.
 
 ### Added
 
 - The `openshell-driver-appsandbox` compute driver, the root `appsandbox-helper` and `appsandbox-supervisor`, with the signed App Sandbox runner and the assurance probes. The supervisor runs OpenShell's pinned supervisor against the `macos-appsandbox` isolation backend, which it serves itself over OpenShell's `IsolationBackend` and `SandboxProtocol` services on a private TLS socket.
 - Once-per-host qualification, rerun when the helper starts, when host inputs change or on `appsandbox-helper qualify`. Each launch checks a per-sandbox subset bound to the qualification record.
-- Support for macOS 26 on Apple silicon. Only 26.7.1 (25G241) has run the lifecycle live: create, exec, terminal exec, stop, start, a restart from Completed, a policy revision and its recovery, and delete. The `unqualified-macos-majors` Cargo feature also admits macOS 14 and 15, for CI qualification only.
+- Support for Apple silicon hosts that meet the bundle's compiled minimum and pass qualification, without a macOS-major allowlist. Only 26.7.1 (25G241) has run the lifecycle live. Alpha4's compiled minimum is macOS 15.0; source/host checks on macOS 14 are not binary support claims.
 - `scripts/helper-admin.sh` to install, upgrade and uninstall the helper LaunchDaemon, and `scripts/setup-operator.sh` with the `deploy/` templates for the gateway and driver LaunchAgents.
 - Build scripts that pin Rust 1.95.0 and the verified upstream snapshot, and `scripts/test.sh` for the tests that need no root.
 - A CI workflow, a nightly macOS e2e workflow on macOS 14, 15 and 26, and a tag workflow that, like OpenShell's, uploads an ad hoc signed draft release with SHA-256 checksums and build provenance attestations. `scripts/sign-and-notarize.sh` prepares a Developer ID signed, notarized candidate for later use.
@@ -35,8 +43,8 @@ The first public release. It builds against OpenShell `1d880c9acdf0bbd5b5cedeba2
 
 ### Open questions
 
-- Installed acceptance (`scripts/e2e-parity.py --network`) of the current candidate, including provider rewriting and service forwarding, has not run. The hosted nightly e2e does not run the lifecycle, because hosted runners lack SIP.
+- Alpha4 installed lifecycle and core parity passed on one qualified Mac. Provider rewriting, admitted service forwarding and host mappings still need new binary-release results. Alpha5 needs its own installed qualification. Hosted nightly e2e does not run the lifecycle because hosted runners lack SIP.
 - The tracked OpenShell patches are not upstream, so the gateway and CLI must be built from the derived source; see [patches](patches/OpenShell/README.md).
 
-- macOS 14 and 15 still need a passing lifecycle run on a Mac with SIP on. GitHub's hosted runners lack SIP, so the nightly e2e only checks that qualification refuses them.
+- Other macOS builds still need passing installed lifecycle runs on SIP-enabled Macs. GitHub's hosted runners lack SIP, so nightly e2e only checks qualification refusal there.
 - Notarization may reject the private `com.apple.security.temporary-exception.sbpl` entitlement in `strict-runner-entitlements.plist`, and the hardened runtime may change the native probe results. Both matter only for a Developer ID signed release.

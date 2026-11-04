@@ -1,0 +1,71 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Run only trusted, published binaries on a separately administered Mac. This
+# workflow never installs, uninstalls, changes FDA, or restarts operator services.
+# No pull_request trigger: a privileged qualification Mac must not run PR code.
+name: Installed release acceptance
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Published release already installed on the qualification Mac
+        required: true
+        default: v0.1.0-alpha.4
+        type: string
+  schedule:
+    - cron: "43 4 * * *"
+
+permissions:
+  contents: read
+  attestations: read
+
+concurrency:
+  group: installed-appsandbox-acceptance
+  cancel-in-progress: false
+
+jobs:
+  installed:
+    if: github.event_name == 'workflow_dispatch' || vars.INSTALLED_E2E_ENABLED == 'true'
+    runs-on: [self-hosted, macOS, ARM64, openshell-appsandbox-qualified]
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ inputs.release || vars.INSTALLED_E2E_RELEASE || 'v0.1.0-alpha.4' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download and verify the published bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]
+          release_name="openshell-driver-appsandbox-$RELEASE_TAG-macos-arm64"
+          mkdir "$RUNNER_TEMP/release"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$release_name.tar.gz" --pattern "$release_name.tar.gz.sha256" \
+            --dir "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          shasum -a 256 -c "$release_name.tar.gz.sha256"
+          gh attestation verify "$release_name.tar.gz" --repo "$GITHUB_REPOSITORY" \
+            --source-ref "refs/tags/$RELEASE_TAG" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          tar -xzf "$release_name.tar.gz"
+          echo "BUNDLE=$RUNNER_TEMP/release/$release_name" >> "$GITHUB_ENV"
+
+      - name: Qualify and exercise the installed release
+        shell: bash
+        run: |
+          python3 scripts/accept-installed-release.py --bundle "$BUNDLE" \
+            --output-dir "$RUNNER_TEMP/installed-evidence" --repeat 2 --network --toolchain --budgets
+
+      - name: Upload acceptance receipt and test output
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: installed-release-acceptance
+          path: ${{ runner.temp }}/installed-evidence
+          if-no-files-found: ignore

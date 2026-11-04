@@ -248,33 +248,64 @@ int main(void){{
 #[test]
 fn native_peer_resolution_is_bound_to_socket_and_account() -> Result<(), Box<dyn std::error::Error>>
 {
+    struct NcChild(std::process::Child);
+    impl Drop for NcChild {
+        fn drop(&mut self) {
+            if matches!(self.0.try_wait(), Ok(None)) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
     use openshell_supervisor_network::run::ProxyPeerIdentityResolver as _;
     let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
     // A child executable owns the client socket; the supervisor/test process
     // itself is explicitly ineligible as a workload principal.
-    let mut child = Command::new("/usr/bin/nc")
-        .args(["127.0.0.1", &listener.local_addr()?.port().to_string()])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .spawn()?;
-    let (_server, peer) = listener.accept()?;
-    // SAFETY: getuid reads only current credentials; tests never signal this UID.
-    let uid = unsafe { libc::getuid() };
-    let resolver = openshell_driver_appsandbox::network::NativePeerResolver { uid };
-    let identity = resolver.resolve(peer, listener.local_addr()?)?;
-    assert_eq!(identity.executable.path, Path::new("/usr/bin/nc"));
-    assert!(
-        identity.executable.digest.is_some(),
-        "immutable system executable must carry measured digest"
+    let mut child = NcChild(
+        Command::new("/usr/bin/nc")
+            .args(["127.0.0.1", &listener.local_addr()?.port().to_string()])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()?,
     );
-    assert!(
-        openshell_driver_appsandbox::network::NativePeerResolver {
-            uid: uid.saturating_add(1000)
-        }
-        .resolve(peer, listener.local_addr()?)
-        .is_err()
-    );
-    child.kill()?;
-    child.wait()?;
+    let (mut server, peer) = listener.accept()?;
+    // accept can precede completion of the client's connect syscall. Exchange
+    // application data before measuring socket ownership, so the fixture proves
+    // that nc has finished exec/connect and owns a stable connected socket.
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{Read as _, Write as _};
+        server.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+        child
+            .0
+            .stdin
+            .as_mut()
+            .ok_or("no nc input")?
+            .write_all(b"ready\n")?;
+        let mut ready = [0; 6];
+        server.read_exact(&mut ready)?;
+        assert_eq!(&ready, b"ready\n");
+        // SAFETY: getuid reads only current credentials; tests never signal this UID.
+        let uid = unsafe { libc::getuid() };
+        let resolver = openshell_driver_appsandbox::network::NativePeerResolver { uid };
+        let identity = resolver.resolve(peer, listener.local_addr()?)?;
+        assert_eq!(identity.executable.path, Path::new("/usr/bin/nc"));
+        assert!(
+            identity.executable.digest.is_some(),
+            "immutable system executable must carry measured digest"
+        );
+        assert!(
+            openshell_driver_appsandbox::network::NativePeerResolver {
+                uid: uid.saturating_add(1000)
+            }
+            .resolve(peer, listener.local_addr()?)
+            .is_err()
+        );
+        Ok(())
+    })();
+    // A failed identity assertion must not leave the fixture process running.
+    let _ = child.0.kill();
+    let reaped = child.0.wait();
+    result?;
+    reaped?;
     Ok(())
 }

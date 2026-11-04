@@ -4336,8 +4336,8 @@ impl Engine {
         }
         let policy = SandboxPolicy::decode(request.policy.as_slice())
             .map_err(|_| Status::invalid_argument("invalid launch policy"))?;
-        crate::descriptor::validate_offline_policy(&policy)
-            .map_err(|_| Status::invalid_argument("unsupported native policy"))?;
+        crate::profile::validate_launch_policy(&policy)
+            .map_err(|error| Status::invalid_argument(error.to_string()))?;
         let policy_yaml = openshell_policy::serialize_sandbox_policy(&policy)
             .map_err(|_| Status::invalid_argument("cannot serialize native policy"))?;
         let request_digest = request.digest()?;

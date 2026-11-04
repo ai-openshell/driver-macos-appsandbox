@@ -24,8 +24,21 @@
 #   the account's own ~/Library/Keychains, its GeoServices cache and the
 #   com.apple.GEO preferences, and grants the ~/Library/Colors, FontCollections
 #   and Spelling writes without the 26 telemetry tag. Both majors stay behind
-#   the unqualified-macos-majors feature.
+#   host qualification; this inventory is not a runtime version allowlist.
+#
+# 2026-11-04, source review of macOS 15 24H232 from run 41766545439,
+# compared with the reviewed 26 25G241 profile on the qualification Mac:
+# - The dyld-injection-support call is replaced by the application_dyld_paths
+#   conditional read/exec/extension rules. The runner does not request that
+#   parameter. This is the same conditional form described in the 15 review.
+# - Newer entitlement-gated identity/age APIs, AppleInternal/System reads,
+#   SwiftUI preferences, multiple Mach services and app-prediction/spotlight
+#   imports are absent. No new unconditional grant appears in this diff.
+# - airplay is present in both profiles, at a different import position; Mach
+#   lookup/register remain denied and the workload bootstrap port is null.
+# This is a source review, not an installed lifecycle result for macOS 15.
 14 23J631 08600446cce658eebb900f5cbf324fa1eb95035ff64067bfa2248df9dca2d8f3
 15 24G830 7eae899904c89bd181f096d542a6207729152fd78a77e799e7dbd8b236160c67
+15 24H232 851216582043d34284799ade490b0afa6ef86b1228da2c4b818fc2d0b182c65c
 26 25G241 2cccfaf281f9826be351cbee46ff991b0e10d895b4dd6880d736b6e864193df6
 26 25G83 2e711078a64627c860ff35daa74c4c97a6e8471f99a6c8669650afbe84089218

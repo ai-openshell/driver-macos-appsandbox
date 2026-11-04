@@ -14,7 +14,7 @@ The reference is the Docker driver and Sandbox Protocol at `UPSTREAM_REVISION`. 
 | Network policy and inference | Explicit authenticated HTTP(S)/CONNECT proxy using OpenShell OPA, TLS interception, provider rewriting and audits; direct TCP/UDP/DNS and Unix sockets denied |
 | Connection identity | Kernel socket tuple, UID, PID birth and executable path; digests only for immutable root-owned executables; unavailable or ambiguous evidence fails closed |
 | Ports and services | Explicitly opted-in host service ports and authenticated localhost forwarding; verifies the actual connected server socket belongs to the sandbox |
-| Filesystem policy | Deterministic per-generation entitlements, root-owned copied bundle, signature verification and measured execution-profile digest |
+| Filesystem policy | Deterministic per-generation entitlements, root-owned copied bundle, signature verification and measured execution-profile digest; qualified root-read/writable-workdir envelope required |
 | Host resource paths | Explicit read-only/read-write source grants and container-relative links, with control-plane exclusions and symlink-safe publication |
 | Native resource budgets | Inherited PID/file/CPU rlimits and a sampled workload RSS/CPU/process watchdog |
 | Portable CPU/memory reservations and hard aggregate limits, GPU/CDI | Rejected; these guarantees cannot be supplied by the native watchdog |
@@ -55,26 +55,57 @@ What each kind of check covers, and what it doesn't. Nothing below the first row
 | Rootless suite (`scripts/test.sh`) | Any Apple silicon Mac, and `macos-15` in CI on every push | Signed profiles against the live kernel, network bypass denials, socket ownership, safe publication, SFTP, environment, resource accounting, installer and manifest checks | Anything that needs the root helper, a qualified host or the gateway |
 | Installed lifecycle (`scripts/e2e-lifecycle.sh`) | A Mac with SIP on and the helper installed | Create, exec, stop, start with the same UID, delete, account and process cleanup | Terminals, restart from Completed, policy revision and recovery, provider rewriting, service forwarding |
 | Installed parity (`scripts/e2e-parity.py [--network]`) | The same host, with the matching patched CLI and gateway | Environment, terminals, transfers, SFTP, restart persistence, explicit HTTPS policy | Hosts other than the one it ran on |
+| Installed release acceptance (`scripts/accept-installed-release.py`) | An already qualified Mac with the selected release installed | Exact artifact and running gateway identity, repeated lifecycle, same UID, cleanup, parity; optional compilation and sampled-budget controls | Installation or upgrade automation, hosts not exercised, independent security review |
 | Nightly `macos-e2e` | GitHub-hosted `macos-14`, `15`, `26` | The helper installs, and qualification refuses a host without SIP | The lifecycle. Hosted runners lack SIP, so the lifecycle step never runs there. A green nightly is not lifecycle evidence |
 
 Host coverage:
 
 | macOS | Rootless suite | Nightly: qualification refuses a no-SIP host | Installed lifecycle |
 |---|---|---|---|
-| 26.7.1 (25G241), a physical Mac | Pass | Not applicable | Downloaded Alpha3 installed and qualified; lifecycle and installed parity with `--network` pass |
+| 26.7.1 (25G241), a physical Mac | Pass | Not applicable | Downloaded Alpha4 installed and qualified; repeated lifecycle and installed parity with `--network` pass |
 | 26, hosted runner | Not run | Pass | Not run |
 | 15, hosted runner | Pass (CI) | Pass | Not run on a SIP-enabled host; untested |
 | 14, hosted runner | Not run | Pass | Not run on a SIP-enabled host; untested |
 
-`ci/reviewed-application-sb.txt` records which builds' base profiles a person has read (26: 25G241 and 25G83, 15: 24G830, 14: 23J631). That review is not a lifecycle run.
+`ci/reviewed-application-sb.txt` records source review of base profiles (26: 25G241 and 25G83, 15: 24G830 and 24H232, 14: 23J631). That review is not a lifecycle run.
 
-The Alpha3 binary bundle was downloaded from GitHub and installed on this Mac on 2026-11-03. Provenance, checksums and host qualification passed. The installed checks passed create, exec, stop/start with the same dedicated UID, account/process cleanup, terminals, environment, file transfer, SFTP, foreground and scratch shells, and explicit HTTPS allow/deny behavior. The existing configuration and credentials were preserved during the upgrade.
+The Alpha4 binary bundle was installed on this Mac on 2026-11-03 and verified
+and exercised again on 2026-11-04. Its archive SHA-256 is
+`3be5dc3eb16685a9dedc2d77033ad0ae4f6b27d525d63555e02bac22f2062294`;
+its installation manifest SHA-256 is
+`527fe71a522178708370386bb63ccccd7fd8f202d84f7473d825831a84d0e932`.
+Driver source is `c7957921c932c6254aa23e542b5962073e965ab1`, with matched
+OpenShell source `95351a9c153c66936d3d0877b90151e3bca1776d`.
+GitHub provenance, all 48 extracted release files, all 19 installed artifact
+members and host qualification passed. The installed checks passed create,
+exec, stop/start with the same dedicated UID, account/process cleanup,
+terminals, environment, file transfer, SFTP, foreground and scratch shells,
+and explicit HTTPS allow/deny behavior. The existing `demo` sandbox was
+preserved. Host-specific receipts remain outside the checkout; the portable
+acceptance harness records those identities and its exact test script hashes.
 
-Earlier source-built candidates on this Mac also exercised synthetic provider credential rewriting, admitted service forwarding, host path mappings, SCP, native compilation and generated programs. Those additional scenarios were not rerun for the Alpha3 binary bundle. These results do not establish coverage on another host. Intel Macs are unsupported. No independent security review has been done; see [Before you rely on this](security-model.md#before-you-rely-on-this).
+The expanded 2026-11-04 Alpha4 run also passed SCP round trips, generated
+scripts, copied executables and native C compilation. Its sampled-budget
+controls terminated an active CPU workload with a 12-second cumulative budget
+and a 256 MiB allocation under a 128 MiB RSS budget, while the corresponding
+idle controls remained Ready at the comparison point. Cleanup waited for the
+helper to remove all test accounts and processes. This validates the sampled
+termination scenarios only, not hard quotas or a later candidate's binaries.
 
-Earlier installed checks of typed sampled CPU-time and RSS budgets terminated active workloads on this host while idle controls remained ready. Unsupported portable CPU-rate and hard-memory requests were refused. These scenarios were not rerun for Alpha3 and do not strengthen the sampling guarantees described above.
+Earlier source-built candidates on this Mac also exercised synthetic provider credential rewriting, admitted service forwarding and host path mappings. Those additional scenarios were not rerun for the Alpha4 binary bundle. These results do not establish coverage on another host. Intel Macs are unsupported. No independent security review has been done; see [Before you rely on this](security-model.md#before-you-rely-on-this).
 
-Static filesystem narrowing still has installed validation gaps. A policy that removes the root read grant failed supervisor startup; its cause is unresolved. A policy that disables `include_workdir` and allows writes only below a container subdirectory also fails: preflight requires its positive-control file at the container root. Keep the documented example policies while evaluating this alpha; arbitrary narrower policies are not qualified by these results.
+Unsupported portable CPU-rate and hard-memory requests were refused in earlier
+installed checks. Use `--budgets` on the parity or acceptance script to repeat
+the active/idle controls; this does not strengthen the sampling guarantees
+described above.
+
+Static filesystem narrowing is not qualified. Alpha4 could accept a policy
+without the root-read envelope and then fail startup. Disabling
+`include_workdir` also fails because preflight writes its positive-control file
+at the container root. The Alpha5 development candidate rejects both shapes
+before allocating an account. Policy-aware probes and installed qualification
+are still needed before admitting them; the guard is not a claim that narrower
+policies work. Keep the documented example policies while evaluating Alpha4.
 
 To validate a build, record the candidate manifest digest, the host qualification result, the macOS build and the logs of each row you ran. Keep host-specific receipts and privileged logs outside the source checkout.
 

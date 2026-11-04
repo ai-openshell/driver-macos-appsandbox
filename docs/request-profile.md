@@ -8,6 +8,17 @@ Main and exec commands can use pipes or a controlling PTY, including raw termina
 
 Filesystem read-only/read-write paths and `include_workdir` become deterministic, root-signed per-generation restrictions. `/sandbox` maps to the app container. Mandatory denials protect supervisor state, other account homes and installed code. Paths must be absolute, bounded and free of traversal/control characters. App Sandbox and DAC can restrict them further. Identity overrides, hard Linux Landlock, Linux namespaces, custom platform config, unregistered middleware and portable CPU/memory/GPU requests are rejected.
 
+The Alpha5 development candidate requires `include_workdir: true` and `/` in
+`read_only`. Unsupported narrower policies are rejected before account
+allocation. Alpha4 could admit them and subsequently fail startup: the launch
+probe requires a writable container root, and removal of the root-read envelope
+has not passed installed qualification. This guard does not grant extra paths
+or weaken the launch probes. `/` retains Apple's base read restrictions and the
+driver's mandatory denials; it does not make the whole host readable. Policies
+that satisfy these prerequisites still need their own workload validation.
+Historical records remain readable for stop/delete after an upgrade; retaining
+one does not authorize another launch with an unqualified policy.
+
 With initial network rules, the workload can reach only its root-reserved explicit CONNECT proxy. OpenShell evaluates endpoint/binary rules, TLS and provider rewriting there. The adapter publishes proxy routing, a public CA bundle and prepared provider placeholders for workloads. Caller proxy settings cannot replace the managed route. Direct sockets, UDP, direct DNS and Unix socket bypasses remain denied.
 
 ## Native driver options

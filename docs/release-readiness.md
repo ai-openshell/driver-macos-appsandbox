@@ -1,0 +1,38 @@
+<!-- rumdl-disable MD013 -->
+
+# Public alpha readiness
+
+The latest published binary is Alpha4. Alpha5 is a development candidate, not
+a published or installed-qualified release. Public developer evaluation is the
+intended scope; production and multi-tenant readiness are not claimed.
+
+## Completed work
+
+- Alpha4 downloaded binary provenance, checksums, host qualification and installed lifecycle/parity passed on Apple silicon macOS 26.7.1 (25G241) on 2026-11-04, including native compilation, SCP, generated executables and sampled CPU/RSS active/idle controls. See [the validation record](parity.md#validation).
+- The acceptance harness verifies release and installed artifact identities and the running gateway before repeated create/exec/stop/start/exec/delete checks. Existing sandboxes are preserved, and account/process removal is checked after asynchronous delete.
+- Installed parity includes SFTP/SCP, generated scripts and copied executables. Optional flags exercise native compilation and sampled CPU/RSS active/idle controls.
+- The installed-release workflow is ready for an administered SIP-enabled runner. It consumes published attested binaries; it does not install or uninstall the host or execute PR code. No runner has been registered, and its schedule is disabled by default.
+- macOS 15 build 24H232's base profile was source-reviewed against reviewed macOS 26 build 25G241 using the nightly artifact. The review inventory records the differences. This does not qualify a macOS 15 installation.
+- Alpha5 rejects unqualified filesystem-policy shapes before account allocation. It keeps the existing launch checks and does not add filesystem grants.
+
+## Before publishing another binary
+
+Run rootless tests, formatting, strict Clippy, dependency audit and packaging
+checks. Build and attest the complete matched bundle. Upgrade a test host using
+the documented procedure, grant FDA for the exact helper build, and run
+`accept-installed-release.py` with that verified bundle. Keep its receipt and
+test logs outside the source checkout. A passing Alpha4 receipt cannot qualify
+Alpha5 binaries. Upgrade/recovery and provider/forwarding/path-mapping scenarios
+need separate installed results; they are not covered by a basic lifecycle.
+
+## External requirements and remaining scope
+
+| Requirement | Current evidence and next action |
+|---|---|
+| Wider host coverage | Only one physical Mac is available. Obtain another SIP-enabled host before claiming more macOS builds. Hosted no-SIP checks cannot substitute. |
+| Independent security review | None has taken place. Have an independent reviewer assess the root/FDA helper, credential boundaries, private SBPL behavior and documented accepted limitations. |
+| Developer ID and notarization | No valid signing identity is available on the qualification Mac. Supply a Developer ID Application identity and notary credentials, then qualify hardened-runtime behavior and whether Apple accepts the private entitlement. |
+| Upstream adoption | Required implementation PRs remain open. Keep the matched tools and tracked backports until the replacement source is adapted and passes installed qualification; see [adoption status](../patches/OpenShell/README.md#adoption-status). |
+| Restrictive filesystem policies | Unsupported policy shapes now fail admission in Alpha5. Policy-aware launch probes and installed qualification remain necessary before supporting them. |
+| Privileged installed scenarios | Provider rewriting, admitted forwarding and host mappings need a dedicated opt-in test configuration. Do not weaken the operator's resource-admission settings just to run them on an existing installation. |
+| Account capacity | Each create permanently consumes one of 1,000 UIDs. Keep the documented [capacity and reset limits](operations.md#account-lifetime-limit); recycling UIDs safely is a separate design, not a release-hygiene fix. |

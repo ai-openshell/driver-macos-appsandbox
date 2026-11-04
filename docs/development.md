@@ -16,6 +16,18 @@ cargo clippy --locked --all-targets -- -D warnings
 
 `scripts/e2e-lifecycle.sh` runs create, exec, stop, start, exec and delete against an installed helper, and checks the dedicated UID and cleanup.
 
+For a gateway with existing sandboxes, use
+`python3 scripts/accept-installed-release.py --bundle /path/to/verified/bundle --output-dir NEW_DIR --network`.
+It verifies the selected bundle, installed artifacts and running gateway;
+qualifies the host; runs two unique lifecycle sandboxes; and runs installed
+parity. It deletes only its own test resources and waits for account/process
+cleanup. It never installs or restarts services. The receipt records binary,
+source, host and test-script identities, including failed steps. Add
+`--toolchain --budgets` to check native compilation and sampled CPU/RSS
+active/idle controls; those options require Command Line Tools. Each lifecycle
+repeat uses one UID; parity uses three, or four with `--network`, plus four
+with `--budgets`. These UIDs are never reused.
+
 After installing a rebuilt candidate on a qualified Mac, run `python3 scripts/e2e-parity.py --cli /path/to/pinned/openshell`. It checks create-time environment, main and exec terminals, upload/download, SFTP, restart persistence, a foreground command and a persistent default scratch shell. Add `--network` to also check allowed/denied HTTPS endpoints and direct-network refusal against the native proxy; that run creates four sandboxes. The baseline run creates three uniquely named sandboxes and requests their deletion on success or failure; each create consumes a dedicated account ID. See [driver parity](parity.md) for remaining feature gaps and qualification status.
 
 `scripts/benchmark-lifecycle.py` compares lifecycle timings across gateways; start from `scripts/benchmark-config.example.json`. Every create in a run, warmups included, uses one of the 1,000 accounts.
@@ -25,6 +37,17 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) for commit and sign-off rules.
 ## CI
 
 `ci.yml` runs on pushes to `main` and `v1alpha1` and on pull requests, on `macos-15`. It runs formatting, Clippy, `test.sh` and a release build with ad hoc signing.
+
+`installed-release.yml` is a separate installed-binary acceptance workflow.
+It downloads and attests a published bundle and requires that exact helper and
+gateway to already be running on a SIP-enabled self-hosted Apple silicon Mac
+with the label `openshell-appsandbox-qualified`. It runs the acceptance harness
+with networking, toolchain and budget checks and uploads only test output and
+the receipt. There is no PR trigger or automatic installation/uninstallation.
+No such runner is currently registered. Manual dispatch is available after
+one is administered; scheduled runs stay disabled until the repository variable
+`INSTALLED_E2E_ENABLED` is `true`. Set `INSTALLED_E2E_RELEASE` to the installed
+release tag when enabling the schedule. A queued or skipped job is not evidence.
 
 `macos-e2e.yml` runs nightly and on demand, on `macos-14`, `macos-15` and `macos-26`, which is allowed to fail. A green run is not lifecycle evidence: on hosted runners it only shows that the helper installs and that qualification refuses the host for lacking SIP. A red run at the qualification step with `System Integrity Protection is not fully enabled` means the workflow predates that handling; it is not a driver failure. All jobs use the same runtime admission rules as the release. Each job installs the helper with `sudo`, then checks System Integrity Protection. GitHub's hosted runners don't have it fully enabled, and qualification has no override, so there the job only checks that qualification refuses the host at that precondition. On a host with SIP on, such as a self-hosted Mac, it qualifies the host, runs the lifecycle twice and warns about creates and starts above 15 s. Last, it uninstalls and uploads the logs and the qualification record. Run the lifecycle on a physical Mac with `scripts/e2e-lifecycle.sh` until such a runner exists.
 
@@ -51,7 +74,11 @@ Preparation extracts `UPSTREAM_REVISION` into `.upstream/OpenShell`, verifies it
 
 ## Releases
 
-The release version is `v0.1.0-alpha.4`. A tag must equal `v` plus the driver version in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or non-arm64 build host before building.
+The development candidate is `v0.1.0-alpha.5`; the latest published binary
+release remains `v0.1.0-alpha.4`. A tag must equal `v` plus the driver version
+in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or
+non-arm64 build host before building. See [release readiness](release-readiness.md)
+for completed evidence and remaining external gates.
 
 A manual `Release` workflow run builds a review artifact without creating a tag or GitHub release. It builds the driver/runtime and matched OpenShell CLI/gateway from the same verified pinned-plus-patches source, checks that the published compatibility snapshot has exactly that source inventory, bundles Z3 and its license, and records the source and lockfile identities. The privileged installation manifest remains unchanged inside `installation/`; tools, libraries, setup scripts, deploy templates and licenses live beside it.
 

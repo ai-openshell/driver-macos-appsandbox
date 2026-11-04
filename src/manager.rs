@@ -896,6 +896,13 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
     async fn validate_inner(&self, sandbox: &DriverSandbox) -> Result<(), Status> {
         check_sandbox_driver_config(self.admission.allow_driver_config, sandbox)?;
         validate_specification(sandbox)?;
+        let policy = sandbox
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.policy.as_ref())
+            .ok_or_else(|| Status::invalid_argument("native policy is required"))?;
+        crate::profile::validate_launch_policy(policy)
+            .map_err(|error| Status::invalid_argument(error.to_string()))?;
         self.check_host_resource_admission(sandbox)
     }
 
@@ -1072,6 +1079,8 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
             .policy
             .as_ref()
             .ok_or_else(|| Status::invalid_argument("launch policy is missing"))?;
+        crate::profile::validate_launch_policy(admitted_policy)
+            .map_err(|error| Status::invalid_argument(error.to_string()))?;
         let epoch = authentication.supervisor.auth_epoch.get();
         let (operation, mut record) = self
             .lock_sandbox("start", |state| {
@@ -2948,6 +2957,94 @@ mod tests {
                 assert!(!directory.path().join("sandbox-one.json").exists());
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn historical_unqualified_policies_remain_available_for_cleanup() -> Result<(), Status> {
+        for narrow_reads in [false, true] {
+            let directory = temporary()?;
+            let host = Arc::new(FakeHost::default());
+            let first = manager(directory.path(), Arc::clone(&host)).await?;
+            first.create(sandbox("one")?).await?;
+            first
+                .stop(StopSandboxRequest {
+                    sandbox_id: "one".into(),
+                    name: String::new(),
+                })
+                .await?;
+            let mut record = first
+                .state
+                .lock()
+                .await
+                .records
+                .get("one")
+                .cloned()
+                .ok_or_else(|| Status::internal("test record absent"))?;
+            let mut historical = record.specification()?;
+            let policy = historical
+                .spec
+                .as_mut()
+                .and_then(|spec| spec.policy.as_mut())
+                .ok_or_else(|| Status::internal("test policy absent"))?;
+            let filesystem = policy
+                .filesystem
+                .as_mut()
+                .ok_or_else(|| Status::internal("test filesystem absent"))?;
+            if narrow_reads {
+                filesystem.read_only = vec!["/usr".into()];
+            } else {
+                filesystem.include_workdir = false;
+                filesystem.read_write = vec!["/sandbox/output".into()];
+            }
+            let policy = policy.clone();
+            record.specification = historical.encode_to_vec();
+            first.persist(&record).await?;
+            drop(first);
+            let reopened = manager(directory.path(), Arc::clone(&host)).await?;
+            assert_eq!(reopened.list().await?.len(), 1);
+            let mut restart = start_request("generation-two")?;
+            restart.launch_policy = Some(launch_input("generation-two", policy));
+            assert!(reopened.start(restart).await.is_err());
+            assert_eq!(host.starts.load(Ordering::Relaxed), 0);
+            reopened.delete(delete_request("one")).await?;
+            assert!(!directory.path().join("sandbox-one.json").exists());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unqualified_filesystem_shapes_do_not_allocate_an_account() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        for narrow_reads in [false, true] {
+            let mut input = sandbox("one")?;
+            let filesystem = input
+                .spec
+                .as_mut()
+                .and_then(|spec| spec.policy.as_mut())
+                .and_then(|policy| policy.filesystem.as_mut())
+                .ok_or_else(|| Status::internal("test filesystem absent"))?;
+            if narrow_reads {
+                filesystem.read_only = vec!["/usr".into()];
+            } else {
+                filesystem.include_workdir = false;
+                filesystem.read_write = vec!["/sandbox/output".into()];
+            }
+            let error =
+                manager.create(input).await.err().ok_or_else(|| {
+                    Status::internal("unqualified filesystem policy was admitted")
+                })?;
+            assert_eq!(error.code(), tonic::Code::InvalidArgument);
+            assert!(
+                error
+                    .message()
+                    .contains("narrower filesystem policies are not qualified")
+            );
+        }
+        assert_eq!(host.provisions.load(Ordering::Relaxed), 0);
+        assert!(!directory.path().join("sandbox-one.json").exists());
         Ok(())
     }
 

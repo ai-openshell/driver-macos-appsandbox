@@ -815,13 +815,12 @@ fn validate_platform_environment(
     Ok(())
 }
 
-/// Admit only the fixed native profile with all workload networking disabled.
+/// Validate structural policy data, including policies in historical records.
 ///
-/// The signed profile denies pathname writes outside `/private` and `/dev`.
-/// It retains the base App Sandbox restrictions within those roots and adds no
-/// read grant. Other allowlists are unsupported because this backend does not
-/// translate caller paths into profile rules. The workdir is the assigned
-/// container below `/private`, and Linux Landlock requirements remain invalid.
+/// The historical name is retained for callers; mediated networking is admitted
+/// separately. New launches additionally require `profile::validate_launch_policy`.
+/// Historical policies remain readable for cleanup without authorizing a launch.
+/// Linux Landlock requirements remain invalid.
 pub fn validate_offline_policy(policy: &SandboxPolicy) -> Result<(), BackendError> {
     crate::profile::validate_policy(policy)
 }

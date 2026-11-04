@@ -69,6 +69,15 @@ file transfer and restart. Run them with the downloaded CLI on PATH against a
 qualified installation. The lifecycle script requires an empty gateway; inspect
 existing workloads before using it. These scripts do not build the product.
 
+The development checkout also supplies
+`scripts/accept-installed-release.py --bundle /path/to/verified/bundle --output-dir NEW_DIR --network`.
+It verifies that exact installed helper and running gateway, repeats lifecycle
+checks with unique names, checks account/process cleanup, and runs parity while
+preserving existing sandboxes. It never installs or restarts services. Its
+receipt identifies the release binaries and test script hashes separately.
+Optional `--toolchain --budgets` checks require Command Line Tools and consume
+four additional account IDs for sampled-budget active/idle controls.
+
 Report the release and source identities, qualification result, actual checks
 run, cleanup result and any remaining local action. Keep private keys and
 credentials out of logs. A successful download or packaging check is not an

@@ -8,6 +8,12 @@ There's no VM and no Linux guest. Workloads are Mach-O processes on the host's D
 
 > **Alpha.** Expect breaking changes. It uses a root helper and Full Disk Access. Keep its bundled OpenShell CLI and gateway together; rolling OpenShell builds are not interchangeable. Only one macOS build has run the lifecycle live, and nothing has had an independent security review. Read [Before you rely on this](docs/security-model.md#before-you-rely-on-this) and [validation](docs/parity.md#validation) before you evaluate it.
 
+Each create permanently consumes one of 1,000 dedicated account IDs, including
+test runs and launches that fail after admission. Delete does not replenish
+them. Read the [account capacity and reset limits](docs/operations.md#account-lifetime-limit)
+before repeated evaluation. The [release readiness record](docs/release-readiness.md)
+separates published-binary results from development changes and external gates.
+
 ## Quick start
 
 Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.4). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.

@@ -47,3 +47,23 @@ At investigation time the repository runner inventory was empty. Organization
 runner-pool availability remains unknown: the organization inventory endpoints
 returned HTTP 403 and requested organization-runner permissions. An organization
 administrator can identify and share an appropriate managed Mac with this repo.
+
+## Completed one-job installed acceptance
+
+With the owner's explicit authorization, the existing physical qualification
+Mac ran [installed acceptance 41788804225](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41788804225)
+on 2026-11-04, using immutable tag `v0.1.0-alpha.5`
+(`7172c4ffe25ce48abde8ce7545e70ca502e24be2`). The official arm64 runner 2.338.2
+was checksum-verified and configured at repository scope with `--ephemeral`
+and `--disableupdate`, without installing a service.
+
+The job downloaded and attested the published bundle, verified the installed
+artifacts and running gateway, qualified macOS 26.7.1 (25G241), and passed two
+lifecycle repetitions plus network/toolchain/sampled-budget parity. All test
+accounts and processes were removed, and the existing sandbox was preserved.
+The receipt and logs are attached to the workflow run.
+
+After that single job succeeded, the runner removed its registration and
+credential configuration and exited. The repository API returned zero runners;
+no listener or worker remained. The schedule stays disabled. This CI result
+uses the same physical Mac as local acceptance and retains that host scope.

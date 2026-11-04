@@ -62,12 +62,39 @@ Host coverage:
 
 | macOS | Rootless suite | Nightly: qualification refuses a no-SIP host | Installed lifecycle |
 |---|---|---|---|
-| 26.7.1 (25G241), a physical Mac | Pass | Not applicable | Downloaded Alpha4 installed and qualified; repeated lifecycle and installed parity with `--network` pass |
+| 26.7.1 (25G241), a physical Mac | Pass | Not applicable | Downloaded Alpha5 upgraded, installed and qualified; repeated lifecycle and parity with `--network --toolchain --budgets` pass |
 | 26, hosted runner | Not run | Pass | Not run |
 | 15, hosted runner | Pass (CI) | Pass | Not run on a SIP-enabled host; untested |
 | 14, hosted runner | Not run | Pass | Not run on a SIP-enabled host; untested |
 
 `ci/reviewed-application-sb.txt` records source review of base profiles (26: 25G241 and 25G83, 15: 24G830 and 24H232, 14: 23J631). That review is not a lifecycle run.
+
+The exact tagged Alpha5 bundle passed installed acceptance on 2026-11-04 after
+an upgrade from Alpha4 on that physical Mac. Driver source is
+`7172c4ffe25ce48abde8ce7545e70ca502e24be2`; matched OpenShell source remains
+`95351a9c153c66936d3d0877b90151e3bca1776d`. Its archive SHA-256 is
+`9a9b486662332d8036a878b6e32b0f088a1c23e9693c753ca88b986913b3f023`;
+its installation manifest SHA-256 is
+`5849a9e333947d6d6c849fd87fa202a0c70be154734abe8ba194850b8b9caee9`.
+All 50 bundle files, 19 installed artifacts, the running gateway and host
+qualification passed verification. Two create/exec/stop/start/exec/delete
+repetitions preserved their UIDs. Extended parity passed terminals, environment,
+SFTP/SCP, restart persistence, HTTPS allow/deny and direct-network refusal,
+generated programs, native C compilation and sampled CPU/RSS active/idle
+controls. Test UIDs 62124..62133 had no accounts or processes after cleanup.
+The existing sandbox and its account/data were retained, and mTLS access still
+worked. The matched gateway's Completed stop behavior required the
+[driver stop workaround](operations.md#restarts-and-reboots) before upgrade;
+this is not a passing CLI stop-from-Completed result. The release includes a
+[portable acceptance receipt](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.5/installed-acceptance-v0.1.0-alpha.5.json).
+
+The same Mac then passed [installed-release CI 41788804225](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41788804225)
+from the immutable Alpha5 tag. That job downloaded and attested the published
+bundle and repeated qualification, both lifecycle runs and the full extended
+parity suite. Its receipt and logs are workflow artifacts. Test UIDs
+62134..62143 were removed. The explicitly authorized ephemeral runner
+unregistered after its one job; the repository runner inventory returned zero.
+This adds CI integration on the existing host; coverage remains one physical Mac.
 
 The Alpha4 binary bundle was installed on this Mac on 2026-11-03 and verified
 and exercised again on 2026-11-04. Its archive SHA-256 is
@@ -92,7 +119,7 @@ idle controls remained Ready at the comparison point. Cleanup waited for the
 helper to remove all test accounts and processes. This validates the sampled
 termination scenarios only, not hard quotas or a later candidate's binaries.
 
-Earlier source-built candidates on this Mac also exercised synthetic provider credential rewriting, admitted service forwarding and host path mappings. Those additional scenarios were not rerun for the Alpha4 binary bundle. These results do not establish coverage on another host. Intel Macs are unsupported. No independent security review has been done; see [Before you rely on this](security-model.md#before-you-rely-on-this).
+Earlier source-built candidates on this Mac also exercised synthetic provider credential rewriting, admitted service forwarding and host path mappings. Those additional scenarios were not rerun for the Alpha4 or Alpha5 binary bundles. These results do not establish coverage on another host. Intel Macs are unsupported. No independent security review has been done; see [Before you rely on this](security-model.md#before-you-rely-on-this).
 
 Unsupported portable CPU-rate and hard-memory requests were refused in earlier
 installed checks. Use `--budgets` on the parity or acceptance script to repeat
@@ -102,10 +129,10 @@ described above.
 Static filesystem narrowing is not qualified. Alpha4 could accept a policy
 without the root-read envelope and then fail startup. Disabling
 `include_workdir` also fails because preflight writes its positive-control file
-at the container root. The Alpha5 development candidate rejects both shapes
+at the container root. Alpha5 rejects both shapes
 before allocating an account. Policy-aware probes and installed qualification
 are still needed before admitting them; the guard is not a claim that narrower
-policies work. Keep the documented example policies while evaluating Alpha4.
+policies work. Keep the documented example policies while evaluating Alpha5.
 
 To validate a build, record the candidate manifest digest, the host qualification result, the macOS build and the logs of each row you ran. Keep host-specific receipts and privileged logs outside the source checkout.
 

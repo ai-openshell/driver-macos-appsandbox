@@ -1262,25 +1262,46 @@
     "driver_commit": "8867bd781b0471b422b5e9e99468f70e91f01218"
   },
   "binary_release": {
-    "tag": "v0.1.0-alpha.4",
-    "source_ref": "refs/tags/v0.1.0-alpha.4",
-    "url": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.4",
+    "tag": "v0.1.0-alpha.5",
+    "source_ref": "refs/tags/v0.1.0-alpha.5",
+    "url": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.5",
     "prerelease": true,
     "paired_openshell_source": "95351a9c153c66936d3d0877b90151e3bca1776d",
     "source_identity_authority": "The immutable tag and the attested source-manifest.json identify the driver commit, locks, five patches, selected inventory and exact loaded Z3 version.",
     "publication_authority": "The release page and its tag workflow provide the publication state and actual asset/attestation results; this source ledger does not predict those results.",
     "configured_dependency_audit": "Passed for both locked driver and prepared-native graphs using the complete compatible source policy, with the two existing exceptions recorded below.",
-    "installed_native_runtime_qualification_claimed": false,
+    "installed_native_runtime_qualification_claimed": true,
     "alpha1_and_alpha2_tags_and_assets_preserved": true,
     "runtime_admission": "Apple silicon with valid measured platform identity and passing host qualification; no macOS-major allowlist. Actual compiled minimum is measured in the bundle manifest.",
     "included_agent_guidance": "AGENTS.md and .agents/skills/openshell-appsandbox/SKILL.md, with installed lifecycle and parity scripts.",
-    "alpha1_alpha2_alpha3_tags_and_assets_preserved": true
+    "alpha1_alpha2_alpha3_tags_and_assets_preserved": true,
+    "driver_commit": "7172c4ffe25ce48abde8ce7545e70ca502e24be2",
+    "published_at": "2026-11-04T06:54:20Z",
+    "archive_sha256": "9a9b486662332d8036a878b6e32b0f088a1c23e9693c753ca88b986913b3f023",
+    "installation_manifest_sha256": "5849a9e333947d6d6c849fd87fa202a0c70be154734abe8ba194850b8b9caee9",
+    "actual_assets_and_tag_bound_attestations_verified": true,
+    "source_ci_url": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41784139593",
+    "tag_build_url": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41784139616",
+    "installed_validation_scope": "2026-11-04, one physical arm64 Mac, macOS 26.7.1 (25G241). Alpha4 upgrade, exact artifact/running-gateway verification, host qualification, two lifecycle repetitions, network/toolchain/budget parity and all test account/process cleanup passed. Retained sandbox/account/data and mTLS access preserved. Completed runtime required driver StopSandbox RPC; CLI stop-from-Completed remains a limitation. No provider/forwarding/host-mapping requalification.",
+    "installed_validation_receipt_url": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.5/installed-acceptance-v0.1.0-alpha.5.json",
+    "alpha1_alpha2_alpha3_alpha4_tags_and_assets_preserved": true,
+    "installed_ci": {
+      "run": 41788804225,
+      "url": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41788804225",
+      "source_ref": "refs/tags/v0.1.0-alpha.5",
+      "result": "success",
+      "host_scope": "same physical Mac, macOS 26.7.1 (25G241)",
+      "scope": "two lifecycle repetitions and network/toolchain/budget parity; account/process cleanup",
+      "ephemeral_runner_deregistered": true,
+      "registered_runners_after_job": 0,
+      "receipt_url": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.5/installed-ci-acceptance-v0.1.0-alpha.5.json"
+    }
   },
   "inspected_main_assessment": "00528 changes stable-release CI only and invalidates no existing product proof; combined source qualification remains at be5.",
   "compatibility_source_updated_at": "2026-11-02T19:26:41.926575+00:00",
   "compatibility_update_local_date": "2026-11-03",
   "pr_snapshot_scope_note": "The PR heads, CI, integration and upstream-main fields retain the dated 2026-11-02 snapshot; the Alpha3 compatibility update does not refresh that snapshot.",
-  "driver_repository_metadata_ref": "refs/tags/v0.1.0-alpha.4",
+  "driver_repository_metadata_ref": "refs/tags/v0.1.0-alpha.5",
   "driver_repository_metadata_authority": "The tag and each release bundle source-manifest.json identify the exact driver source commit.",
   "historical_driver_repository_metadata_commit": "61d0462343462a5f2849094b39e70163e087419e",
   "alpha2_compatible_source": {
@@ -1441,5 +1462,20 @@
       "first_attempt": "Kubernetes API update timed out after 30 seconds. The one failed-job retry passed without source/test/timeout changes; cause remains unproven.",
       "first_failed_job_url": "https://github.com/NVIDIA/OpenShell/actions/runs/41648236130/job/125963850313"
     }
+  },
+  "alpha4_binary_release": {
+    "tag": "v0.1.0-alpha.4",
+    "source_ref": "refs/tags/v0.1.0-alpha.4",
+    "url": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.4",
+    "prerelease": true,
+    "paired_openshell_source": "95351a9c153c66936d3d0877b90151e3bca1776d",
+    "source_identity_authority": "The immutable tag and the attested source-manifest.json identify the driver commit, locks, five patches, selected inventory and exact loaded Z3 version.",
+    "publication_authority": "The release page and its tag workflow provide the publication state and actual asset/attestation results; this source ledger does not predict those results.",
+    "configured_dependency_audit": "Passed for both locked driver and prepared-native graphs using the complete compatible source policy, with the two existing exceptions recorded below.",
+    "installed_native_runtime_qualification_claimed": false,
+    "alpha1_and_alpha2_tags_and_assets_preserved": true,
+    "runtime_admission": "Apple silicon with valid measured platform identity and passing host qualification; no macOS-major allowlist. Actual compiled minimum is measured in the bundle manifest.",
+    "included_agent_guidance": "AGENTS.md and .agents/skills/openshell-appsandbox/SKILL.md, with installed lifecycle and parity scripts.",
+    "alpha1_alpha2_alpha3_tags_and_assets_preserved": true
   }
 }

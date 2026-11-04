@@ -49,6 +49,16 @@ The driver and gateway are LaunchAgents, so after a reboot they start when the o
 
 Delete, Completed, and the Error recovery above were checked live with the pinned gateway. The cleanup failure and retry behavior were observed with OpenShell v0.1.3 and haven't been rechecked.
 
+The matched Alpha4/Alpha5 gateway treats `stop` on a Completed sandbox as
+already settled. It can leave that sandbox's idle supervisor running while the
+CLI waits for Stopped and times out. This was observed during the Alpha5 upgrade
+on 2026-11-04. Do not start a finished workload merely to stop it: that runs its
+command again. An operator can stop the exact retained runtime with the compute
+driver's `StopSandbox` RPC, then verify its UID has no processes before upgrading.
+That preserves its account and data; the gateway can still display Completed.
+The installer continues to refuse any remaining supervisors. This workaround
+does not establish successful CLI stop-from-Completed behavior.
+
 ## Policy revisions
 
 Root signs each generation's filesystem grants and optional broker transport from admitted compute inputs. OpenShell can reload network endpoint/provider rules within an existing broker envelope. It cannot enable networking in a generation created without that envelope.

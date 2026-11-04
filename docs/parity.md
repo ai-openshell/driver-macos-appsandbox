@@ -22,6 +22,26 @@ The reference is the Docker driver and Sandbox Protocol at `UPSTREAM_REVISION`. 
 
 ## Scope and external gaps
 
+Compared with the matched Docker and microVM implementations:
+
+| Area | Native App Sandbox | Docker | microVM |
+|---|---|---|---|
+| Workload platform | macOS arm64 executables | Linux containers; Docker Desktop supplies a Linux VM on macOS | Linux guest on libkrun |
+| Kernel boundary | Shares the Mac kernel | Container boundary within its Linux kernel | Separate guest kernel |
+| Images and retained storage | Native account container; explicit path grants/links | OCI images and container storage/volumes | Image filesystem plus retained writable `overlay.ext4` |
+| OpenShell policy path | Native explicit HTTP(S) proxy; clients need immutable executable identities | Linux supervisor/proxy integration | Host supervisor/proxy over protected vsock; guest has no virtual NIC |
+| Service scope | Explicit host-interface exposure; shared host ports | Container/runtime-specific networking | Guest/runtime-specific forwarding |
+| Resource guarantees | Per-process rlimits and sampled account budgets; portable hard aggregate limits rejected | Runtime-specific controls and admission | VM allocation and runtime-specific controls/admission |
+| Current coding-agent evidence here | Exact CLI versions only; latest Codex has a macOS preference failure | Not rerun in this milestone | Not rerun in this milestone |
+
+This is an implementation comparison at compatible source
+`39d52ab7804be50652f84e833fe311e1fe21ab54`, not a benchmark or a claim that all
+three backends passed the same installed suite. See the matched
+[VM driver guide](https://github.com/NVIDIA/OpenShell/blob/39d52ab7804be50652f84e833fe311e1fe21ab54/crates/openshell-driver-vm/README.md)
+and [Docker driver guide](https://github.com/NVIDIA/OpenShell/blob/39d52ab7804be50652f84e833fe311e1fe21ab54/crates/openshell-driver-docker/README.md)
+for their own configuration and limitations. Native lifecycle and CLI familiarity
+do not establish Linux, networking, isolation or resource-guarantee parity.
+
 - The root broker port spans every IPv4 interface. A per-launch bind probe from the dropped UID must prove the reservation before workload execution; rootless same-UID sockets deliberately fail that proof. Its resolver rejects non-loopback requests. Applications must support explicit HTTP(S) proxies. Arbitrary direct TCP, UDP, transparent DNS and Linux networking syscalls are not emulated. Direct networking remains denied even if a caller replaces its proxy environment.
 - A dedicated account shares the host network namespace. Configured service ports are host resources, can conflict with host services, and may bind wildcard/host interfaces. Other host or network clients can reach these services; `allow_host_network_services: true` is required. Forwarding rejects a listener or accepted server socket belonging to another UID. This is not private guest loopback.
 - Mutable workspace executables have no trusted content digest. Current proxy identity validation requires a digest for the leaf and every supplied ancestor before policy evaluation, including endpoint rules without binary restrictions. Network clients therefore need an immutable root-owned executable chain. Same-UID ancestors are resolved from kernel parent edges, rechecked for changes, and stop before the unsandboxed supervisor. Uploading an executable proves execution support, not network authorization.

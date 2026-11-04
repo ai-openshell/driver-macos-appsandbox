@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Read-only eligibility facts. This does not install the driver, grant FDA,
+# change SIP, or establish installed lifecycle qualification.
+name: macOS runner eligibility
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_label:
+        description: GitHub-hosted Apple silicon runner to inspect
+        required: true
+        default: macos-15-xlarge
+        type: choice
+        options:
+          - macos-15
+          - macos-26
+          - macos-15-xlarge
+          - macos-26-xlarge
+
+permissions: {}
+
+jobs:
+  facts:
+    runs-on: ${{ inputs.runner_label }}
+    timeout-minutes: 5
+    steps:
+      - name: Record host protection facts
+        env:
+          SELECTED_RUNNER: ${{ inputs.runner_label }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+          commands = {
+              "macos": ["/usr/bin/sw_vers"],
+              "architecture": ["/usr/bin/uname", "-m"],
+              "sip": ["/usr/bin/csrutil", "status"],
+              "authenticated_root": ["/usr/bin/csrutil", "authenticated-root", "status"],
+              "root_volume": ["/usr/sbin/diskutil", "info", "/"],
+          }
+          report = {"runner_label": os.environ["SELECTED_RUNNER"], "host_qualification_run": False}
+          for name, command in commands.items():
+              result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+              report[name] = {"exit": result.returncode, "stdout": result.stdout.strip(), "stderr": result.stderr.strip()}
+          report["sip_fully_enabled"] = report["sip"]["stdout"] == "System Integrity Protection status: enabled."
+          report["apple_silicon"] = report["architecture"]["stdout"] == "arm64"
+          text = json.dumps(report, indent=2) + "\n"
+          destination = pathlib.Path(os.environ["RUNNER_TEMP"]) / "runner-eligibility.json"
+          destination.write_text(text)
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
+              stream.write("### Runner protection facts\n\nThis is an eligibility probe, not installed qualification.\n\n```json\n" + text + "```\n")
+          PY
+
+      - name: Upload host protection facts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: runner-eligibility-${{ inputs.runner_label }}
+          path: ${{ runner.temp }}/runner-eligibility.json
+          if-no-files-found: error

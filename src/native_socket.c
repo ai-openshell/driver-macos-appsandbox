@@ -57,6 +57,8 @@ int native_tcp_listener(int fd) {
 int native_socket_owner(uint32_t uid, uint16_t local_port, uint16_t remote_port,
                         int mode, struct native_socket_owner *out) {
     const int cap = 16384;
+    const int max_fds = 1024 * 1024;
+    int fd_capacity = cap;
     pid_t *pids = calloc((size_t)cap, sizeof(*pids));
     struct proc_fdinfo *fds = calloc((size_t)cap, sizeof(*fds));
     if (!pids || !fds) { free(pids); free(fds); return -1; }
@@ -71,8 +73,21 @@ int native_socket_owner(uint32_t uid, uint16_t local_port, uint16_t remote_port,
             result = -2; goto done;
         }
         if (before.pbi_uid != uid || before.pbi_ruid != uid || before.pbi_svuid != uid) continue;
-        int bytes = proc_pidinfo(pids[i], PROC_PIDLISTFDS, 0, fds, cap * (int)sizeof(*fds));
-        if (bytes < 0 || bytes >= cap * (int)sizeof(*fds)) {result=-4;goto done;}
+        int bytes;
+        for (;;) {
+            bytes = proc_pidinfo(pids[i], PROC_PIDLISTFDS, 0, fds, fd_capacity * (int)sizeof(*fds));
+            if (bytes < 0) {result=-4;goto done;}
+            if (bytes < fd_capacity * (int)sizeof(*fds)) break;
+            // A full buffer is not a complete inventory. Grow to a bounded
+            // maximum (also used by the runner's FD closure census), then
+            // refuse attribution if the process still cannot be inventoried.
+            if (fd_capacity == max_fds) {result=-4;goto done;}
+            fd_capacity *= 2;
+            struct proc_fdinfo *larger = realloc(fds, (size_t)fd_capacity * sizeof(*fds));
+            if (larger == NULL) {result=-1;goto done;}
+            fds = larger;
+        }
+        if (bytes % (int)sizeof(*fds) != 0) {result=-4;goto done;}
         for (int j = 0; j < bytes / (int)sizeof(*fds); ++j) {
             if (fds[j].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
             struct socket_fdinfo sock;

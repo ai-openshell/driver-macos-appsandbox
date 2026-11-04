@@ -12,6 +12,9 @@ cargo clippy --locked --all-targets -- -D warnings
 
 `test.sh` runs the Rust tests, the C and Objective-C source tests, the installer tests and the Python tests. The Rust integration suite signs disposable App Sandbox bundles and exercises live kernel network/filesystem rules, generated executables and peer attribution. The Python probes exercise terminal controls and quarantine behavior without root.
 
+Set `RUST_TEST_THREADS=1` to serialize Rust tests on a busy Mac and record that
+setting with the results. CI runs the normal parallel suite on its clean host.
+
 `prepare-upstream.sh` verifies the pristine `.upstream/OpenShell` snapshot, then applies `patches/OpenShell` to `.upstream/OpenShell-native`. Both inventories are checked; unexpected edits are never overwritten. The [patch inventory](../patches/OpenShell/README.md) records the upstream sources and removal condition. Patching runs outside parent repository discovery so Git cannot silently skip a nested staging tree.
 
 `scripts/e2e-lifecycle.sh` runs create, exec, stop, start, exec and delete against an installed helper, and checks the dedicated UID and cleanup.

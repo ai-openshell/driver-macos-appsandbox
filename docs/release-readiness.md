@@ -14,6 +14,7 @@ intended scope; production and multi-tenant readiness are not claimed.
 - The installed-release workflow is ready for an administered SIP-enabled runner. It consumes published attested binaries; it does not install or uninstall the host or execute PR code. No runner has been registered, and its schedule is disabled by default.
 - macOS 15 build 24H232's base profile was source-reviewed against reviewed macOS 26 build 25G241 using the nightly artifact. The review inventory records the differences. This does not qualify a macOS 15 installation.
 - Alpha5 rejects unqualified filesystem-policy shapes before account allocation. It keeps the existing launch checks and does not add filesystem grants.
+- Alpha5's bounded socket-owner census grows past the former 16,384-FD buffer. Source tests cover larger complete inventories and refusal of truncated, malformed, unavailable and ambiguous evidence; the live rootless attribution test passes on the qualification Mac with a large-FD operator process.
 
 ## Before publishing another binary
 

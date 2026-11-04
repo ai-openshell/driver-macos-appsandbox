@@ -56,6 +56,8 @@ appsandbox_test_build=$(/usr/bin/mktemp -d /private/tmp/appsandbox-tests.XXXXXX)
 trap '/bin/rm -rf -- "$appsandbox_test_build"' EXIT
 build=$appsandbox_test_build
 cflags=(-O2 -Wall -Wextra -Werror)
+{ /usr/bin/clang -std=c11 -D_DARWIN_C_SOURCE "${cflags[@]}" "$root/tests/native_socket_source.c" \
+    -o "$build/native_socket_source" && "$build/native_socket_source"; } || exit 1
 { /usr/bin/clang -std=c11 -D_DARWIN_C_SOURCE "${cflags[@]}" "$root/tests/assurance_capabilities_source.c" -lbsm \
     -o "$build/assurance_capabilities_source" &&
     "$build/assurance_capabilities_source"; } || exit 1

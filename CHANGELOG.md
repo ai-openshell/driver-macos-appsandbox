@@ -9,6 +9,7 @@ This file records notable changes for each release. Release tags are `v<version>
 ### Alpha5 development candidate
 
 - Reject filesystem policies without the qualified root-read and writable-workdir envelope before allocating a dedicated account, rather than letting them fail launch confirmation.
+- Grow socket-owner FD inventories within a fixed maximum; full, malformed, unavailable and ambiguous inventories still refuse attribution. This supports processes above the former 16,384-descriptor scan limit.
 - Add installed-release acceptance with exact binary identity checks, unique repeated lifecycles, receipts and actual account/process cleanup while retaining existing workloads.
 - Extend installed parity with SCP, generated programs, optional native compilation and sampled CPU/RSS active/idle controls.
 - Add an opt-in self-hosted acceptance workflow for attested published bundles, and record the macOS 15 24H232 base-profile source review.

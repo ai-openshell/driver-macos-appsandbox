@@ -199,7 +199,10 @@ impl<R: RuntimeControl> AppSandboxComputeDriver<R> {
             driver_name: "appsandbox".into(),
             driver_version: env!("CARGO_PKG_VERSION").into(),
             default_image: "appsandbox:native".into(),
-            gateway_manages_lifecycle: true,
+            // The root helper owns compute independently of the gateway.
+            // Opting into VM-style shutdown/start sweeps would stop a live
+            // generation and then attempt to replay its consumed launch epoch.
+            gateway_manages_lifecycle: false,
             supports_sandbox_authentication: false,
             driver_reports_runtime_readiness: false,
             resource_capabilities: Some(crate::resources::capabilities()),
@@ -716,7 +719,7 @@ mod tests {
                 .map(|extension| extension.implementation_version.as_str()),
             Some(env!("CARGO_PKG_VERSION"))
         );
-        assert!(capabilities.gateway_manages_lifecycle);
+        assert!(!capabilities.gateway_manages_lifecycle);
         assert!(!capabilities.supports_sandbox_authentication);
         assert!(!capabilities.driver_reports_runtime_readiness);
         assert_eq!(

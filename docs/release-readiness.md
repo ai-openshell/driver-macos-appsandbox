@@ -10,6 +10,15 @@ not claimed. Publishing the prerelease does not change repository visibility.
 
 ## Completed work
 
+The next candidate is Alpha7. Alpha6's tag is preserved but remains unpublished:
+its installed review bundle passed basic/terminal lifecycle and extended parity,
+then failed gateway recovery. Alpha7 corrects the local declaration of compute
+lifetime: the root helper runs independently, so the gateway must not stop and
+replay its launch during a gateway restart. The replay guard stays intact.
+The [qualification checklist](development.md) records that finding and
+the additional provider, recovery and host-resource tests. Source test success
+does not establish that the next binary passes them.
+
 - Alpha5 downloaded binary provenance, checksums, upgrade, host qualification and installed lifecycle/parity passed on Apple silicon macOS 26.7.1 (25G241) on 2026-11-04, including native compilation, SCP, generated executables and sampled CPU/RSS active/idle controls. The retained Completed runtime needed the driver stop workaround below; its account/data and existing mTLS access were preserved. See [the validation record](parity.md#validation).
 - The acceptance harness verifies release and installed artifact identities and the running gateway before repeated create/exec/stop/start/exec/delete checks. Existing sandboxes are preserved, and account/process removal is checked after asynchronous delete.
 - Installed parity includes SFTP/SCP, generated scripts and copied executables. Optional flags exercise native compilation and sampled CPU/RSS active/idle controls.

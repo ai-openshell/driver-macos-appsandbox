@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -167,21 +168,44 @@ def main():
             host.chmod(0o755)
             readonly, writable = host / "ro", host / "rw"
             readonly.mkdir(mode=0o755)
+            # DAC deliberately permits writes here: refusal must come from
+            # the signed read-only mapping rather than Unix mode bits.
+            readonly.chmod(0o777)
             writable.mkdir(mode=0o777)
             writable.chmod(0o777)
             (readonly / "input").write_text("READ_ONLY_SOURCE")
-            (readonly / "input").chmod(0o644)
+            (readonly / "input").chmod(0o666)
             service_port, local_port, rejected_port = free_port(), free_port(), free_port()
             options = {"appsandbox": {"service_ports": [service_port], "allow_host_network_services": True,
                 "mounts": [{"source": str(readonly), "destination": "source-ro", "read_only": True},
                            {"source": str(writable), "destination": "source-rw", "read_only": False}]}}
+            # Avoid http.server's unrelated system MIME-database reads. The
+            # fixture tests an admitted TCP service, not host file discovery.
+            service_code = """from http.server import BaseHTTPRequestHandler, HTTPServer
+import sys, threading
+class Service(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'FORWARD_OK')
+        if self.path == '/__stop':
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+server = HTTPServer(('127.0.0.1', int(sys.argv[1])), Service)
+server.serve_forever()
+server.server_close()
+"""
+            service_command = ("/Library/Developer/CommandLineTools/usr/bin/python3 -c "
+                               + shlex.quote(service_code) + " " + str(service_port))
             with test_profile(check):
                 try:
                     check.created[name] = None
                     check.openshell("attachment-create", "sandbox", "create", "--name", name,
                         "--from", "appsandbox:native", "--policy", check.bundle / "deploy/native-policy.yaml",
                         "--driver-config-json", json.dumps(options), "--detach", "--no-tty", "--no-auto-providers",
-                        "--", "/bin/sleep", "3600")
+                        "--", "/bin/sh", "-c",
+                        f"{service_command} </dev/null >service.log 2>&1 & echo $! >service.pid; exec /bin/sleep 3600")
                     uid = int(check.exec("attachment-uid", name, "/usr/bin/id", "-u").strip())
                     if not 62000 <= uid <= 62999:
                         raise RuntimeError("Host-resource fixture did not use a dedicated UID")
@@ -201,8 +225,18 @@ def main():
                         raise RuntimeError("Restart changed the mapped account")
                     if check.exec("mapping-restart-data", name, "/bin/cat", "source-rw/output") != "WRITTEN":
                         raise RuntimeError("Restart lost the path mapping")
-                    check.exec("service-launch", name, "/bin/sh", "-c",
-                        f"printf FORWARD_OK > probe; /Library/Developer/CommandLineTools/usr/bin/python3 -m http.server {service_port} --bind 127.0.0.1 </dev/null >service.log 2>&1 & echo $! >service.pid")
+                    check.exec("service-probe-file", name, "/bin/sh", "-c", "printf FORWARD_OK > probe")
+                    deadline = time.monotonic() + 15
+                    while True:
+                        try:
+                            if get(f"http://127.0.0.1:{service_port}/probe") == "FORWARD_OK":
+                                break
+                        except (OSError, urllib.error.URLError):
+                            pass
+                        if time.monotonic() > deadline:
+                            check.exec("service-diagnostic", name, "/bin/cat", "service.log")
+                            raise RuntimeError("Service positive control did not become ready")
+                        time.sleep(0.25)
                     forward_out = (check.output / "forward.out").open("w")
                     forward_err = (check.output / "forward.err").open("w")
                     try:
@@ -217,6 +251,7 @@ def main():
                             except (OSError, urllib.error.URLError):
                                 pass
                             if forward.poll() is not None or time.monotonic() > deadline:
+                                check.exec("service-diagnostic", name, "/bin/cat", "service.log")
                                 raise RuntimeError("Admitted forward failed; see forward.err")
                             time.sleep(0.5)
                         check.openshell("unadmitted-forward", "forward", "service", name,
@@ -224,7 +259,8 @@ def main():
                         with socket.socket() as client:
                             if client.connect_ex(("127.0.0.1", rejected_port)) == 0:
                                 raise RuntimeError("Unadmitted target left a listener")
-                        check.exec("service-stop", name, "/bin/sh", "-c", "kill $(cat service.pid)")
+                        if get(f"http://127.0.0.1:{service_port}/__stop") != "FORWARD_OK":
+                            raise RuntimeError("Service did not accept its application-level shutdown")
                         class OperatorServer(BaseHTTPRequestHandler):
                             hits = 0
                             def log_message(self, *_args):
@@ -234,7 +270,10 @@ def main():
                                 self.send_response(200)
                                 self.end_headers()
                                 self.wfile.write(b"WRONG_UID")
-                        deadline = time.monotonic() + 5
+                        # Darwin can retain the former UID's TCP ownership
+                        # through TIME_WAIT. Wait for normal port release before
+                        # testing a replacement UID; do not override it as root.
+                        deadline = time.monotonic() + 60
                         while True:
                             try:
                                 server = ThreadingHTTPServer(("127.0.0.1", service_port), OperatorServer)

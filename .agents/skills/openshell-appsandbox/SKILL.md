@@ -77,7 +77,7 @@ preserving existing sandboxes. It never installs or restarts services. Its
 receipt identifies the release binaries and test script hashes separately.
 Optional `--toolchain --budgets` checks require Command Line Tools and consume
 four additional account IDs for sampled-budget active/idle controls.
-Alpha6's `--terminal` also checks CLI stop from Completed and failed main,
+The `--terminal` option also checks CLI stop from Completed and failed main,
 without replay, then fresh Start with the retained account and data. Older
 Alpha4/Alpha5 gateways have a known Completed-stop limitation.
 

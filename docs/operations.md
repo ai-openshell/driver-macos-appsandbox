@@ -29,6 +29,13 @@ Creates wait up to 180 s for a running qualification. A run that fails at any st
 
 ## Restarts and reboots
 
+Alpha7 advertises helper-owned compute lifetime. Its root helper runs
+independently of the gateway; gateway shutdown/start sweeps are not appropriate
+for it. Qualify gateway and driver restart behavior with the separate
+[recovery harness](development.md). The unpublished Alpha6 candidate
+incorrectly opted into gateway-managed lifetime and failed the gateway restart
+test with `completed runtime generation cannot be replayed`.
+
 Supervisors exit with the helper. A helper restart, an upgrade or a reboot stops every sandbox, and each one comes back as Stopped. Start it again with `openshell --gateway appsandbox sandbox start NAME`.
 
 When a sandbox's command exits, the sandbox is Completed. Its supervisor keeps running, but the gateway refuses `exec` until the sandbox is Ready again. `sandbox start` on a Completed sandbox starts a new runtime generation without stopping the sandbox first; the driver stops the old supervisor and launches a new one with the credentials the gateway issued for the start, and the command runs again.

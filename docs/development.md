@@ -82,7 +82,7 @@ Preparation extracts `UPSTREAM_REVISION` into `.upstream/OpenShell`, verifies it
 
 ## Releases
 
-The development release target is `v0.1.0-alpha.6`. Alpha5 remains the published
+The development release target is `v0.1.0-alpha.7`. Alpha5 remains the published
 installation until Alpha6 passes installed qualification. A tag must equal `v` plus the driver version
 in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or
 non-arm64 build host before building. See [release readiness](release-readiness.md)

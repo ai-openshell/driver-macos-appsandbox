@@ -42,9 +42,15 @@ pub const ISOLATION_BACKEND: &str = "macos-appsandbox";
 /// Paths required by the native runtime, shared with supervisor composition.
 pub fn filesystem_baseline() -> openshell_core::filesystem_baseline::FilesystemBaseline {
     openshell_core::filesystem_baseline::FilesystemBaseline {
-        read_only: ["/System", "/usr", "/bin", "/sbin"]
-            .map(str::to_owned)
-            .into(),
+        read_only: [
+            "/System",
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-supervisor",
+        ]
+        .map(str::to_owned)
+        .into(),
         read_write: vec!["/dev".into()],
     }
 }

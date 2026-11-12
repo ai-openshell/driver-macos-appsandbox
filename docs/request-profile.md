@@ -11,7 +11,9 @@ Filesystem read-only/read-write paths and `include_workdir` become deterministic
 Launch requires `include_workdir: true` because the paired probes prove writable
 container access. The development driver also admits narrower read grants, for
 example `read_only: [/Library/Developer/CommandLineTools]` and `read_write: [/sandbox]`.
-Its fixed runtime prerequisites include `/System`, `/usr`, `/bin` and `/sbin`;
+Its fixed runtime prerequisites include `/System`, `/usr`, `/bin`, `/sbin` and
+the installed `appsandbox-supervisor` executable, which the runner must read
+to verify its parent against the sealed launch proof;
 removing `/` adds an explicit read/execute denial outside the admitted paths.
 Signed kernel tests verify allowed data access and refusal of an ordinary file
 outside those grants. Alpha7 retains its root-read admission requirement; the

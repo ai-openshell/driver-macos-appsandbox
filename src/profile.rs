@@ -368,6 +368,9 @@ impl NativeExecutionProfile {
             .map(PathBuf::from)
             .into();
         readable.insert(bundle.to_path_buf());
+        // Every signed runner hashes its trusted parent before accepting the
+        // sealed launch proof, including when base-profile reads are narrowed.
+        readable.insert(self.template_root.join("appsandbox-supervisor"));
         let mut writable = BTreeSet::new();
         let inherit_base_reads = self.read_only.iter().any(|path| path == Path::new("/"));
         for path in &self.read_only {
@@ -527,7 +530,7 @@ mod tests {
             ..Default::default()
         })?;
         let value = NativeExecutionProfile {
-            template_root: "/Library/NativeDriver".into(),
+            template_root: "/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox".into(),
             state_root: "/private/var/lib/os-asb".into(),
             read_only: vec!["/usr".into()],
             read_write: vec!["/sandbox".into()],

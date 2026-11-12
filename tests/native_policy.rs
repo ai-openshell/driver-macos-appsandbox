@@ -245,7 +245,10 @@ int main(void){{
 
     // A narrow read policy must keep its admitted data usable while refusing
     // an ordinary same-user file outside its grants, beyond control-plane denials.
-    let outside = root.join("ungranted-file");
+    std::fs::create_dir(&profile.template_root)?;
+    let supervisor = profile.template_root.join("appsandbox-supervisor");
+    std::fs::write(&supervisor, b"public supervisor executable fixture")?;
+    let outside = profile.template_root.join("ungranted-file");
     std::fs::write(&outside, b"readable without sandbox")?;
     profile.read_only.retain(|path| path != Path::new("/"));
     plist::to_file_xml(&file, &profile.entitlements(&data, &app)?)?;
@@ -265,12 +268,13 @@ int main(void){{
         Command::new(&binary)
             .arg("access")
             .arg(&writable)
-            .arg(&readme)
+            .arg(&supervisor)
             .arg(&outside),
     )?;
     let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
     assert_eq!(report["write"], 0, "{report}");
     assert_eq!(report["read_only_read"], 0, "{report}");
+    assert_eq!(report["read_only_write"], libc::EPERM, "{report}");
     assert_eq!(
         report["control_read"],
         libc::EPERM,

@@ -444,13 +444,16 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
             &fs.read_write.iter().map(PathBuf::from).collect::<Vec<_>>(),
         );
         let virtual_path = |value: &str| Path::new(value).starts_with("/sandbox");
-        if fs
-            .read_only
+        if fs.read_only.iter().any(|path| {
+            path != "/"
+                // The historical grant is inert under the mandatory supervisor deny.
+                && path != crate::profile::ALPHA8_SUPERVISOR_READ
+                && !baseline.read_only.contains(path)
+                && !virtual_path(path)
+        }) || fs
+            .read_write
             .iter()
-            .any(|path| path != "/" && !baseline.read_only.contains(path) && !virtual_path(path))
-            || fs.read_write.iter().any(|path| {
-                path != "/dev" && !(legacy && path == "/private") && !virtual_path(path)
-            })
+            .any(|path| path != "/dev" && !(legacy && path == "/private") && !virtual_path(path))
         {
             self.admission
                 .resource_admission
@@ -3173,6 +3176,14 @@ mod tests {
         initial
             .spec
             .as_mut()
+            .and_then(|spec| spec.policy.as_mut())
+            .and_then(|policy| policy.filesystem.as_mut())
+            .ok_or_else(|| Status::internal("test filesystem absent"))?
+            .read_only
+            .push(crate::profile::ALPHA8_SUPERVISOR_READ.into());
+        initial
+            .spec
+            .as_mut()
             .ok_or_else(|| Status::internal("test spec absent"))?
             .resource_requirements =
             Some(openshell_core::proto::compute::v1::ResourceRequirements {
@@ -3199,11 +3210,14 @@ mod tests {
             .as_ref()
             .and_then(|i| i.policy.clone())
             .ok_or_else(|| Status::internal("test policy absent"))?;
-        policy
+        let filesystem = policy
             .filesystem
             .as_mut()
-            .ok_or_else(|| Status::internal("test filesystem absent"))?
-            .read_write = vec!["/dev".into()];
+            .ok_or_else(|| Status::internal("test filesystem absent"))?;
+        filesystem.read_write = vec!["/dev".into()];
+        filesystem
+            .read_only
+            .push(crate::profile::ALPHA8_SUPERVISOR_READ.into());
         fresh.launch_policy = Some(launch_input("generation-two", policy.clone()));
         let mut corrupted = fresh.clone();
         corrupted

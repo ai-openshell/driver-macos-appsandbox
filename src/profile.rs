@@ -16,7 +16,7 @@ use crate::descriptor::{NativeMainEntitlements, STRICT_SBPL_FORMS};
 
 pub const PROXY_LISTENER_FD: i32 = 7;
 const MAX_PATHS: usize = 64;
-const ALPHA8_SUPERVISOR_READ: &str =
+pub(crate) const ALPHA8_SUPERVISOR_READ: &str =
     "/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-supervisor";
 const CONTROL_ROOTS: [&str; 4] = [
     "/private/var/lib/os-asb",

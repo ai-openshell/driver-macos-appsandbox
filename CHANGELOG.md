@@ -10,6 +10,7 @@ This file records notable changes for each release. Release tags are `v<version>
 - Add read-only operator status with service/tool identity and sandbox inventory. The updated helper reports recorded qualification and remaining account capacity without allocating an account or rerunning probes.
 - Admit narrower filesystem read grants while retaining the writable-container launch proof and fixed runtime prerequisites; preserve dyld root-directory access and trusted-parent verification, with signed kernel coverage of inherited child execution and denied ordinary files.
 - Backport OpenShell #5204's stopped-state watch revalidation and its regression tests to the matched source, retaining the existing asynchronous compatibility adaptation.
+- Fix newly published DNS, extended-attribute and bundled SQLite advisories with Hickory 0.26.2, rustix 1.1.6 and SQLite 3.54.1. Retain SQLx 0.9.0 Rust source with a local SQLite binding manifest adjustment.
 - Correct the published Alpha7 source references in the patch documentation.
 
 ## 0.1.0-alpha.7 (2026-11-04)

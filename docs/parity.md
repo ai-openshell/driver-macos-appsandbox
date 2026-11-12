@@ -87,10 +87,11 @@ package verification and installed acceptance establish different facts.
 
 ### Alpha8 runtime
 
-Alpha8 uses seven compatibility patches and matched OpenShell source
-`417e20a40c3f168bb99519455cfc26f448b9e610`. The changed driver runtime at
+Alpha8 uses eight compatibility patches and matched OpenShell source
+`a5809e004891d5dc2ef09d5d43e1dfcb0725adf9`. The changed driver runtime at
 `14c2ca6d4a52be38f116246a4dba9b231d6baccc` was installed and qualified on
-macOS 26.7.2 (25G332). Its targeted narrow-policy check passed create/exec,
+macOS 26.7.2 (25G332), using the preceding seven-patch source
+`417e20a40c3f168bb99519455cfc26f448b9e610`. Its targeted narrow-policy check passed create/exec,
 workspace reads/writes, denial of `/etc/hosts`, stop/start with retained UID/data,
 and account/process cleanup. The signed kernel test also covers ordinary child
 execution under inherited narrow grants. Pi 1.5.0 remained running with its

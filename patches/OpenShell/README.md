@@ -8,8 +8,8 @@ The published release and development sources are distinguished below. [Adoption
 
 ## Published and development sources
 
-Alpha8's seven release patches are included in the complete compatible source at
-[417e20a4](https://github.com/NVIDIA/OpenShell/commit/417e20a40c3f168bb99519455cfc26f448b9e610),
+Alpha8's eight release patches are included in the complete compatible source at
+[a5809e00](https://github.com/NVIDIA/OpenShell/commit/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9),
 published on [integration/appsandbox-alpha8/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-alpha8/shiju-nv).
 Its selected build files, modes and symlinks match this driver's dependency
 snapshot. The complete source also includes the dependency-audit policy,
@@ -17,6 +17,8 @@ example/test workspace lockfiles and CLI guidance outside the binary selection.
 Patch `0007` backports [OpenShell #5204](https://github.com/NVIDIA/OpenShell/pull/5204)
 from `bfa68b208b3e8bf816f983326a4f19466dba0572`, retaining the matched source's
 async boxing and the upstream regression tests.
+Patch `0008` updates Hickory/rustix and keeps SQLx 0.9.0 Rust source unchanged
+while selecting patched bundled SQLite through a local manifest adjustment.
 
 The release tag and each bundle's `source-manifest.json` identify its exact
 inputs. Historical Alpha7 retains the six-patch source
@@ -50,6 +52,12 @@ Follow the [installation guide](../../docs/install.md) for host qualification.
 | `0005` | Dependency advisory remediation | [PR #4924](https://github.com/NVIDIA/OpenShell/pull/4924), [PR #5026](https://github.com/NVIDIA/OpenShell/pull/5026), [PR #5030](https://github.com/NVIDIA/OpenShell/pull/5030) | Backports SPIFFE/crypto, Tokio and Z3/compression updates. The driver's TLS lockfile update is separate. |
 | `0006` | Stop retained compute after Completed or failed main | Already fixed on main by [#4873](https://github.com/NVIDIA/OpenShell/pull/4873), commit `37712756de4daf09262ed80abcad69340a9f6f70` | Minimal compatible backport: only confirmed Stopped is settled; successful cleanup, failure recovery and explicit fresh Start have regression coverage. No duplicate upstream issue. |
 
+`0008` updates hickory-proto to 0.26.2, rustix to 1.1.6 and bundled SQLite to
+3.54.1 through libsqlite3-sys 0.39.1. SQLx 0.9.0's SQLite binding ceiling needs a
+local copy with only its normalized manifest adjusted; original Rust source and
+licenses are retained. Remove that copy when [SQLx #4516](https://github.com/transact-rs/sqlx/issues/4516)
+has a compatible released fix. No advisory exception is added.
+
 `0007` adopts the merged shared gateway stopped-state fix. The Kubernetes-only #5196 does not change this native driver. The other contract PRs remain open, so the pristine base pin and the earlier patches stay in place until their replacement contracts are available together.
 
 `0002` combines separately scoped changes and their integration resolutions. Use the existing PRs; do not publish the backport as one combined OpenShell PR.
@@ -60,7 +68,7 @@ The separately reviewed future-contract integration, recorded on 2026-11-03, is 
 
 The PR-head records below describe that dated integration snapshot. Use #5114 and its linked PRs for live adoption status. PR #5118 follows #4791, PR #5121 follows [#4735](https://github.com/NVIDIA/OpenShell/pull/4735), and PR #5116 and #5120 share the stopped-sandbox lifecycle fix. Other scoped PRs target `main`. The separate #4145/#4359 stack still needs its owner's latest-main update.
 
-The matching [qualification revision c31e56ee](https://github.com/NVIDIA/OpenShell/commit/c31e56eee01c0037dce1b47aa76fb68436e958c8) passed [Branch Checks](https://github.com/NVIDIA/OpenShell/actions/runs/41648227509) and [Core E2E](https://github.com/NVIDIA/OpenShell/actions/runs/41648236130). Driver adoption still requires adaptation and installed lifecycle qualification. Earlier check results in the ledger apply to their recorded revisions. Install [Alpha7](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.7) with its matched tools for the currently supported installation.
+The matching [qualification revision c31e56ee](https://github.com/NVIDIA/OpenShell/commit/c31e56eee01c0037dce1b47aa76fb68436e958c8) passed [Branch Checks](https://github.com/NVIDIA/OpenShell/actions/runs/41648227509) and [Core E2E](https://github.com/NVIDIA/OpenShell/actions/runs/41648236130). Driver adoption still requires adaptation and installed lifecycle qualification. Earlier check results in the ledger apply to their recorded revisions. Install [Alpha8](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.8) with its matched tools for the current installation.
 
 The public API additions target the next minor OpenShell release. Maintainers must qualify that release; do not backport these additions into the active `0.1.x` patch series.
 

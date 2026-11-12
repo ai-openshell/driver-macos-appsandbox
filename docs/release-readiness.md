@@ -2,7 +2,16 @@
 
 # Release readiness
 
-The published installation is
+Alpha8 adds native Pi/C examples, read-only operator diagnostics, narrower
+filesystem read policies and OpenShell's stopped-watch revalidation backport.
+It remains an experimental prerelease. The changed runtime was installed and
+qualified on macOS 26.7.2 (25G332), with a passing targeted narrow-policy
+lifecycle and account/process cleanup. See [validation scope](parity.md#validation)
+for source identities; local runtime results do not establish tagged archive
+provenance. Release assets carry the exact build identities and any installed
+release receipt.
+
+The preceding published installation is
 [Alpha7](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.7),
 an experimental prerelease. Its exact tagged bundle passed installed acceptance
 on one physical Apple silicon Mac running macOS 26.7.1 (25G241). This supports
@@ -53,6 +62,6 @@ unit test is not a passing installed scenario.
 | Independent security review | No independent review has taken place. Review the root/FDA helper, credential boundaries, private SBPL, cleanup/generation fences and accepted limitations. |
 | Developer ID and notarization | Current bundles are ad hoc signed. A Developer ID build needs Apple acceptance of the private entitlement and fresh installed qualification under hardened runtime. |
 | Upstream adoption | Retain matched tools and tracked backports until a replacement OpenShell source is adapted and qualified. Existing work is coordinated by [OpenShell #5114](https://github.com/NVIDIA/OpenShell/issues/5114); see [adoption status](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md#adoption-status). |
-| Filesystem envelope | Alpha7 requires root-read and a writable workdir. Development admits narrower reads with signed kernel test coverage, retaining the writable-container launch proof. Install matching updated artifacts before using the new admission path. |
+| Filesystem envelope | Alpha8 admits narrower reads with signed kernel and installed lifecycle coverage, retaining fixed runtime prerequisites and the writable-container launch proof. Alpha7 requires root-read. Use the matching updated artifacts for the new admission path. |
 | Host attachments | Use an explicit matching opt-in configuration for host mappings and services; restore normal gates only after attached resources are cleaned. |
 | Account capacity | Every admitted create permanently consumes one of 1,000 UIDs. Safe recycling requires a separate reviewed design; retain [the capacity and reset limits](operations.md#account-lifetime-limit). |

@@ -1518,11 +1518,11 @@
     "source_selection_and_pristine_digest_changed": false
   },
   "source_status": {
-    "published_release": "v0.1.0-alpha.7",
-    "published_compatibility_commit": "39d52ab7804be50652f84e833fe311e1fe21ab54",
+    "published_release": "v0.1.0-alpha.8",
+    "published_compatibility_commit": "417e20a40c3f168bb99519455cfc26f448b9e610",
     "development_version": "unreleased",
     "development_compatibility_commit": "417e20a40c3f168bb99519455cfc26f448b9e610",
-    "development_compatibility_published": false,
+    "development_compatibility_published": true,
     "development_patch_count": 7,
     "additional_upstream_backport": {
       "pr": 5204,

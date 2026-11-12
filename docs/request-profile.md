@@ -9,7 +9,7 @@ Main and exec commands can use pipes or a controlling PTY, including raw termina
 Filesystem read-only/read-write paths and `include_workdir` become deterministic, root-signed per-generation restrictions. `/sandbox` maps to the app container. Mandatory denials protect supervisor state, other account homes and installed code. Paths must be absolute, bounded and free of traversal/control characters. App Sandbox and DAC can restrict them further. Identity overrides, hard Linux Landlock, Linux namespaces, custom platform config, unregistered middleware and portable CPU/memory/GPU requests are rejected.
 
 Launch requires `include_workdir: true` because the paired probes prove writable
-container access. The development driver also admits narrower read grants, for
+container access. Alpha8 also admits narrower read grants, for
 example `read_only: [/Library/Developer/CommandLineTools]` and `read_write: [/sandbox]`.
 Its fixed runtime prerequisites include `/System`, `/usr`, `/bin`, `/sbin` and
 the installed `appsandbox-supervisor` executable, which the runner must read

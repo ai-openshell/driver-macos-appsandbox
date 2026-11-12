@@ -8,9 +8,25 @@ The published release and development sources are distinguished below. [Adoption
 
 ## Published and development sources
 
-Alpha7's six release patches are included in the complete compatible source at [39d52ab7](https://github.com/NVIDIA/OpenShell/commit/39d52ab7804be50652f84e833fe311e1fe21ab54), published on [integration/appsandbox-alpha6/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-alpha6/shiju-nv). Its selected build files, modes and symlinks match this driver's dependency snapshot. The complete source also includes the dependency-audit policy, updated example/test workspace lockfiles and CLI guidance outside the binary build selection. Alpha5 retains [95351a9c](https://github.com/NVIDIA/OpenShell/commit/95351a9c153c66936d3d0877b90151e3bca1776d).
+Alpha8's seven release patches are included in the complete compatible source at
+[417e20a4](https://github.com/NVIDIA/OpenShell/commit/417e20a40c3f168bb99519455cfc26f448b9e610),
+published on [integration/appsandbox-alpha8/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-alpha8/shiju-nv).
+Its selected build files, modes and symlinks match this driver's dependency
+snapshot. The complete source also includes the dependency-audit policy,
+example/test workspace lockfiles and CLI guidance outside the binary selection.
+Patch `0007` backports [OpenShell #5204](https://github.com/NVIDIA/OpenShell/pull/5204)
+from `bfa68b208b3e8bf816f983326a4f19466dba0572`, retaining the matched source's
+async boxing and the upstream regression tests.
 
-The currently published release is [Alpha7](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.7), with its driver and matched CLI/gateway from the six-patch source `39d52ab7804be50652f84e833fe311e1fe21ab54`. Unreleased development adds `0007`, backporting [OpenShell #5204](https://github.com/NVIDIA/OpenShell/pull/5204) from commit `bfa68b208b3e8bf816f983326a4f19466dba0572`. It retains the matched source's async boxing and includes the upstream regression tests. That seven-patch source has no published compatibility snapshot yet. The tag and each bundle's `source-manifest.json` identify the exact release inputs. Alpha.1 retains [27809392](https://github.com/NVIDIA/OpenShell/commit/278093921ccd2103baa8cc3d7feab501507aa2a0); [Alpha.2](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.2) retains [9ebca89b](https://github.com/NVIDIA/OpenShell/commit/9ebca89ba854c85fb22e927387d703d464bbd6d3). Follow the [installation guide](../../docs/install.md) for host qualification.
+The release tag and each bundle's `source-manifest.json` identify its exact
+inputs. Historical Alpha7 retains the six-patch source
+[39d52ab7](https://github.com/NVIDIA/OpenShell/commit/39d52ab7804be50652f84e833fe311e1fe21ab54)
+on `integration/appsandbox-alpha6/shiju-nv`. Alpha5 retains
+[95351a9c](https://github.com/NVIDIA/OpenShell/commit/95351a9c153c66936d3d0877b90151e3bca1776d).
+Alpha.1 retains [27809392](https://github.com/NVIDIA/OpenShell/commit/278093921ccd2103baa8cc3d7feab501507aa2a0);
+[Alpha.2](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.2)
+retains [9ebca89b](https://github.com/NVIDIA/OpenShell/commit/9ebca89ba854c85fb22e927387d703d464bbd6d3).
+Follow the [installation guide](../../docs/install.md) for host qualification.
 
 `UPSTREAM_REVISION` remains the unpatched base commit so preparation can apply the patches once. The newer contract integration below tracks future upstream adoption; it is not a drop-in replacement for the currently compatible source.
 

@@ -3,8 +3,8 @@
 # Native macOS feature parity
 
 This driver runs native macOS processes under App Sandbox. The table describes
-the implementation; [validation](#validation) separately states what the
-published Alpha7 bundle has passed. Install the complete release named
+the Alpha8 implementation; [validation](#validation) separately records the
+scope and source identity of each run. Install the complete release named
 in the [quick start](../README.md#quick-start), with its matched CLI and gateway.
 
 | Capability | macOS implementation |
@@ -17,7 +17,7 @@ in the [quick start](../README.md#quick-start), with its matched CLI and gateway
 | Network policy and inference | Explicit authenticated HTTP(S)/CONNECT proxy using OpenShell OPA, TLS interception, provider rewriting and audits; direct TCP/UDP/DNS and Unix sockets denied |
 | Connection identity | Kernel socket tuple, UID, PID birth and executable path; digests only for immutable root-owned executables; unavailable or ambiguous evidence fails closed |
 | Ports and services | Explicitly opted-in host service ports and authenticated localhost forwarding; verifies the actual connected server socket belongs to the sandbox |
-| Filesystem policy | Deterministic per-generation entitlements, root-owned copied bundle, signature verification and measured execution-profile digest; writable workdir required. Development admits narrower reads; Alpha7 still requires root-read. |
+| Filesystem policy | Deterministic per-generation entitlements, root-owned copied bundle, signature verification and measured execution-profile digest; narrower reads with fixed runtime prerequisites and a writable workdir. |
 | Host resource paths | Explicit read-only/read-write source grants and container-relative links, with control-plane exclusions and symlink-safe publication |
 | Native resource budgets | Inherited PID/file/CPU rlimits and a sampled workload RSS/CPU/process watchdog |
 | Portable CPU/memory reservations and hard aggregate limits, GPU/CDI | Rejected; these guarantees cannot be supplied by the native watchdog |
@@ -84,6 +84,19 @@ package verification and installed acceptance establish different facts.
 | Installed acceptance (`scripts/accept-installed-release.py`) | Verifies exact installed/running artifacts, preserves existing sandboxes and records lifecycle/parity results | Never installs or restarts services; optional checks must be selected explicitly. |
 | Additional development harnesses | Actual Codex tool loops, service/helper/reboot recovery and opted-in host-resource scenarios | Separate receipts are required; availability of a script is not a passing result. |
 | Hosted nightly `macos-e2e` | Installation and qualification refusal when SIP is disabled | A green no-SIP run is not installed lifecycle evidence. |
+
+### Alpha8 runtime
+
+Alpha8 uses seven compatibility patches and matched OpenShell source
+`417e20a40c3f168bb99519455cfc26f448b9e610`. The changed driver runtime at
+`14c2ca6d4a52be38f116246a4dba9b231d6baccc` was installed and qualified on
+macOS 26.7.2 (25G332). Its targeted narrow-policy check passed create/exec,
+workspace reads/writes, denial of `/etc/hosts`, stop/start with retained UID/data,
+and account/process cleanup. The signed kernel test also covers ordinary child
+execution under inherited narrow grants. Pi 1.5.0 remained running with its
+original account and saved sessions; explicit REST path allow/deny checks passed
+on the same provider flow. This is local runtime evidence, separate from tagged
+archive provenance and any installed release receipt attached to Alpha8.
 
 ### Published Alpha7
 

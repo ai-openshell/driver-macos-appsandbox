@@ -4,6 +4,14 @@
 
 This file records notable changes for each release. Release tags are `v<version>`, matching `version` in `Cargo.toml`. `UPSTREAM_REVISION` records the pristine OpenShell base; each bundle's `source-manifest.json` records the exact compatible source and tracked patches.
 
+## Unreleased
+
+- Add a retained interactive Pi example with explicit REST method/path rules in both sandbox and provider policies, plus native C compilation.
+- Add read-only operator status with service/tool identity and sandbox inventory. The updated helper reports recorded qualification and remaining account capacity without allocating an account or rerunning probes.
+- Admit narrower filesystem read grants while retaining the writable-container launch proof and fixed runtime prerequisites; extend the signed kernel test to check an ungranted ordinary file.
+- Backport OpenShell #5204's stopped-state watch revalidation and its regression tests to the matched source, retaining the existing asynchronous compatibility adaptation.
+- Correct the published Alpha7 source references in the patch documentation.
+
 ## 0.1.0-alpha.7 (2026-11-04)
 
 - Backport OpenShell's terminal-workload Stop fix: Completed and failed-main workloads require confirmed compute cleanup before reporting Stopped; a fresh Start remains explicit.

@@ -17,7 +17,7 @@ in the [quick start](../README.md#quick-start), with its matched CLI and gateway
 | Network policy and inference | Explicit authenticated HTTP(S)/CONNECT proxy using OpenShell OPA, TLS interception, provider rewriting and audits; direct TCP/UDP/DNS and Unix sockets denied |
 | Connection identity | Kernel socket tuple, UID, PID birth and executable path; digests only for immutable root-owned executables; unavailable or ambiguous evidence fails closed |
 | Ports and services | Explicitly opted-in host service ports and authenticated localhost forwarding; verifies the actual connected server socket belongs to the sandbox |
-| Filesystem policy | Deterministic per-generation entitlements, root-owned copied bundle, signature verification and measured execution-profile digest; qualified root-read/writable-workdir envelope required |
+| Filesystem policy | Deterministic per-generation entitlements, root-owned copied bundle, signature verification and measured execution-profile digest; writable workdir required. Development admits narrower reads; Alpha7 still requires root-read. |
 | Host resource paths | Explicit read-only/read-write source grants and container-relative links, with control-plane exclusions and symlink-safe publication |
 | Native resource budgets | Inherited PID/file/CPU rlimits and a sampled workload RSS/CPU/process watchdog |
 | Portable CPU/memory reservations and hard aggregate limits, GPU/CDI | Rejected; these guarantees cannot be supplied by the native watchdog |

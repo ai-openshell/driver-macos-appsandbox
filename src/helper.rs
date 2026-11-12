@@ -769,6 +769,8 @@ enum Request {
     Inspect(HostTarget),
     /// Run host qualification now and wait for its result.
     Qualify,
+    /// Read the current qualification and account capacity without launching probes.
+    Status,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -823,6 +825,9 @@ enum Response {
         value: Option<Snapshot>,
     },
     Done,
+    Status {
+        value: HelperStatus,
+    },
     /// The record written by the requested run, without its evidence.
     Qualified {
         sha256: String,
@@ -832,6 +837,19 @@ enum Response {
         code: i32,
         message: String,
     },
+}
+
+/// Operator diagnostics. No credentials, workload inputs or privileged evidence.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelperStatus {
+    pub version: String,
+    pub account_capacity: usize,
+    pub reserved_accounts: usize,
+    /// None while qualification is pending. A recorded pass can become stale;
+    /// launches still validate the current host inputs independently.
+    pub qualification: Option<QualificationResult>,
+    pub qualification_finished_at: Option<u64>,
 }
 
 /// Client which authenticates root on every new local connection.
@@ -898,6 +916,35 @@ impl HelperClient {
             )),
         }
     }
+
+    /// Read helper state without requalifying the host or allocating an account.
+    ///
+    /// # Errors
+    /// Fails if the helper is unreachable or does not support status requests.
+    pub async fn status(&self) -> Result<HelperStatus, Status> {
+        match self.request(Request::Status).await? {
+            Response::Status { value } => Ok(value),
+            _ => Err(Status::data_loss("unexpected helper status response")),
+        }
+    }
+}
+
+/// Print the installed helper's current status as JSON without changing it.
+///
+/// # Errors
+/// Returns connection, protocol or encoding failures.
+pub fn request_host_status() -> Result<(), Status> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| Status::internal("build status client runtime"))?;
+    let client = HelperClient::new(PathBuf::from(CONTROL_SOCKET));
+    let status = runtime.block_on(client.status())?;
+    println!(
+        "{}",
+        serde_json::to_string(&status).map_err(|_| Status::internal("encode helper status"))?
+    );
+    Ok(())
 }
 
 /// Ask the installed helper to qualify this host, as the operator, and print
@@ -4138,9 +4185,9 @@ impl Engine {
                         value: Some(instance.into()),
                     })
             }
-            Request::Qualify => Err(Status::internal(
-                "host qualification is not a lease request",
-            )),
+            Request::Qualify | Request::Status => {
+                Err(Status::internal("host-wide request is not a lease request"))
+            }
             Request::Inspect(target) => {
                 let value = match self.target(&target)? {
                     Some(lease) if lease.phase != Phase::Retired => {
@@ -6040,8 +6087,8 @@ fn request_sandbox_id(request: &Request) -> Result<String, Status> {
         Request::Inspect(value) | Request::Stop(value) | Request::Delete(value) => {
             &value.sandbox_id
         }
-        Request::Qualify => {
-            return Err(Status::internal("host qualification names no sandbox"));
+        Request::Qualify | Request::Status => {
+            return Err(Status::internal("host-wide request names no sandbox"));
         }
     };
     if !crate::descriptor::canonical_sandbox_id(id) {
@@ -6056,6 +6103,23 @@ async fn dispatch_request(
     registry: Arc<EngineRegistry>,
     request: Request,
 ) -> Result<Response, Status> {
+    if matches!(request, Request::Status) {
+        let reserved_accounts = registry
+            .reserved_uids
+            .lock()
+            .map_err(|_| Status::internal("account reservation state poisoned"))?
+            .len();
+        let qualified = registry.qualification.borrow().clone();
+        return Ok(Response::Status {
+            value: HelperStatus {
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                account_capacity: (uid::MIN_DEDICATED_ID..=uid::MAX_DEDICATED_ID).count(),
+                reserved_accounts,
+                qualification: qualified.as_ref().map(|value| value.record.result.clone()),
+                qualification_finished_at: qualified.as_ref().map(|value| value.record.finished_at),
+            },
+        });
+    }
     if matches!(request, Request::Qualify) {
         start_qualification(&registry);
         let mut current = registry.qualification.subscribe();
@@ -8868,6 +8932,11 @@ mod tests {
             serde_json::to_value(Request::Qualify).map_err(|_| Status::internal("encode"))?,
             serde_json::json!({"operation": "qualify"})
         );
+        assert_eq!(
+            serde_json::to_value(Request::Status).map_err(|_| Status::internal("encode"))?,
+            serde_json::json!({"operation": "status"})
+        );
+        assert!(request_sandbox_id(&Request::Status).is_err());
         Ok(())
     }
 

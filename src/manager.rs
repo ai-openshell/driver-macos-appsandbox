@@ -2991,10 +2991,10 @@ mod tests {
                 .filesystem
                 .as_mut()
                 .ok_or_else(|| Status::internal("test filesystem absent"))?;
+            filesystem.include_workdir = false;
             if narrow_reads {
                 filesystem.read_only = vec!["/usr".into()];
             } else {
-                filesystem.include_workdir = false;
                 filesystem.read_write = vec!["/sandbox/output".into()];
             }
             let policy = policy.clone();
@@ -3026,10 +3026,10 @@ mod tests {
                 .and_then(|spec| spec.policy.as_mut())
                 .and_then(|policy| policy.filesystem.as_mut())
                 .ok_or_else(|| Status::internal("test filesystem absent"))?;
+            filesystem.include_workdir = false;
             if narrow_reads {
                 filesystem.read_only = vec!["/usr".into()];
             } else {
-                filesystem.include_workdir = false;
                 filesystem.read_write = vec!["/sandbox/output".into()];
             }
             let error =
@@ -3037,11 +3037,7 @@ mod tests {
                     Status::internal("unqualified filesystem policy was admitted")
                 })?;
             assert_eq!(error.code(), tonic::Code::InvalidArgument);
-            assert!(
-                error
-                    .message()
-                    .contains("narrower filesystem policies are not qualified")
-            );
+            assert!(error.message().contains("include_workdir: true"));
         }
         assert_eq!(host.provisions.load(Ordering::Relaxed), 0);
         assert!(!directory.path().join("sandbox-one.json").exists());

@@ -131,6 +131,11 @@ Labels are optional. The `required_labels` table in `gateway.toml` admits extern
 
 ## How it works
 
+For a retained interactive coding agent, follow the [Pi example](examples/pi/README.md).
+It uses explicit REST method/path rules in both the sandbox and provider policy.
+The [native C example](examples/native/README.md) shows compilation and execution
+with the installed Command Line Tools.
+
 | Component | Runs as | What it does |
 |---|---|---|
 | Driver, `openshell-driver-appsandbox` | You, the operator, from a LaunchAgent | Serves the gateway over a private Unix socket. |

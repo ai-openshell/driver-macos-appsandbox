@@ -20,6 +20,7 @@ usage() {
     printf '%s\n' \
         'Usage: scripts/setup-operator.sh prepare [--gateway-bin PATH] [--cli-bin PATH] [--tls-dir PATH] [--port PORT]' \
         '       scripts/setup-operator.sh start' \
+        '       scripts/setup-operator.sh status [--cli-bin PATH]' \
         'prepare: --gateway-bin and --cli-bin default to openshell-gateway and openshell on PATH;' \
         '  --tls-dir reuses `openshell-gateway generate-certs --output-dir` material including ca.key; --port defaults to 18780.' \
         'start: run after `helper-admin.sh install --bootstrap`.' >&2
@@ -64,7 +65,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 command_name=${args[0]-}
-if [ "$help" -eq 1 ] || { [ "$command_name" != prepare ] && [ "$command_name" != start ]; } || [ "${#args[@]}" -ne 1 ]; then
+if [ "$help" -eq 1 ] || { [ "$command_name" != prepare ] && [ "$command_name" != start ] && [ "$command_name" != status ]; } || [ "${#args[@]}" -ne 1 ]; then
     usage
     [ "$help" -eq 1 ] && exit 0
     exit 2
@@ -101,6 +102,13 @@ socket="$state/run/compute.sock"
 install_root=/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox
 gateway_name=appsandbox
 uid=$(/usr/bin/id -u)
+
+if [ "$command_name" = status ]; then
+    if [ "$has_cli_bin" -eq 1 ]; then
+        exec /usr/bin/python3 "$repo/scripts/operator-status.py" --cli-bin "$flag_cli_bin"
+    fi
+    exec /usr/bin/python3 "$repo/scripts/operator-status.py"
+fi
 
 if [ "$command_name" = start ]; then
     [ -f "$state/gateway.toml" ] || fail "Run prepare first; $state/gateway.toml is missing."

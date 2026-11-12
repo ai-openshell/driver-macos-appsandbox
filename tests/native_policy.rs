@@ -242,6 +242,45 @@ int main(void){{
     let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
     assert_eq!(report["copied_exit"], 0, "{report}");
     assert_eq!(report["script_exit"], 0, "{report}");
+
+    // A narrow read policy must keep its admitted data usable while refusing
+    // an ordinary same-user file outside its grants, beyond control-plane denials.
+    let outside = root.join("ungranted-file");
+    std::fs::write(&outside, b"readable without sandbox")?;
+    profile.read_only.retain(|path| path != Path::new("/"));
+    plist::to_file_xml(&file, &profile.entitlements(&data, &app)?)?;
+    checked(
+        Command::new("/usr/bin/codesign")
+            .args([
+                "--force",
+                "--sign",
+                "-",
+                "--timestamp=none",
+                "--entitlements",
+            ])
+            .arg(&file)
+            .arg(&app),
+    )?;
+    let result = checked(
+        Command::new(&binary)
+            .arg("access")
+            .arg(&writable)
+            .arg(&readme)
+            .arg(&outside),
+    )?;
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(report["write"], 0, "{report}");
+    assert_eq!(report["read_only_read"], 0, "{report}");
+    assert_eq!(
+        report["control_read"],
+        libc::EPERM,
+        "ungranted read: {report}"
+    );
+    assert_eq!(
+        report["control_write"],
+        libc::EPERM,
+        "ungranted write: {report}"
+    );
     Ok(())
 }
 

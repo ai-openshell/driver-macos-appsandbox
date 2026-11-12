@@ -17,6 +17,14 @@ When a service starts, its log moves to `.1` if it's over 10 MiB. Each component
 
 ## Host qualification
 
+The development setup script includes `scripts/setup-operator.sh status`, which
+reads the running driver/gateway paths, compares the helper manifest with the
+matched CLI bundle, and lists sandboxes. It does not restart services or run
+qualification. With the updated helper, it also reports the last qualification
+result and remaining dedicated-account capacity. Older helpers report those
+fields as unavailable. A recorded pass does not replace launch-time host checks.
+Use `--cli-bin /path/to/bundle/bin/openshell` to select the matched CLI explicitly.
+
 The helper runs the full assurance suite once per host in a reserved account, `host-qualification`, and writes the record. The suite covers signatures, Unix socket, Mach and LaunchServices trials, and a root cleanup rehearsal. Qualification requires SIP, a sealed system volume, Full Disk Access for the helper, the helper running as the LaunchDaemon, and an Apple silicon Mac whose required probes pass. There's no override.
 
 The helper qualifies:

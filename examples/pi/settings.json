@@ -1,0 +1,7 @@
+{
+  "defaultProvider": "example",
+  "defaultModel": "YOUR_MODEL_ID",
+  "shellPath": "/bin/bash",
+  "enableInstallTelemetry": false,
+  "enableAnalytics": false
+}

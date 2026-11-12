@@ -135,10 +135,11 @@ pub fn validate_launch_policy(policy: &SandboxPolicy) -> Result<(), BackendError
         .filesystem
         .as_ref()
         .ok_or_else(|| invalid("native filesystem policy is required"))?;
-    // Keep the live container proof intact instead of silently adding grants.
-    if !fs.include_workdir || !fs.read_only.iter().any(|path| path == "/") {
+    // The runner's positive control proves writable container access. Read
+    // grants are compiled separately, so they need not inherit all base reads.
+    if !fs.include_workdir {
         return Err(invalid(
-            "this alpha requires filesystem_policy.include_workdir: true and a read_only / entry; narrower filesystem policies are not qualified",
+            "native launch requires filesystem_policy.include_workdir: true for its writable container proof",
         ));
     }
     Ok(())
@@ -516,6 +517,15 @@ mod tests {
 
     #[test]
     fn network_and_filesystem_forms_are_narrow_and_deterministic() -> Result<(), BackendError> {
+        validate_launch_policy(&SandboxPolicy {
+            version: 1,
+            filesystem: Some(openshell_core::proto::FilesystemPolicy {
+                include_workdir: true,
+                read_only: vec!["/usr".into()],
+                read_write: vec!["/sandbox".into()],
+            }),
+            ..Default::default()
+        })?;
         let value = NativeExecutionProfile {
             template_root: "/Library/NativeDriver".into(),
             state_root: "/private/var/lib/os-asb".into(),

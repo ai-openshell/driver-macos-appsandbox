@@ -8,14 +8,17 @@ Main and exec commands can use pipes or a controlling PTY, including raw termina
 
 Filesystem read-only/read-write paths and `include_workdir` become deterministic, root-signed per-generation restrictions. `/sandbox` maps to the app container. Mandatory denials protect supervisor state, other account homes and installed code. Paths must be absolute, bounded and free of traversal/control characters. App Sandbox and DAC can restrict them further. Identity overrides, hard Linux Landlock, Linux namespaces, custom platform config, unregistered middleware and portable CPU/memory/GPU requests are rejected.
 
-The qualified request envelope requires `include_workdir: true` and `/` in
-`read_only`. Unsupported narrower policies are rejected before account
-allocation. Launch probes need a writable container root, and removal of the
-root-read envelope has not passed installed qualification. `/` retains Apple's
-base read restrictions and the driver's mandatory denials; it does not make the
-whole host readable. Policies that satisfy these prerequisites still need
-workload validation. Historical records remain readable for stop/delete after
-an upgrade; retaining one does not authorize a launch with an unqualified policy.
+Launch requires `include_workdir: true` because the paired probes prove writable
+container access. The development driver also admits narrower read grants, for
+example `read_only: [/Library/Developer/CommandLineTools]` and `read_write: [/sandbox]`.
+Its fixed runtime prerequisites include `/System`, `/usr`, `/bin` and `/sbin`;
+removing `/` adds an explicit read/execute denial outside the admitted paths.
+Signed kernel tests verify allowed data access and refusal of an ordinary file
+outside those grants. Alpha7 retains its root-read admission requirement; the
+new admission path needs the complete updated runtime installed together.
+With `/` present, Apple's base read restrictions and the driver's mandatory
+denials still apply. Historical records remain readable for stop/delete after
+an upgrade.
 
 With initial network rules, the workload can reach only its root-reserved explicit CONNECT proxy. OpenShell evaluates endpoint/binary rules, TLS and provider rewriting there. The adapter publishes proxy routing, a public CA bundle and prepared provider placeholders for workloads. Caller proxy settings cannot replace the managed route. Direct sockets, UDP, direct DNS and Unix socket bypasses remain denied.
 

@@ -44,6 +44,11 @@ PUBLIC_DOCS = (
     "security-model.md",
     "workloads.md",
 )
+EXAMPLES = (
+    "pi/README.md", "pi/policy.yaml", "pi/provider.yaml", "pi/models.json",
+    "pi/settings.json", "pi/calc.py", "pi/test_calc.py",
+    "native/README.md", "native/hello.c",
+)
 
 
 def run(*args, **kwargs):
@@ -97,6 +102,7 @@ def check_layout(root):
     required = [
         *(f"bin/{name}" for name in TOOLS),
         "scripts/setup-operator.sh",
+        "scripts/operator-status.py",
         "scripts/helper-admin.sh",
         "scripts/e2e-lifecycle.sh",
         "scripts/e2e-parity.py",
@@ -104,6 +110,7 @@ def check_layout(root):
         "scripts/e2e-codex.py",
         "scripts/e2e-recovery.py",
         "scripts/e2e-host-resources.py",
+        *(f"examples/{name}" for name in EXAMPLES),
         *(f"deploy/{name}" for name in DEPLOY),
         "LICENSE",
         "licenses/OpenShell-LICENSE",
@@ -423,8 +430,15 @@ def build(args):
         ):
             raise ValueError(f"Missing matched OpenShell tool: {name}")
         shutil.copy2(source, output / "bin" / name)
-    for name in ("setup-operator.sh", "helper-admin.sh", "e2e-lifecycle.sh", "e2e-parity.py", "accept-installed-release.py", "e2e-codex.py", "e2e-recovery.py", "e2e-host-resources.py"):
+    for name in ("setup-operator.sh", "operator-status.py", "helper-admin.sh", "e2e-lifecycle.sh", "e2e-parity.py", "accept-installed-release.py", "e2e-codex.py", "e2e-recovery.py", "e2e-host-resources.py"):
         shutil.copy2(ROOT / "scripts" / name, output / "scripts" / name)
+    for name in EXAMPLES:
+        source = ROOT / "examples" / name
+        if source.is_symlink() or not source.is_file() or source.parent.is_symlink():
+            raise ValueError(f"Missing regular example file: {name}")
+        destination = output / "examples" / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
     for name in DEPLOY:
         shutil.copy2(ROOT / "deploy" / name, output / "deploy" / name)
     for name in ("LICENSE", "README.md", "CHANGELOG.md", "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md"):

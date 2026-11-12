@@ -17,7 +17,8 @@ Use the release named by that guide; prereleases may not appear in GitHub's
 Check the host architecture and macOS version, the installed helper at
 `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox`, the operator
 state at `~/Library/Application Support/OpenShellAppSandbox`, the existing
-LaunchAgents and the `appsandbox` gateway registration. Hosts need Apple silicon, SIP enabled and a sealed system volume. Read the
+LaunchAgents and the `appsandbox` gateway registration. Hosts need Apple
+silicon, SIP enabled and a sealed system volume. Read the
 bundle’s compiled minimum macOS requirement from `source-manifest.json`; there
 is no macOS-major allowlist. Other versions may attempt qualification. Record
 the OS build and failed check when reporting a compatibility problem.
@@ -55,6 +56,15 @@ account records.
 
 ## Use and verify
 
+For read-only diagnostics, use `scripts/setup-operator.sh status` from a bundle
+that includes it. It reads services and sandbox inventory without requalifying
+or restarting them. The updated helper exposes qualification/account capacity;
+older helpers report those fields as unavailable. For interactive Pi and
+explicit REST path rules, follow [the Pi example](../../../examples/pi/README.md).
+Keep sandbox and provider endpoint rules aligned; inspect `policy get --full`
+because provider endpoints also grant access. Leave a sandbox running when the
+user wants to inspect or use it.
+
 After qualification and service startup, run the bundled CLI against the
 `appsandbox` gateway. Follow the README's create and exec example, then stop,
 start and delete the test sandbox. Use a unique name of at most 19 bytes.
@@ -70,7 +80,8 @@ qualified installation. The lifecycle script requires an empty gateway; inspect
 existing workloads before using it. These scripts do not build the product.
 
 The development checkout supplies the expanded acceptance harness:
-`scripts/accept-installed-release.py --bundle /path/to/verified/bundle --output-dir NEW_DIR --network`.
+`scripts/accept-installed-release.py` with `--bundle /path/to/verified/bundle`,
+`--output-dir NEW_DIR` and `--network`.
 It verifies that exact installed helper and running gateway, repeats lifecycle
 checks with unique names, checks account/process cleanup, and runs parity while
 preserving existing sandboxes. It never installs or restarts services. Its
@@ -88,7 +99,8 @@ Use an administrator-owned Codex executable for network authorization and run
 managed-preference failure is not evidence of an installation failure. Do not
 copy the host auth file or refresh token into a sandbox or bypass managed policy.
 Use [installed validation](../../../docs/development.md#installed-validation) for
-optional service restart and durable helper/reboot checkpoints. Prepared actions remain
+optional service restart and durable helper/reboot checkpoints. Prepared
+actions remain
 pending until their actual resume checks pass.
 
 Report the release and source identities, qualification result, actual checks

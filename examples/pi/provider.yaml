@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+# Keep these endpoint rules identical to policy.yaml. Provider rules also grant access.
+id: pi-example
+display_name: Pi example
+description: Host-held model credential for the native Pi example
+category: agent
+inference_capable: true
+credentials:
+  - name: api_key
+    env_vars: [PI_MODEL_API_KEY]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+discovery:
+  credentials: [api_key]
+endpoints:
+  - host: inference.example.com
+    port: 443
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow: {method: POST, path: /v1/responses}
+binaries:
+  - /Library/OpenShellTools/pi/1.5.0/pi

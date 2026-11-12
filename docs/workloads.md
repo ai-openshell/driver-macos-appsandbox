@@ -7,6 +7,12 @@ named in the [quick start](../README.md#quick-start). Its installed coverage is
 recorded in [validation](parity.md#validation); an implementation feature does
 not by itself establish that every application works.
 
+## Examples
+
+For complete working examples, see [Pi](../examples/pi/README.md) and
+[native C compilation](../examples/native/README.md). Pi's example retains its
+interactive terminal and makes its allowed REST path visible in `openshell term`.
+
 ## Commands
 
 - `exec --tty`, automatic TTY selection and `ssh -t` use a controlling PTY. The signed profile admits raw termios, line discipline reads, foreground process groups and window size controls. TIOCSTI input injection remains denied; see [terminal sessions](security-model.md#terminal-sessions).
@@ -38,6 +44,16 @@ openshell --gateway appsandbox sandbox exec demo -- clang -c hello.c -o hello.o
 If the tools are missing or fail the check, `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin` and these commands fail as above; the helper log names the path that failed. See [workload environment](request-profile.md#workload-environment). Newly linked programs run under the same inherited App Sandbox.
 
 ## Network and ports
+
+REST policies support explicit `rules: [{allow: {method: POST, path: /v1/responses}}]`
+instead of an `access` preset. Apply the same restrictions to attached provider
+profiles, because their endpoints also contribute grants to the effective policy.
+`policy get NAME --full -o json` includes both layers.
+
+The shared supervisor also supports `protocol: mcp`, with JSON-RPC method rules
+and `params.name` matching for tool calls. The native driver uses that same
+proxy and requires clients to honor it. The Pi example exercises REST inference;
+it does not attach or qualify an MCP client/server combination.
 
 `appsandbox:native` with initial network rules publishes authenticated HTTP(S)/CONNECT proxy variables and a public CA bundle. OpenShell policy, TLS inspection and credential rewriting apply in the supervisor. Prepared provider placeholders and provider files are published safely for new commands. Applications must honor an explicit proxy; direct TCP, UDP and DNS remain denied.
 

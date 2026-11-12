@@ -50,6 +50,7 @@ with tempfile.TemporaryDirectory(prefix="appsandbox-release-contract-") as tempo
     required = [
         *(f"bin/{name}" for name in package.TOOLS),
         "scripts/setup-operator.sh",
+        "scripts/operator-status.py",
         "scripts/helper-admin.sh",
         "scripts/e2e-lifecycle.sh",
         "scripts/e2e-parity.py",
@@ -57,6 +58,7 @@ with tempfile.TemporaryDirectory(prefix="appsandbox-release-contract-") as tempo
         "scripts/e2e-codex.py",
         "scripts/e2e-recovery.py",
         "scripts/e2e-host-resources.py",
+        *(f"examples/{name}" for name in package.EXAMPLES),
         *(f"deploy/{name}" for name in package.DEPLOY),
         "LICENSE",
         "licenses/OpenShell-LICENSE",

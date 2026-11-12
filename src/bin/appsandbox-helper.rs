@@ -19,6 +19,8 @@ enum Operation {
     Serve,
     /// Validate installed paths, file ownership, signatures, and pinned hashes.
     CheckConfig,
+    /// Print current qualification and account capacity without changing state.
+    Status,
     /// Qualify this host now, as the operator, and print the result.
     Qualify,
     /// Remove the host-qualification lease and account, as root, with the
@@ -74,6 +76,7 @@ fn main() -> std::process::ExitCode {
             gateway_endpoint,
         } => helper::configure(operator_uid, &gateway_endpoint),
         Operation::CheckConfig => HelperConfig::load_installed().map(|_| ()),
+        Operation::Status => helper::request_host_status(),
         Operation::Qualify => helper::request_host_qualification(),
         Operation::RetireQualification => helper::retire_qualification(),
         Operation::Serve => run_service(),
@@ -112,7 +115,9 @@ mod tests {
         assert!(matches!(parsed.command, Operation::Qualify));
         let parsed = Arguments::try_parse_from(["appsandbox-helper", "retire-qualification"])?;
         assert!(matches!(parsed.command, Operation::RetireQualification));
-        for command in ["qualify", "retire-qualification"] {
+        let parsed = Arguments::try_parse_from(["appsandbox-helper", "status"])?;
+        assert!(matches!(parsed.command, Operation::Status));
+        for command in ["qualify", "retire-qualification", "status"] {
             for extra in ["serve", "--operator-uid", "--config"] {
                 assert!(Arguments::try_parse_from(["appsandbox-helper", command, extra]).is_err());
             }

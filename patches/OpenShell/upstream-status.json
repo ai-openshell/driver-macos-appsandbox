@@ -1518,10 +1518,18 @@
     "source_selection_and_pristine_digest_changed": false
   },
   "source_status": {
-    "published_release": "v0.1.0-alpha.5",
-    "published_compatibility_commit": "95351a9c153c66936d3d0877b90151e3bca1776d",
-    "development_version": "0.1.0-alpha.7",
-    "development_compatibility_commit": "39d52ab7804be50652f84e833fe311e1fe21ab54",
+    "published_release": "v0.1.0-alpha.7",
+    "published_compatibility_commit": "39d52ab7804be50652f84e833fe311e1fe21ab54",
+    "development_version": "unreleased",
+    "development_compatibility_commit": "417e20a40c3f168bb99519455cfc26f448b9e610",
+    "development_compatibility_published": false,
+    "development_patch_count": 7,
+    "additional_upstream_backport": {
+      "pr": 5204,
+      "commit": "bfa68b208b3e8bf816f983326a4f19466dba0572",
+      "patch": "0007-stopped-watch-revalidation.patch",
+      "adaptation": "Retain async boxing required by the matched source; includes upstream regression tests"
+    },
     "scope": "Dated historical records below retain their original scope. Published tags and attested source manifests identify released binaries."
   }
 }

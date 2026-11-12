@@ -39,16 +39,17 @@ the accompanying `native/` directory and other assets beside the executable.
 ## Configure the provider and sandbox
 
 Work from this example directory. Replace `inference.example.com` in
-`policy.yaml`, `provider.yaml` and `models.json` with your service's hostname.
+`provider.yaml` and `models.json` with your service's hostname.
 Replace `YOUR_MODEL_ID` in `models.json` and `settings.json` with your model ID.
 Adjust the model's context/output limits to values supported by that service.
-For a different base URL, change the explicit request path in both policy files
-to match it. For private destinations, add the same `allowed_ips` list to both
-endpoint definitions. Loopback and link-local destinations remain blocked.
+For a different base URL, change the explicit request path in `provider.yaml`
+to match it. For private destinations, add `allowed_ips` to that endpoint.
+Loopback and link-local destinations remain blocked.
 
-Both the sandbox and provider contribute network grants. Keep their rules
-identical; a broad provider endpoint would also allow requests outside the
-sandbox's narrower rule.
+The attached provider contributes its network rule automatically. This example
+leaves the sandbox's `network_policies` empty to avoid duplicating that grant.
+If you add sandbox rules, remember that either layer can allow a request;
+a narrow sandbox rule does not restrict a broader provider rule.
 
 ```sh
 # Set this to bin/openshell in your verified App Sandbox release.
@@ -93,7 +94,7 @@ Use `$TMPDIR` for scratch files; App Sandbox denies `/tmp` writes.
 "$cli" --gateway appsandbox sandbox connect pi-example
 ```
 
-In the TUI, select `pi-example` and press Enter. Both effective network rules
+In the TUI, select `pi-example` and press Enter. The generated provider rule
 should show `Allow: POST /v1/responses` without an access preset. Ctrl-P then
 Ctrl-Q detaches from Pi while leaving it running.
 
@@ -106,8 +107,8 @@ it to a separate agent directory and run a new print-mode Pi command with
 For existing profiles, export the current profile to retain its
 `resource_version`, edit its endpoint rules, then use
 `provider profile update pi-example -f FILE`. Use `policy set pi-example
---policy policy.yaml --wait` for the sandbox policy. Inspect `policy get --full`
-to ensure both layers received the change.
+--policy policy.yaml --wait` for filesystem changes. Inspect `policy get --full`
+to confirm the effective provider rule.
 
 ## Stop or remove the example
 

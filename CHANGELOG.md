@@ -6,7 +6,7 @@ This file records notable changes for each release. Release tags are `v<version>
 
 ## Unreleased
 
-- Add a retained interactive Pi example with explicit REST method/path rules in both sandbox and provider policies, plus native C compilation.
+- Add a retained interactive Pi example with an explicit REST method/path rule supplied by its provider, plus native C compilation.
 - Add read-only operator status with service/tool identity and sandbox inventory. The updated helper reports recorded qualification and remaining account capacity without allocating an account or rerunning probes.
 - Admit narrower filesystem read grants while retaining the writable-container launch proof and fixed runtime prerequisites; extend the signed kernel test to check an ungranted ordinary file.
 - Backport OpenShell #5204's stopped-state watch revalidation and its regression tests to the matched source, retaining the existing asynchronous compatibility adaptation.

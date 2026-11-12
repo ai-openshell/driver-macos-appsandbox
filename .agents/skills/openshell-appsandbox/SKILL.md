@@ -61,8 +61,9 @@ that includes it. It reads services and sandbox inventory without requalifying
 or restarting them. The updated helper exposes qualification/account capacity;
 older helpers report those fields as unavailable. For interactive Pi and
 explicit REST path rules, follow [the Pi example](../../../examples/pi/README.md).
-Keep sandbox and provider endpoint rules aligned; inspect `policy get --full`
-because provider endpoints also grant access. Leave a sandbox running when the
+Use the provider's generated inference rule without a duplicate sandbox grant.
+Inspect `policy get --full` because either policy layer can grant access. Keep
+overlapping rules aligned. Leave a sandbox running when the
 user wants to inspect or use it.
 
 After qualification and service startup, run the bundled CLI against the

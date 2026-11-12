@@ -13,9 +13,11 @@ container access. The development driver also admits narrower read grants, for
 example `read_only: [/Library/Developer/CommandLineTools]` and `read_write: [/sandbox]`.
 Its fixed runtime prerequisites include `/System`, `/usr`, `/bin`, `/sbin` and
 the installed `appsandbox-supervisor` executable, which the runner must read
-to verify its parent against the sealed launch proof;
-removing `/` adds an explicit read/execute denial outside the admitted paths.
-Signed kernel tests verify allowed data access and refusal of an ordinary file
+to verify its parent against the sealed launch proof. The root directory itself
+remains readable so dyld can use it as an `openat` base; this literal grant does
+not admit its descendants. Removing `/` adds an explicit read/execute denial
+outside the admitted paths. Signed kernel tests verify inherited child execution,
+allowed data access and refusal of an ordinary file
 outside those grants. Alpha7 retains its root-read admission requirement; the
 new admission path needs the complete updated runtime installed together.
 With `/` present, Apple's base read restrictions and the driver's mandatory

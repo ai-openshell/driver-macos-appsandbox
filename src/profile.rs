@@ -424,7 +424,10 @@ impl NativeExecutionProfile {
             filter(&writable)?
         ));
         if !inherit_base_reads {
-            forms.push(format!("(deny file-read-data file-map-executable process-exec (require-all (subpath \"/\") (require-not {})))", filter(&readable)?));
+            // dyld's libignition opens the root directory for openat; preserve
+            // that literal base-profile grant without admitting its descendants.
+            forms.push("(allow file-read* (literal \"/\"))".into());
+            forms.push(format!("(deny file-read-data file-map-executable process-exec (require-all (subpath \"/\") (require-not (require-any (literal \"/\") {}))))", filter(&readable)?));
         }
         // A policy path cannot expose same-UID supervisor credentials or let
         // the workload replace installed code, even when '/' was requested.

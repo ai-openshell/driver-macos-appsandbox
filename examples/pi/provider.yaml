@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Keep these endpoint rules identical to policy.yaml. Provider rules also grant access.
+# This provider supplies the inference network grant; policy.yaml does not duplicate it.
 id: pi-example
 display_name: Pi example
 description: Host-held model credential for the native Pi example

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Replace inference.example.com with your OpenAI Responses-compatible endpoint.
+# The attached provider supplies the explicit inference network rule.
 version: 1
 filesystem_policy:
   include_workdir: true
@@ -7,16 +7,5 @@ filesystem_policy:
   read_write: [/private, /dev]
 landlock:
   compatibility: best_effort
-network_policies:
-  pi_inference:
-    name: pi-inference
-    endpoints:
-      - host: inference.example.com
-        port: 443
-        protocol: rest
-        enforcement: enforce
-        rules:
-          - allow: {method: POST, path: /v1/responses}
-    binaries:
-      - path: /Library/OpenShellTools/pi/1.5.0/pi
+network_policies: {}
 network_middlewares: {}

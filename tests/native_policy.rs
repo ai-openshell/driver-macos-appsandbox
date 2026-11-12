@@ -7,7 +7,7 @@ fn checked(command: &mut Command) -> Result<std::process::Output, Box<dyn std::e
     let output = command.output()?;
     if !output.status.success() {
         return Err(format!(
-            "command failed ({:?}): {} / {}",
+            "command failed ({:?}, {command:?}): {} / {}",
             output.status,
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
@@ -43,6 +43,9 @@ fn signed_policy_enforces_filesystem_and_broker_only_network()
     )?;
     let data = root.join("data");
     std::fs::create_dir(&data)?;
+    // An ordinary child inherits the parent profile without App Sandbox reinitialization.
+    let inherited_binary = data.join("inherited-probe");
+    std::fs::copy(&binary, &inherited_binary)?;
     let control = root.join("control");
     std::fs::create_dir(&control)?;
     let protected = control.join("credential");
@@ -284,6 +287,20 @@ int main(void){{
         report["control_write"],
         libc::EPERM,
         "ungranted write: {report}"
+    );
+    // Child images must still load after inheriting the narrowed read grants.
+    let inherited = checked(
+        Command::new(&binary)
+            .arg("exec")
+            .arg(&inherited_binary)
+            .arg("access")
+            .arg(&writable)
+            .arg(&supervisor)
+            .arg(&outside),
+    )?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&inherited.stdout)?,
+        report
     );
     Ok(())
 }

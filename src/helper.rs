@@ -6505,6 +6505,7 @@ pub fn launch_child() -> Result<(), Status> {
         &launch.descriptor,
         launch.cleanup.helper_audit_token,
         &supervisor,
+        &config.supervisor.path,
         launch.system_taskgated_authenticated,
     )
     .map_err(|_| Status::permission_denied("cannot seal native launch proof"))?;

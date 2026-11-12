@@ -253,8 +253,8 @@ static int native_file_sha256(const char *path, unsigned char digest[32]) {
     return 0;
 }
 
-static int native_record_sha256(const unsigned char bytes[NATIVE_PROOF_SIZE], unsigned char digest[32]) {
-    if (CC_SHA256(bytes, NATIVE_PROOF_SIZE, digest) == NULL) { errno = EIO; return -1; }
+static int native_sha256(const void *bytes, CC_LONG length, unsigned char digest[32]) {
+    if (CC_SHA256(bytes, length, digest) == NULL) { errno = EIO; return -1; }
     return 0;
 }
 #pragma clang diagnostic pop
@@ -277,6 +277,21 @@ static int native_process_executable(pid_t pid, size_t digest_offset) {
     unsigned char digest[32];
     if (native_file_sha256(path, digest) != 0) return -1;
     if (memcmp(digest, native_launch_proof.bytes + digest_offset, sizeof(digest)) != 0) {
+        errno = EPERM;
+        return -1;
+    }
+    return 0;
+}
+
+/* Root measured this immutable executable before launch. Compare the kernel's
+ * text-vnode path without granting the workload access to the supervisor file. */
+static int native_supervisor_path(pid_t pid) {
+    char path[PROC_PIDPATHINFO_MAXSIZE] = {0};
+    int length = proc_pidpath(pid, path, sizeof(path));
+    if (length <= 0 || (size_t)length >= sizeof(path) || path[0] != '/') { errno = EPERM; return -1; }
+    unsigned char digest[32];
+    if (native_sha256(path, (CC_LONG)strlen(path), digest) != 0) return -1;
+    if (memcmp(digest, native_launch_proof.bytes + NATIVE_PROOF_SUPERVISOR_PATH, sizeof(digest)) != 0) {
         errno = EPERM;
         return -1;
     }
@@ -318,7 +333,7 @@ static int validate_native_launch_proof(enum native_proof_role role) {
     if (strcmp(native_launch_proof.contract_sha256_hex,
         "0092fb13d78138c9cbe75fcc74ee8f6d9221e9e3e45ee17a4f868eee0fa93151") != 0) { errno = EPERM; return -1; }
     unsigned char digest[32];
-    if (native_record_sha256(bytes, digest) != 0) return -1;
+    if (native_sha256(bytes, NATIVE_PROOF_SIZE, digest) != 0) return -1;
     native_proof_hex(digest, sizeof(digest), native_launch_proof.root_proof_sha256_hex);
     struct proc_bsdinfo current = {0}, parent = {0}, supervisor = {0};
     pid_t parent_pid = getppid();
@@ -349,8 +364,8 @@ static int validate_native_launch_proof(enum native_proof_role role) {
     } else if (parent_pid != supervisor_pid) { errno = EPERM; return -1; }
     native_proof_stage = "self executable digest";
     if (native_process_executable(getpid(), self_hash) != 0) return -1;
-    native_proof_stage = "supervisor executable digest";
-    if (native_process_executable(supervisor_pid, NATIVE_PROOF_SUPERVISOR_HASH) != 0) return -1;
+    native_proof_stage = "supervisor executable path";
+    if (native_supervisor_path(supervisor_pid) != 0) return -1;
     native_proof_stage = "parent unchanged";
     if (getppid() != parent_pid) return -1;
     struct proc_bsdinfo checked = {0};

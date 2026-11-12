@@ -28,8 +28,8 @@ pub const SUPERVISOR_PROOF_FD: RawFd = 6;
 /// Secret-free proof passed only to a verified fixed native child.
 pub const RUNNER_PROOF_FD: RawFd = 3;
 /// Fixed canonical record size shared with `native_launch_proof.h`.
-pub const NATIVE_LAUNCH_PROOF_SIZE: usize = 320;
-const MAGIC: &[u8; 8] = b"OSAPRF01";
+pub const NATIVE_LAUNCH_PROOF_SIZE: usize = 352;
+const MAGIC: &[u8; 8] = b"OSAPRF02";
 const DESCRIPTOR: usize = 16;
 const CONTRACT: usize = 48;
 const NONCE: usize = 80;
@@ -44,7 +44,8 @@ const INHERIT: usize = 184;
 const CAPABILITIES: usize = 216;
 const SUPERVISOR: usize = 248;
 const NATIVE_CAPABILITIES: usize = 280;
-const RESERVED: usize = 312;
+const SUPERVISOR_PATH: usize = 312;
+const RESERVED: usize = 344;
 const HIGH_FD: RawFd = 20;
 
 fn denied(message: impl Into<String>) -> BackendError {
@@ -80,7 +81,7 @@ fn u64_at(bytes: &[u8; NATIVE_LAUNCH_PROOF_SIZE], offset: usize) -> u64 {
 
 fn validate_record(bytes: &[u8; NATIVE_LAUNCH_PROOF_SIZE]) -> Result<(), BackendError> {
     if &bytes[..8] != MAGIC
-        || u32_at(bytes, 8) != 1
+        || u32_at(bytes, 8) != 2
         || u32_at(bytes, 12) != NATIVE_LAUNCH_PROOF_SIZE as u32
         || u32_at(bytes, ENDPOINT) != 1
         || u32_at(bytes, SUPERVISOR_PID) <= 1
@@ -389,6 +390,8 @@ impl RootNativeLaunchProof {
     /// launch document, after a system-bootstrap lookup before `asuser`.
     /// This function checks the immutable current slot, never a user bootstrap
     /// lookup. FD6 remains the helper's lease fence throughout this operation.
+    /// `supervisor_executable` is the installed program already measured by the
+    /// root helper. Its protected path binds the child's kernel observation.
     ///
     /// # Errors
     /// Rejects non-root callers, a missing authenticated origin, a changed
@@ -398,6 +401,7 @@ impl RootNativeLaunchProof {
         descriptor: &NativeDescriptor,
         helper_token: HelperAuditToken,
         supervisor: &ProcessIdentity,
+        supervisor_executable: &std::path::Path,
         system_taskgated_authenticated: bool,
     ) -> Result<Self, BackendError> {
         #[cfg(target_os = "macos")]
@@ -417,9 +421,11 @@ impl RootNativeLaunchProof {
             }
             require_live_task_access()?;
             descriptor.profile.taskgated.validate()?;
+            crate::account::protected_path(supervisor_executable, false)
+                .map_err(|_| denied("supervisor executable path is not root-protected"))?;
             let mut bytes = [0; NATIVE_LAUNCH_PROOF_SIZE];
             bytes[..8].copy_from_slice(MAGIC);
-            bytes[8..12].copy_from_slice(&1_u32.to_le_bytes());
+            bytes[8..12].copy_from_slice(&2_u32.to_le_bytes());
             bytes[12..16].copy_from_slice(&(NATIVE_LAUNCH_PROOF_SIZE as u32).to_le_bytes());
             put_digest(
                 &mut bytes,
@@ -458,6 +464,11 @@ impl RootNativeLaunchProof {
             ] {
                 put_digest(&mut bytes, offset, digest)?;
             }
+            put_digest(
+                &mut bytes,
+                SUPERVISOR_PATH,
+                &sha256(supervisor_executable.as_os_str().as_encoded_bytes()),
+            )?;
             validate_record(&bytes)?;
             let fd = seal_root_file(directory, &bytes)?;
             // Re-read through the same authority checks used by the supervisor.
@@ -476,6 +487,7 @@ impl RootNativeLaunchProof {
                 descriptor,
                 helper_token,
                 supervisor,
+                supervisor_executable,
                 system_taskgated_authenticated,
             );
             Err(BackendError::Unsupported(
@@ -686,8 +698,8 @@ mod tests {
         let mut bytes = [0; NATIVE_LAUNCH_PROOF_SIZE];
         bytes[..8].copy_from_slice(MAGIC);
         for (offset, value) in [
-            (8, 1_u32),
-            (12, 320),
+            (8, 2_u32),
+            (12, NATIVE_LAUNCH_PROOF_SIZE as u32),
             (SUPERVISOR_PID, 123),
             (UID, 62_001),
             (GID, 62_001),
@@ -729,7 +741,7 @@ mod tests {
 
     #[test]
     fn canonical_fixture_matches_c_field_offsets() {
-        let bytes = include_bytes!("../tests/fixtures/native-launch-proof-v1.bin.fixture");
+        let bytes = include_bytes!("../tests/fixtures/native-launch-proof-v2.bin.fixture");
         assert_eq!(bytes.len(), NATIVE_LAUNCH_PROOF_SIZE);
         assert!(validate_record(bytes).is_ok());
         assert_eq!(u32_at(bytes, SUPERVISOR_PID), 12345);
@@ -743,6 +755,7 @@ mod tests {
             (CAPABILITIES, 0x33),
             (SUPERVISOR, 0x34),
             (NATIVE_CAPABILITIES, 0x35),
+            (SUPERVISOR_PATH, 0x36),
         ] {
             assert_eq!(&bytes[offset..offset + 32], &[value; 32]);
         }

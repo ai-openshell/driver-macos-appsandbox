@@ -11,7 +11,7 @@
 /* This explicit byte layout is shared with launch_proof.rs. Never cast the
  * record to a C struct: padding, alignment, and host endian are not the wire.
  * The root launch document authenticates SHA256 over every one of these bytes. */
-#define NATIVE_PROOF_SIZE 320U
+#define NATIVE_PROOF_SIZE 352U
 #define NATIVE_PROOF_FD 3
 #define NATIVE_PROOF_DESCRIPTOR 16U
 #define NATIVE_PROOF_CONTRACT 48U
@@ -27,7 +27,8 @@
 #define NATIVE_PROOF_CAPABILITIES_HASH 216U
 #define NATIVE_PROOF_SUPERVISOR_HASH 248U
 #define NATIVE_PROOF_NATIVE_CAPABILITIES_HASH 280U
-#define NATIVE_PROOF_RESERVED 312U
+#define NATIVE_PROOF_SUPERVISOR_PATH 312U
+#define NATIVE_PROOF_RESERVED 344U
 
 enum native_proof_role {
     NATIVE_PROOF_RUNNER,
@@ -69,7 +70,7 @@ static inline void native_proof_hex(const unsigned char *bytes, size_t length, c
 static inline bool native_proof_record_valid(const unsigned char bytes[NATIVE_PROOF_SIZE]) {
     uint32_t uid = native_proof_u32(bytes, NATIVE_PROOF_UID);
     uint32_t pid = native_proof_u32(bytes, NATIVE_PROOF_SUPERVISOR_PID);
-    if (memcmp(bytes, "OSAPRF01", 8) != 0 || native_proof_u32(bytes, 8) != 1 ||
+    if (memcmp(bytes, "OSAPRF02", 8) != 0 || native_proof_u32(bytes, 8) != 2 ||
         native_proof_u32(bytes, 12) != NATIVE_PROOF_SIZE ||
         native_proof_u32(bytes, NATIVE_PROOF_ENDPOINT) != 1 || pid <= 1 || pid > INT32_MAX ||
         uid < 62000 || uid > 62999 || native_proof_u32(bytes, NATIVE_PROOF_GID) != uid ||

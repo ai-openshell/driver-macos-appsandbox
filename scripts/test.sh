@@ -65,7 +65,7 @@ cflags=(-O2 -Wall -Wextra -Werror)
     -o "$build/assurance_handler_source" &&
     "$build/assurance_handler_source"; } || exit 1
 { /usr/bin/clang -std=c11 "${cflags[@]}" "$root/tests/native_launch_proof_source.c" -o "$build/native_launch_proof_source" &&
-    "$build/native_launch_proof_source" "$root/tests/fixtures/native-launch-proof-v1.bin.fixture"; } || exit 1
+    "$build/native_launch_proof_source" "$root/tests/fixtures/native-launch-proof-v2.bin.fixture"; } || exit 1
 { /usr/bin/clang -std=c11 "${cflags[@]}" "$root/tests/runner_environment_source.c" -o "$build/runner_environment_source" &&
     "$build/runner_environment_source"; } || exit 1
 # Same flags as build-runner.sh, so the tested runner source compiles as shipped.

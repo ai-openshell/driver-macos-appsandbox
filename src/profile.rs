@@ -16,6 +16,8 @@ use crate::descriptor::{NativeMainEntitlements, STRICT_SBPL_FORMS};
 
 pub const PROXY_LISTENER_FD: i32 = 7;
 const MAX_PATHS: usize = 64;
+const ALPHA8_SUPERVISOR_READ: &str =
+    "/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-supervisor";
 const CONTROL_ROOTS: [&str; 4] = [
     "/private/var/lib/os-asb",
     "/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox",
@@ -223,6 +225,8 @@ pub(crate) fn legacy_filesystem(read_only: &[PathBuf], read_write: &[PathBuf]) -
     read_only.iter().any(|path| path == Path::new("/"))
         && read_only.iter().all(|path| {
             path == Path::new("/")
+                // Retained Alpha8 policies must keep the legacy write envelope.
+                || path == Path::new(ALPHA8_SUPERVISOR_READ)
                 || baseline
                     .read_only
                     .iter()
@@ -368,9 +372,6 @@ impl NativeExecutionProfile {
             .map(PathBuf::from)
             .into();
         readable.insert(bundle.to_path_buf());
-        // Every signed runner hashes its trusted parent before accepting the
-        // sealed launch proof, including when base-profile reads are narrowed.
-        readable.insert(self.template_root.join("appsandbox-supervisor"));
         let mut writable = BTreeSet::new();
         let inherit_base_reads = self.read_only.iter().any(|path| path == Path::new("/"));
         for path in &self.read_only {
@@ -436,6 +437,10 @@ impl NativeExecutionProfile {
         forms.push(format!(
             "(deny file-write* file-link (subpath {}))",
             literal(&self.template_root)?
+        ));
+        forms.push(format!(
+            "(deny file-read* process-exec (literal {}))",
+            literal(&self.template_root.join("appsandbox-supervisor"))?
         ));
         forms.push("(deny file-read* file-write* file-link process-exec (subpath \"/Library/Application Support/OpenShellAppSandbox\"))".into());
         forms.push(format!("(deny file-read* file-write* file-link process-exec (require-all (subpath \"/private/var/lib/openshell-appsandbox/homes\") (require-not (subpath {}))))",literal(container)?));
@@ -576,10 +581,14 @@ mod tests {
             legacy.entitlements(container, bundle)?,
             "reordering legacy paths cannot widen permissions"
         );
-        assert!(
-            !before.sbpl.iter().any(|s| s
-                == "(allow file-read* file-write* file-link process-exec (subpath \"/private\"))")
-        );
+        legacy.read_only.push(ALPHA8_SUPERVISOR_READ.into());
+        for profile in [before, legacy.entitlements(container, bundle)?] {
+            assert!(
+                !profile.sbpl.iter().any(|s| s
+                    == "(allow file-read* file-write* file-link process-exec (subpath \"/private\"))"),
+                "retaining Alpha8's supervisor path cannot widen legacy writes"
+            );
+        }
         Ok(())
     }
 }

@@ -49,6 +49,18 @@ The full suite runs once per host at [qualification](operations.md#host-qualific
 - a watcher challenge that proves the helper watches this supervisor;
 - the live OS build and boot session against the record.
 
+The root helper verifies the supervisor executable against its pinned SHA-256
+before launch. Launch proof v2 seals the digest of that executable's canonical,
+root-owned path, whose ancestors cannot be changed by the workload. The runner
+compares the raw kernel-reported executable path with this binding, alongside
+the existing proof-file authority, PID, birth time, credentials, ancestry and
+self/inherit executable hashes. It never opens the supervisor executable.
+Executing another program in the same parent process changes the observed path
+and fails the check. The supervisor still hashes its own executable during
+confirmation. Workload reads and execution of the supervisor file are explicitly
+denied, including under broad filesystem grants. As with installed-binary
+verification, this relies on root remaining outside the threat model.
+
 ## Terminal sessions
 
 A main process or exec that requests a terminal gets a fresh pseudo-terminal. The supervisor allocates it outside App Sandbox, keeps the master, and starts the runner as the leader of a new session with the slave as its controlling terminal on fds 0-2. The runner is told to expect a terminal by an explicit `exec-tty` verb and refuses to start unless its stdio is exactly that: one read-write character device that is the controlling terminal of the session it leads, with its group in the foreground. Its fixed helper checks the same terminal from inside that session. A terminal controls at most one session, so the runner can't be handed the operator's, the gateway's or another exec's terminal. Each process gets its own pty, never reused, and one sandbox may hold at most 16 at a time.

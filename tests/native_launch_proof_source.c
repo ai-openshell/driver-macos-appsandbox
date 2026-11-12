@@ -25,12 +25,16 @@ int main(int argc, char **argv) {
     assert(bytes[NATIVE_PROOF_CAPABILITIES_HASH] == 0x33);
     assert(bytes[NATIVE_PROOF_SUPERVISOR_HASH] == 0x34);
     assert(bytes[NATIVE_PROOF_NATIVE_CAPABILITIES_HASH] == 0x35);
+    assert(bytes[NATIVE_PROOF_SUPERVISOR_PATH] == 0x36);
     char hex[65];
     native_proof_hex(bytes + NATIVE_PROOF_DESCRIPTOR, 32, hex);
     assert(strcmp(hex, "1111111111111111111111111111111111111111111111111111111111111111") == 0);
     bytes[NATIVE_PROOF_RESERVED] = 1;
     assert(!native_proof_record_valid(bytes));
     bytes[NATIVE_PROOF_RESERVED] = 0;
+    bytes[8] = 1;
+    assert(!native_proof_record_valid(bytes));
+    bytes[8] = 2;
     bytes[NATIVE_PROOF_ENDPOINT] = 0;
     assert(!native_proof_record_valid(bytes));
     return 0;

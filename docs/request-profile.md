@@ -11,15 +11,23 @@ Filesystem read-only/read-write paths and `include_workdir` become deterministic
 Launch requires `include_workdir: true` because the paired probes prove writable
 container access. Alpha8 also admits narrower read grants, for
 example `read_only: [/Library/Developer/CommandLineTools]` and `read_write: [/sandbox]`.
-Its fixed runtime prerequisites include `/System`, `/usr`, `/bin`, `/sbin` and
-the installed `appsandbox-supervisor` executable, which the runner must read
-to verify its parent against the sealed launch proof. The root directory itself
-remains readable so dyld can use it as an `openat` base; this literal grant does
+Its fixed runtime prerequisites include `/System`, `/usr`, `/bin` and `/sbin`.
+The root directory itself remains readable so dyld can use it as an `openat`
+base; this literal grant does
 not admit its descendants. Removing `/` adds an explicit read/execute denial
 outside the admitted paths. Signed kernel tests verify inherited child execution,
 allowed data access and refusal of an ordinary file
 outside those grants. Alpha7 retains its root-read admission requirement; the
 new admission path needs the complete updated runtime installed together.
+
+Development after Alpha8 removes the supervisor executable from workload read
+grants. The root helper verifies its bytes outside App Sandbox and seals its
+protected path into the launch proof. The runner checks the kernel-reported
+supervisor path alongside its existing process and ancestry checks. Workload
+reads and execution of that executable are denied even with `/` in the policy.
+Alpha8 still requires the earlier supervisor read grant. Launch proof v2 needs
+the complete matching helper and runtime; older proofs are rejected.
+
 With `/` present, Apple's base read restrictions and the driver's mandatory
 denials still apply. Historical records remain readable for stop/delete after
 an upgrade.

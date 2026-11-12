@@ -56,13 +56,20 @@ fn signed_policy_enforces_filesystem_and_broker_only_network()
     std::fs::write(&readme, b"read-only source")?;
     let writable = data.join("writable");
     std::fs::write(&writable, b"write fixture")?;
+    let template = root.join("template");
+    std::fs::create_dir(&template)?;
+    // These unsandboxed parent images stand in for the installed supervisor.
+    let supervisor = template.join("appsandbox-supervisor");
+    let replacement = template.join("other-supervisor");
+    std::fs::copy(&binary, &supervisor)?;
+    std::fs::copy(&binary, &replacement)?;
     let allow = std::net::TcpListener::bind("0.0.0.0:0")?;
     let deny = std::net::TcpListener::bind("127.0.0.1:0")?;
     let service = std::net::TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
         .port();
     let mut profile = NativeExecutionProfile {
-        template_root: root.join("template"),
+        template_root: template,
         state_root: root.join("control"),
         read_only: vec!["/".into(), control.clone()],
         read_write: vec![data.clone(), control.clone()],
@@ -126,6 +133,20 @@ fn signed_policy_enforces_filesystem_and_broker_only_network()
     for field in ["read_only_write", "control_read", "control_write"] {
         assert_eq!(report[field], libc::EPERM, "{field}: {report}");
     }
+    let check_supervisor = || -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        let result = checked(
+            Command::new(&supervisor)
+                .arg("spawn")
+                .arg(&binary)
+                .arg("supervisor-identity")
+                .arg(&supervisor),
+        )?;
+        Ok(serde_json::from_slice(&result.stdout)?)
+    };
+    // Even root-wide reads cannot expose the supervisor, while kernel path
+    // authentication succeeds without opening that executable.
+    let expected_identity = serde_json::json!({ "path_errno": 0, "read_errno": libc::EPERM });
+    assert_eq!(check_supervisor()?, expected_identity);
     let result = checked(
         Command::new(&binary)
             .arg("network")
@@ -248,9 +269,6 @@ int main(void){{
 
     // A narrow read policy must keep its admitted data usable while refusing
     // an ordinary same-user file outside its grants, beyond control-plane denials.
-    std::fs::create_dir(&profile.template_root)?;
-    let supervisor = profile.template_root.join("appsandbox-supervisor");
-    std::fs::write(&supervisor, b"public supervisor executable fixture")?;
     let outside = profile.template_root.join("ungranted-file");
     std::fs::write(&outside, b"readable without sandbox")?;
     profile.read_only.retain(|path| path != Path::new("/"));
@@ -271,7 +289,7 @@ int main(void){{
         Command::new(&binary)
             .arg("access")
             .arg(&writable)
-            .arg(&supervisor)
+            .arg(&readme)
             .arg(&outside),
     )?;
     let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
@@ -288,6 +306,22 @@ int main(void){{
         libc::EPERM,
         "ungranted write: {report}"
     );
+    assert_eq!(check_supervisor()?, expected_identity);
+    // Exec preserves the parent's PID and birth time. Replacing its image
+    // must still fail the path binding, even with identical executable bytes.
+    let replaced = checked(
+        Command::new(&supervisor)
+            .arg("exec")
+            .arg(&replacement)
+            .arg("spawn")
+            .arg(&binary)
+            .arg("supervisor-identity")
+            .arg(&supervisor),
+    )?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&replaced.stdout)?,
+        serde_json::json!({ "path_errno": libc::EPERM, "read_errno": libc::EPERM })
+    );
     // Child images must still load after inheriting the narrowed read grants.
     let inherited = checked(
         Command::new(&binary)
@@ -295,7 +329,7 @@ int main(void){{
             .arg(&inherited_binary)
             .arg("access")
             .arg(&writable)
-            .arg(&supervisor)
+            .arg(&readme)
             .arg(&outside),
     )?;
     assert_eq!(

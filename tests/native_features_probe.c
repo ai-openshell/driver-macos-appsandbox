@@ -20,6 +20,31 @@
 #include <termios.h>
 #include <unistd.h>
 
+/* Exercise the production path check without the root-only runner entry. */
+#define main native_runner_entry_point
+#include "../src/runner.c"
+#undef main
+
+static int supervisor_identity(const char *expected_path) {
+    if (native_sha256(expected_path, (CC_LONG)strlen(expected_path),
+                      native_launch_proof.bytes + NATIVE_PROOF_SUPERVISOR_PATH) != 0) return 1;
+    int path_error = native_supervisor_path(getppid()) == 0 ? 0 : errno;
+    int fd = open(expected_path, O_RDONLY);
+    int read_error = fd >= 0 ? 0 : errno;
+    if (fd >= 0) close(fd);
+    printf("{\"path_errno\":%d,\"read_errno\":%d}\n", path_error, read_error);
+    return 0;
+}
+
+static int spawn_command(char **arguments) {
+    pid_t child = fork();
+    if (child < 0) return 1;
+    if (child == 0) { execv(arguments[0], arguments); _exit(127); }
+    int status;
+    while (waitpid(child, &status, 0) < 0) if (errno != EINTR) return 1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
 static int execute(const char *path) {
     pid_t child = fork();
     if (child < 0) return -errno;
@@ -142,6 +167,8 @@ static int ingress(const char *port) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && strcmp(argv[1], "supervisor-identity") == 0) return supervisor_identity(argv[2]);
+    if (argc >= 3 && strcmp(argv[1], "spawn") == 0) return spawn_command(argv + 2);
     if (argc == 2 && strcmp(argv[1], "constants") == 0) {
         printf("{\"TIOCGETA\":%lu,\"TIOCSETA\":%lu,\"TIOCSETAW\":%lu,\"TIOCSETAF\":%lu,\"TIOCGETD\":%lu,\"TIOCGPGRP\":%lu,\"TIOCSPGRP\":%lu,\"TIOCGWINSZ\":%lu,\"TIOCSWINSZ\":%lu,\"TIOCSTI\":%lu}\n",
                (unsigned long)TIOCGETA, (unsigned long)TIOCSETA, (unsigned long)TIOCSETAW,

@@ -112,8 +112,8 @@ passed workspace reads/writes, denial of `/etc/hosts`, retained UID/data across
 stop/start and cleanup on the exact tagged bundle. Source tests also cover
 ordinary child execution under inherited narrow grants.
 
-Pi 1.5.0's original account, files and sessions were preserved, and its actual
-process remained running after the upgrade. The working REST allow/deny example
+Pi 1.5.0 was stopped for the upgrade, then restarted with its original account,
+files and saved sessions and left running. The working REST allow/deny example
 was established on the preceding runtime; Alpha8 did not repeat a model-task
 acceptance run. Alpha8's checks did not rerun the older toolchain, sampled-budget,
 Codex, service-recovery or opted-in host-resource scenarios below.

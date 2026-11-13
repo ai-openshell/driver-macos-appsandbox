@@ -8,8 +8,9 @@ its policy in `openshell term` and attach to the same Pi terminal later.
 
 Use the matched CLI from your verified driver bundle. Pi 1.5.0's standalone
 macOS arm64 binary completed a real Responses tool/edit/test task on the
-pre-Alpha8 runtime, on macOS 26.7.2 (25G332). The tagged Alpha8 upgrade preserved
-its running process, files and sessions without repeating that model task;
+pre-Alpha8 runtime, on macOS 26.7.2 (25G332). Pi was stopped for the tagged
+Alpha8 upgrade, then restarted with its original account, files and saved
+sessions and left running without repeating that model task;
 see [recorded validation](../../docs/parity.md#published-alpha8).
 Other clients and provider flows need their own working
 configuration. This example needs an authorized OpenAI Responses-compatible

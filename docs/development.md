@@ -32,7 +32,7 @@ workloads, and record the exact bundle and harness hashes with every result.
 
 ```bash
 python3 scripts/accept-installed-release.py --bundle "$bundle" \
-  --output-dir "$evidence/lifecycle" --repeat 2 --network --toolchain --budgets
+  --output-dir "$evidence/lifecycle" --repeat 1 --network --terminal
 ```
 
 The acceptance harness verifies installed/running binary identity, qualifies the
@@ -41,6 +41,9 @@ and verifies account/process cleanup. It never restarts services. Toolchain
 and sampled-budget controls require Command Line Tools. The development
 `--terminal` option adds successful and failed-main Stop/Start cases; historical
 Alpha5 has a known Stop-from-Completed limitation and does not pass that case.
+Select toolchain, sampled-budget or other supplemental scenarios when the
+change needs them. The [roadmap](roadmap.md) keeps recurring Pi acceptance,
+credential-renewal qualification and additional physical Macs deferred.
 
 `e2e-lifecycle.sh` is a smaller lifecycle check that requires an empty gateway.
 `e2e-parity.py` checks terminals, environment, transfer, SFTP/SCP and restart
@@ -143,7 +146,12 @@ Preparation extracts `UPSTREAM_REVISION` into `.upstream/OpenShell`, verifies it
 The current release is `v0.1.0-alpha.8`. A tag must equal `v` plus the driver version
 in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or
 non-arm64 build host before building. See [release readiness](release-readiness.md)
-for completed evidence and remaining external gates.
+for completed evidence and the remaining next-release check.
+
+The post-Alpha8 supervisor path-authentication change is source-ready on
+`v1alpha1`; it has not been installed or released. Its matching OpenShell source
+and eight patches remain unchanged. Ship it through this existing release path,
+with the exact bundle's installed qualification. See the [roadmap](roadmap.md).
 
 A manual `Release` workflow run builds a review artifact without creating a tag or GitHub release. It builds the driver/runtime and matched OpenShell CLI/gateway from the same verified pinned-plus-patches source, checks that the published compatibility snapshot has exactly that source inventory, bundles Z3 and its license, and records the source and lockfile identities. The privileged installation manifest remains unchanged inside `installation/`; tools, libraries, setup scripts, deploy templates and licenses live beside it.
 

@@ -13,7 +13,7 @@ This is alpha software and has had no independent security review. Everything be
 - **Resource limits are sampled.** The watchdog samples every 100 ms and can overshoot. There is no hard memory or CPU quota, and the driver rejects portable CPU, memory and GPU requests rather than pretending to enforce them.
 - **The root helper is a large trusted component.** It runs as root, holds Full Disk Access, and trusts any process running as the operator UID. Anything that runs as that user controls every sandbox. Don't run it on a Mac that holds data you can't afford to expose to that user.
 - **Gateway access follows from escape.** Code that escapes into a supervisor account holds a gateway client certificate (see [Gateway credential](#gateway-credential)).
-- **Validation is narrow.** One macOS build has run the lifecycle live, and the installed validation of the newest features is recorded in [driver parity](parity.md#validation). Treat any other host as untested.
+- **Validation is narrow.** Installed coverage is one physical Mac: Alpha8 on 26.7.2 (25G332), and historical releases on 26.7.1 (25G241). The exact features and source identities are recorded in [driver parity](parity.md#validation). Treat other hosts as untested.
 
 Suitable today: evaluating the design, running your own agents on a Mac you administer, and hardening work with the authors. Not suitable: hosting untrusted third-party code, multi-tenant use, or machines with regulated data, until an independent review and wider validation exist.
 
@@ -48,6 +48,10 @@ The full suite runs once per host at [qualification](operations.md#host-qualific
 - the capability inventory: a null bootstrap port, a single authenticated taskgated right, exactly one clock and one semaphore kernel right, and denied process control;
 - a watcher challenge that proves the helper watches this supervisor;
 - the live OS build and boot session against the record.
+
+The following launch-proof v2 behavior is unreleased source after Alpha8.
+Alpha8 reads the supervisor executable during runner authentication; see
+[release scope](parity.md#unreleased-source-after-alpha8).
 
 The root helper verifies the supervisor executable against its pinned SHA-256
 before launch. Launch proof v2 seals the digest of that executable's canonical,

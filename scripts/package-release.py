@@ -41,6 +41,7 @@ PUBLIC_DOCS = (
     "parity.md",
     "release-readiness.md",
     "request-profile.md",
+    "roadmap.md",
     "security-model.md",
     "workloads.md",
 )

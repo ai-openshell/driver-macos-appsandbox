@@ -13,8 +13,7 @@ container access. Alpha8 also admits narrower read grants, for
 example `read_only: [/Library/Developer/CommandLineTools]` and `read_write: [/sandbox]`.
 Its fixed runtime prerequisites include `/System`, `/usr`, `/bin` and `/sbin`.
 The root directory itself remains readable so dyld can use it as an `openat`
-base; this literal grant does
-not admit its descendants. Removing `/` adds an explicit read/execute denial
+base; this literal grant does not admit its descendants. Removing `/` adds an explicit read/execute denial
 outside the admitted paths. Signed kernel tests verify inherited child execution,
 allowed data access and refusal of an ordinary file
 outside those grants. Alpha7 retains its root-read admission requirement; the
@@ -27,6 +26,9 @@ supervisor path alongside its existing process and ancestry checks. Workload
 reads and execution of that executable are denied even with `/` in the policy.
 Alpha8 still requires the earlier supervisor read grant. Launch proof v2 needs
 the complete matching helper and runtime; older proofs are rejected.
+An Alpha8 supervisor entry can remain visible in a retained stored policy after
+upgrade. It is accepted for compatibility but cannot override the generated
+supervisor denial. See the [roadmap](roadmap.md) for publication status.
 
 With `/` present, Apple's base read restrictions and the driver's mandatory
 denials still apply. Historical records remain readable for stop/delete after

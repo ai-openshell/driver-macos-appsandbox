@@ -3,9 +3,10 @@
 # Native macOS feature parity
 
 This driver runs native macOS processes under App Sandbox. The table describes
-the Alpha8 implementation; [validation](#validation) separately records the
+the released Alpha8 implementation; [validation](#validation) separately records the
 scope and source identity of each run. Install the complete release named
 in the [quick start](../README.md#quick-start), with its matched CLI and gateway.
+The [roadmap](roadmap.md) distinguishes unreleased source changes and priorities.
 
 | Capability | macOS implementation |
 |---|---|
@@ -35,14 +36,14 @@ Compared with the matched Docker and microVM implementations:
 | OpenShell policy path | Native explicit HTTP(S) proxy; clients need immutable executable identities | Linux supervisor/proxy integration | Host supervisor/proxy over protected vsock; guest has no virtual NIC |
 | Service scope | Explicit host-interface exposure; shared host ports | Container/runtime-specific networking | Guest/runtime-specific forwarding |
 | Resource guarantees | Per-process rlimits and sampled account budgets; portable hard aggregate limits rejected | Runtime-specific controls and admission | VM allocation and runtime-specific controls/admission |
-| Current coding-agent evidence here | Exact CLI versions only; latest Codex has a macOS preference failure | Not rerun in this milestone | Not rerun in this milestone |
+| Current coding-agent evidence here | Exact CLI versions only; Codex 0.166.0 failed macOS preference synchronization in the recorded checks | Not rerun in this milestone | Not rerun in this milestone |
 
-This comparison uses Alpha7's compatible source
-`39d52ab7804be50652f84e833fe311e1fe21ab54`; historical Alpha5 uses
+This comparison uses Alpha8's compatible source
+`a5809e004891d5dc2ef09d5d43e1dfcb0725adf9`; historical Alpha5 uses
 `95351a9c153c66936d3d0877b90151e3bca1776d`. It is not a benchmark or a claim that
 all three backends passed the same installed suite. See the matched
-[VM driver guide](https://github.com/NVIDIA/OpenShell/blob/39d52ab7804be50652f84e833fe311e1fe21ab54/crates/openshell-driver-vm/README.md)
-and [Docker driver guide](https://github.com/NVIDIA/OpenShell/blob/39d52ab7804be50652f84e833fe311e1fe21ab54/crates/openshell-driver-docker/README.md)
+[VM driver guide](https://github.com/NVIDIA/OpenShell/blob/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9/crates/openshell-driver-vm/README.md)
+and [Docker driver guide](https://github.com/NVIDIA/OpenShell/blob/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9/crates/openshell-driver-docker/README.md)
 for their own configuration and limitations. Native lifecycle and CLI familiarity
 do not establish Linux, networking, isolation or resource-guarantee parity.
 
@@ -85,19 +86,52 @@ package verification and installed acceptance establish different facts.
 | Additional development harnesses | Actual Codex tool loops, service/helper/reboot recovery and opted-in host-resource scenarios | Separate receipts are required; availability of a script is not a passing result. |
 | Hosted nightly `macos-e2e` | Installation and qualification refusal when SIP is disabled | A green no-SIP run is not installed lifecycle evidence. |
 
-### Alpha8 runtime
+### Published Alpha8
 
-Alpha8 uses eight compatibility patches and matched OpenShell source
-`a5809e004891d5dc2ef09d5d43e1dfcb0725adf9`. The changed driver runtime at
-`14c2ca6d4a52be38f116246a4dba9b231d6baccc` was installed and qualified on
-macOS 26.7.2 (25G332), using the preceding seven-patch source
-`417e20a40c3f168bb99519455cfc26f448b9e610`. Its targeted narrow-policy check passed create/exec,
-workspace reads/writes, denial of `/etc/hosts`, stop/start with retained UID/data,
-and account/process cleanup. The signed kernel test also covers ordinary child
-execution under inherited narrow grants. Pi 1.5.0 remained running with its
-original account and saved sessions; explicit REST path allow/deny checks passed
-on the same provider flow. This is local runtime evidence, separate from tagged
-archive provenance and any installed release receipt attached to Alpha8.
+| Identity | Value |
+|---|---|
+| Release | `v0.1.0-alpha.8`, published November 13, 2026 IST |
+| Driver source | `c9440bb22578798a77f47613ad7efa3bb95a3426` |
+| Matched OpenShell | `a5809e004891d5dc2ef09d5d43e1dfcb0725adf9`, eight compatibility patches |
+| Installation manifest SHA-256 | `83a57fcb5ecbf6ef11ca7e208e73e39a84850e275235df5548a4c724f71351a4` |
+| Installed host | Apple silicon, macOS 26.7.2 (25G332), the same physical Mac used for historical results |
+| Compiled minimum / bundled Z3 | macOS 15.0 / Z3 5.3.3.0 |
+
+[Source CI](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43286173044)
+and the [tagged build](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43288255060)
+passed. Downloaded archive, installer and FDA-profile provenance were verified
+against the exact tag and workflow. The installed tagged bundle passed host
+qualification, one create/exec/stop/start/exec/delete repetition, terminal
+Stop/Start from successful and failed main, transfer/network parity and
+account/process cleanup. Existing workloads and their data were preserved.
+
+The attached [installed acceptance receipt](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.8/installed-acceptance-v0.1.0-alpha.8.json)
+identifies these binaries and checks. A separate
+[manual narrow-policy result](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.8/manual-narrow-check-v0.1.0-alpha.8.json)
+passed workspace reads/writes, denial of `/etc/hosts`, retained UID/data across
+stop/start and cleanup on the exact tagged bundle. Source tests also cover
+ordinary child execution under inherited narrow grants.
+
+Pi 1.5.0's original account, files and sessions were preserved, and its actual
+process remained running after the upgrade. The working REST allow/deny example
+was established on the preceding runtime; Alpha8 did not repeat a model-task
+acceptance run. Alpha8's checks did not rerun the older toolchain, sampled-budget,
+Codex, service-recovery or opted-in host-resource scenarios below.
+
+### Unreleased source after Alpha8
+
+Commits `4db2c1b8` and `165d915a` remove the supervisor read prerequisite and
+deny workload reads/execs of that file. Root verifies the installed executable;
+launch proof v2 binds its protected path, which the runner checks through the
+kernel alongside existing launch authentication. Retained Alpha8 policies
+remain admissible without widening their write envelope.
+
+[CI on 165d915a](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43304126979)
+passed both dependency audits, strict Clippy, the complete rootless suite and
+signed installation build. Signed tests cover path authentication with denied
+supervisor reads, parent-image replacement and broad/narrow policy enforcement.
+The proof-v2 change has not passed installed qualification or shipped in a
+release. See [next work](roadmap.md#next-work-in-order).
 
 ### Published Alpha7
 
@@ -181,7 +215,8 @@ They do not qualify newer Codex versions or an unreleased driver. See
 
 | Host | Rootless/source checks | Installed release acceptance |
 |---|---|---|
-| Physical Apple silicon Mac, 26.7.1 (25G241) | Passed | Alpha7 and historical Alpha5 passed with the scopes above. |
+| Physical Apple silicon Mac, 26.7.2 (25G332) | Passed | Alpha8 exact tagged bundle and narrow-policy check passed with the scopes above. |
+| Same physical Mac, 26.7.1 (25G241) | Passed | Historical Alpha7 and Alpha5 passed with the scopes above. |
 | Hosted macOS 15 | Passed in CI | Not run on a SIP-enabled host. |
 | Hosted macOS 14 and 26 | Nightly install/refusal checks | Not run on a SIP-enabled host. |
 

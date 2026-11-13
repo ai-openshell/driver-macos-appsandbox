@@ -6,17 +6,20 @@ An out-of-tree [OpenShell](https://github.com/NVIDIA/OpenShell) compute driver t
 
 There's no VM and no Linux guest. Workloads are Mach-O processes on the host's Darwin kernel, so they can use Darwin APIs and Apple toolchains. App Sandbox shares that kernel and the platform services with the host, so it isn't a VM's kernel boundary.
 
-> **Alpha.** Expect breaking changes. It uses a root helper and Full Disk Access. Keep its bundled OpenShell CLI and gateway together; rolling OpenShell builds are not interchangeable. Only one macOS build has run the lifecycle live, and nothing has had an independent security review. Read [Before you rely on this](docs/security-model.md#before-you-rely-on-this) and [validation](docs/parity.md#validation) before you evaluate it.
+> **Alpha.** Expect breaking changes. It uses a root helper and Full Disk Access. Keep its bundled OpenShell CLI and gateway together; rolling OpenShell builds are not interchangeable. Installed coverage is one physical Mac across the recorded OS builds, and nothing has had an independent product security review. Read [Before you rely on this](docs/security-model.md#before-you-rely-on-this) and [validation](docs/parity.md#validation) before you evaluate it.
 
 Each create permanently consumes one of 1,000 dedicated account IDs, including
 test runs and launches that fail after admission. Delete does not replenish
 them. Read the [account capacity and reset limits](docs/operations.md#account-lifetime-limit)
 before repeated evaluation. The [release readiness record](docs/release-readiness.md)
-separates published-binary results from development changes and external gates.
+separates published-binary results from source-only changes and remaining limits.
 Codex compatibility is version-specific; see [Codex with OpenAI](docs/workloads.md#codex-with-openai).
 The published installation is Alpha8. Its installed coverage and exact artifact
 identities are recorded in [validation](docs/parity.md#validation). Source
 builds and review artifacts are described in [Development](docs/development.md).
+The [roadmap](docs/roadmap.md) records what is shipped, what is source-ready and
+what comes next. The supervisor read-grant removal is on `v1alpha1` after
+Alpha8 and awaits the next release; it is not part of the published Alpha8 bundle.
 
 ## Quick start
 
@@ -164,7 +167,7 @@ Apple documents [App Sandbox](https://developer.apple.com/documentation/security
 
 ### Rootless Seatbelt native subset
 
-The sibling [openshell-driver-seatbelt](https://github.com/NVIDIA-dev/openshell-driver-seatbelt) repository provides a rootless native subset for standalone offline commands, private workspaces, explicit read-only grants and environment settings, inherited per-process CPU/file limits, and live qualification. Its [parity matrix](https://github.com/NVIDIA-dev/openshell-driver-seatbelt/blob/main/docs/parity.md) compares it with a pinned microVM reference. OpenShell gateway integration, verified detached-descendant cleanup, mediated networking and remote terminal/file workflows remain disabled. This repository retains the dedicated-account model.
+The sibling [openshell-driver-seatbelt](https://github.com/NVIDIA-dev/openshell-driver-seatbelt) repository provides a rootless native subset for standalone offline commands, private workspaces, explicit read-only grants and environment settings, inherited per-process CPU/file limits, and live qualification. This comparison was checked at [8be0c3ab](https://github.com/NVIDIA-dev/openshell-driver-seatbelt/tree/8be0c3ab782ef1b96b49194cad74ad0f7c1f0c58) on November 13, 2026. Its [parity matrix](https://github.com/NVIDIA-dev/openshell-driver-seatbelt/blob/8be0c3ab782ef1b96b49194cad74ad0f7c1f0c58/docs/parity.md) compares it with a pinned microVM reference. OpenShell gateway integration, verified detached-descendant cleanup, mediated networking and remote terminal/file workflows remain disabled at that revision. This repository retains the dedicated-account model.
 
 The native suite checks offline confinement, child inheritance, descriptor cleanup and Mach entry points. Future gateway integration still needs complete launch evidence, protection of supervisor credentials and verified detached-descendant cleanup, using OpenShell's actual driver and isolation interfaces. Networking needs a separate design: this driver's authenticated proxy relies on dedicated UIDs and root-owned port reservations, which a driver sharing the operator UID cannot assume. Expose only capabilities that the backend has demonstrated, and keep this repository's [alpha limitations](docs/security-model.md#before-you-rely-on-this) in mind when comparing them.
 
@@ -178,7 +181,7 @@ Share OpenShell's protocol contracts and move generic fixes upstream. Extract a 
 
 | Area | Support |
 |---|---|
-| macOS | Apple silicon Macs that meet the bundle’s compiled minimum and pass [host qualification](docs/operations.md#host-qualification). There is no macOS-major allowlist. The installed lifecycle has been tested on 26.7.1 (25G241); other versions can attempt qualification. Report the macOS build and failed check if it does not pass. Intel Macs are not supported. |
+| macOS | Apple silicon Macs that meet the bundle's compiled minimum and pass [host qualification](docs/operations.md#host-qualification). There is no macOS-major allowlist. Alpha8 passed installed acceptance on 26.7.2 (25G332); historical Alpha7 and Alpha5 results cover 26.7.1 (25G241) on the same physical Mac. Other versions can attempt qualification. Intel Macs are not supported. |
 | Network | Explicit policy-enforcing HTTP(S)/CONNECT proxy, provider rewriting and admitted service forwarding; direct TCP/UDP/DNS remain denied. See [scope and validation](docs/parity.md). |
 | Filesystem | Root-signed per-generation policies and explicit host path mappings; see [request admission](docs/request-profile.md). |
 | Terminal | Main and exec PTYs, raw mode, job control and resize; TIOCSTI input injection remains denied. |
@@ -189,6 +192,8 @@ Share OpenShell's protocol contracts and move generic fixes upstream. Extract a 
 
 ## Documentation
 
+- [Roadmap](docs/roadmap.md): released work, the next prerelease and deferred scope.
+- [Release readiness](docs/release-readiness.md): exact Alpha8 evidence and the remaining next-release check.
 - [Installation details](docs/install.md): what each quick start step does and checks.
 - [Admitted request profile](docs/request-profile.md): the one request shape the driver accepts.
 - [Running workloads](docs/workloads.md): files, toolchains, ports and other differences from a Linux sandbox.

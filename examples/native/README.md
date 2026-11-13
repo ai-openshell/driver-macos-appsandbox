@@ -3,6 +3,9 @@
 Use an existing Ready App Sandbox and the CLI from its matched release. With
 Command Line Tools installed, the driver places their real executables first
 in `PATH`; `/usr/bin/clang` uses `xcrun`, which refuses to run in App Sandbox.
+The filesystem policy must also admit the toolchain and SDK; `PATH` does not
+grant file access. See [request admission](../../docs/request-profile.md) when
+using narrower grants.
 
 ```sh
 cli=/absolute/path/to/bundle/bin/openshell

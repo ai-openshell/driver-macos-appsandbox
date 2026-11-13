@@ -4,7 +4,7 @@
 
 The [App Sandbox driver](https://github.com/ai-openshell/driver-macos-appsandbox) applies temporary backports to the exact commit in [UPSTREAM_REVISION](../../UPSTREAM_REVISION), currently `1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97`. Adopt the required OpenShell changes, validate the driver against that source, then advance the pin and remove the covered patches. An open PR does not replace code in the pinned source.
 
-The published release and development sources are distinguished below. [Adoption status](#adoption-status) tracks the newer OpenShell work; [upstream-status.json](upstream-status.json) retains exact source revisions and historical check evidence.
+The published release and development sources are distinguished below. [Adoption status](#adoption-status) tracks the newer OpenShell work; [upstream-status.json](upstream-status.json) retains exact source revisions and historical check evidence. Its `source_status` and `current_compatible_source` fields identify the current selection. The driver [roadmap](../../docs/roadmap.md) records priorities.
 
 ## Published and development sources
 
@@ -19,6 +19,10 @@ from `bfa68b208b3e8bf816f983326a4f19466dba0572`, retaining the matched source's
 async boxing and the upstream regression tests.
 Patch `0008` updates Hickory/rustix and keeps SQLx 0.9.0 Rust source unchanged
 while selecting patched bundled SQLite through a local manifest adjustment.
+
+The post-Alpha8 driver changes through `165d915a` use the same matched source
+and eight patches. The supervisor path-authentication change is driver-local;
+it does not advance the OpenShell pin or remove a backport.
 
 The release tag and each bundle's `source-manifest.json` identify its exact
 inputs. Historical Alpha7 retains the six-patch source
@@ -48,7 +52,7 @@ Follow the [installation guide](../../docs/install.md) for host qualification.
 | `0002` | Resource enforcement and sampled budgets | [#5111](https://github.com/NVIDIA/OpenShell/issues/5111), [PR #5119](https://github.com/NVIDIA/OpenShell/pull/5119) | Distinguishes hard limits, scheduler requests and sampled termination. The typed-resource migration in [PR #3012](https://github.com/NVIDIA/OpenShell/pull/3012) remains separately coordinated. |
 | `0002` | TCP target validation | [#5112](https://github.com/NVIDIA/OpenShell/issues/5112), [PR #5115](https://github.com/NVIDIA/OpenShell/pull/5115) | Rejects invalid targets before gateway lookup or local listener allocation. |
 | `0003` | Git version freshness and archive ownership | [#4186](https://github.com/NVIDIA/OpenShell/issues/4186), [PR #3844](https://github.com/NVIDIA/OpenShell/pull/3844) | Covers source-owned Git metadata and the nested archive guard. |
-| `0004` | Dependency security fixes | [PR #5122](https://github.com/NVIDIA/OpenShell/pull/5122), [PR #5123](https://github.com/NVIDIA/OpenShell/pull/5123) | Updates the SSH and Markdown dependencies while retaining the current driver contracts. |
+| `0004` | Dependency security fixes | [PR #5122](https://github.com/NVIDIA/OpenShell/pull/5122), [PR #5123](https://github.com/NVIDIA/OpenShell/pull/5123), both merged | Updates the SSH and Markdown dependencies while retaining the current driver contracts. Still needed on the older pristine pin. |
 | `0005` | Dependency advisory remediation | [PR #4924](https://github.com/NVIDIA/OpenShell/pull/4924), [PR #5026](https://github.com/NVIDIA/OpenShell/pull/5026), [PR #5030](https://github.com/NVIDIA/OpenShell/pull/5030) | Backports SPIFFE/crypto, Tokio and Z3/compression updates. The driver's TLS lockfile update is separate. |
 | `0006` | Stop retained compute after Completed or failed main | Already fixed on main by [#4873](https://github.com/NVIDIA/OpenShell/pull/4873), commit `37712756de4daf09262ed80abcad69340a9f6f70` | Minimal compatible backport: only confirmed Stopped is settled; successful cleanup, failure recovery and explicit fresh Start have regression coverage. No duplicate upstream issue. |
 
@@ -58,15 +62,28 @@ local copy with only its normalized manifest adjusted; original Rust source and
 licenses are retained. Remove that copy when [SQLx #4516](https://github.com/transact-rs/sqlx/issues/4516)
 has a compatible released fix. No advisory exception is added.
 
-`0007` adopts the merged shared gateway stopped-state fix. The Kubernetes-only #5196 does not change this native driver. The other contract PRs remain open, so the pristine base pin and the earlier patches stay in place until their replacement contracts are available together.
+`0007` adopts the merged shared gateway stopped-state fix. The Kubernetes-only #5196 does not change this native driver. The required contract PRs remain open, so the pristine base pin and earlier patches stay in place until their replacements are available together. Merged dependency fixes alone do not make the newer source compatible with this driver.
 
 `0002` combines separately scoped changes and their integration resolutions. Use the existing PRs; do not publish the backport as one combined OpenShell PR.
 
 ## Adoption status
 
-The separately reviewed future-contract integration, recorded on 2026-11-03, is published on [NVIDIA/OpenShell:integration/native-contracts-20261103/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/native-contracts-20261103/shiju-nv), currently [0cd51131](https://github.com/NVIDIA/OpenShell/commit/0cd511316bc023db2aba0f24175d07a87b04d0bd). It combines the scoped changes with main [255e1683](https://github.com/NVIDIA/OpenShell/commit/255e1683ebef94ea131493af7ca57c7c31a37f97), including the three additional workflow implementations above. Use this branch to review the complete development source.
+As checked on November 13, 2026, the ten required contract PRs remain open:
+`#4806`, `#4791`, `#3844`, and `#5115` through `#5121`. Their frozen-policy
+(`#4735`) and typed-resource (`#3012`) prerequisites also remain open.
+Dependency PRs `#5122`, `#5123`, `#4924`, `#5026` and `#5030`, the Completed-stop
+fix `#4873`, and stopped-watch fix `#5204` are merged. The parent
+[#5114](https://github.com/NVIDIA/OpenShell/issues/5114) remains open. These
+states do not establish a qualified replacement source for this driver.
 
-The PR-head records below describe that dated integration snapshot. Use #5114 and its linked PRs for live adoption status. PR #5118 follows #4791, PR #5121 follows [#4735](https://github.com/NVIDIA/OpenShell/pull/4735), and PR #5116 and #5120 share the stopped-sandbox lifecycle fix. Other scoped PRs target `main`. The separate #4145/#4359 stack still needs its owner's latest-main update.
+The separately reviewed future-contract integration was recorded on 2026-11-03
+at [0cd51131](https://github.com/NVIDIA/OpenShell/commit/0cd511316bc023db2aba0f24175d07a87b04d0bd),
+on `integration/native-contracts-20261103/shiju-nv`. It combines the scoped
+changes with main [255e1683](https://github.com/NVIDIA/OpenShell/commit/255e1683ebef94ea131493af7ca57c7c31a37f97),
+including the additional workflow implementations above. This is a dated
+integration snapshot, not the installed Alpha8 source or current upstream main.
+
+The PR-head records in the JSON retain that dated snapshot. Use #5114 and its linked PRs for live adoption status. PR #5118 follows #4791, PR #5121 follows [#4735](https://github.com/NVIDIA/OpenShell/pull/4735), and PR #5116 and #5120 share the stopped-sandbox lifecycle fix. Other scoped PRs target OpenShell `main`; AppSandbox changes land on this repository's `v1alpha1`. The separate #4145/#4359 stack is historical context and needs a fresh state check before adoption.
 
 The matching [qualification revision c31e56ee](https://github.com/NVIDIA/OpenShell/commit/c31e56eee01c0037dce1b47aa76fb68436e958c8) passed [Branch Checks](https://github.com/NVIDIA/OpenShell/actions/runs/41648227509) and [Core E2E](https://github.com/NVIDIA/OpenShell/actions/runs/41648236130). Driver adoption still requires adaptation and installed lifecycle qualification. Earlier check results in the ledger apply to their recorded revisions. Install [Alpha8](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.8) with its matched tools for the current installation.
 
@@ -81,4 +98,7 @@ The public API additions target the next minor OpenShell release. Maintainers mu
 5. Build the driver, CLI and gateway from the same source and run installed lifecycle/parity qualification. Recheck archive version fallback when adopting PR #3844, then publish the pin and backport reduction together.
 6. Once every required contract is upstream and validated, remove the remaining patches and derived-tree preparation path.
 
-The driver pin and first four patch files remain unchanged. The fifth patch carries the additional dependency updates for Alpha.3. The driver still requires these backported APIs and launch guarantees, so retain them until the replacement source passes adoption checks.
+The pristine pin and all eight Alpha8 patch files remain unchanged by the
+post-Alpha8 driver fix. Keep the backported APIs and launch guarantees until a
+replacement source passes the adoption checks above. Do not drop a patch solely
+because its upstream PR merged.

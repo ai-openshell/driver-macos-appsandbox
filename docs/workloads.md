@@ -25,7 +25,7 @@ interactive terminal and makes its allowed REST path visible in `openshell term`
 
 - `HOME` is the account's app container, `.../Library/Containers/com.nvidia.openshell.appsandbox.runner/Data`. The workload can write there.
 - Writes to `/tmp` and `/private/tmp` are denied. Use `$TMPDIR`, which points into the container.
-- The operator's home isn't readable. Some system files, such as `/etc/hosts`, are readable; others, such as `/etc/profile`, aren't.
+- The operator's home isn't readable. System-file access depends on both App Sandbox and the signed filesystem policy; narrow policies can deny `/etc/hosts` too. `/etc/profile` remains unavailable to login shells.
 - Upload and download use the stock CLI. The signed bundle supplies `realpath -e -- PATH`, which resolves existing paths and symlinks for the CLI's workspace escape check.
 - SFTP runs a bundled server inside the same App Sandbox through the signed runner. `/` is the app container, and file and directory handles are rooted there. Parent traversal and symlink traversal are rejected, including directory symlinks; listing, creating and reading symlinks is supported. Handles and packet sizes are bounded. Modern `scp` can use this SFTP subsystem. Editor remotes may still require networking, executable downloads or raw terminals, subject to the native network and toolchain limits below.
 
@@ -42,6 +42,8 @@ openshell --gateway appsandbox sandbox exec demo -- clang -c hello.c -o hello.o
 ```
 
 If the tools are missing or fail the check, `PATH` is `/usr/bin:/bin:/usr/sbin:/sbin` and these commands fail as above; the helper log names the path that failed. See [workload environment](request-profile.md#workload-environment). Newly linked programs run under the same inherited App Sandbox.
+With a narrow filesystem policy, the tool executables and SDK also need admitted
+read grants. A `PATH` entry alone does not grant access to those files.
 
 ## Network and ports
 
@@ -50,10 +52,19 @@ instead of an `access` preset. Apply the same restrictions to attached provider
 profiles, because their endpoints also contribute grants to the effective policy.
 `policy get NAME --full -o json` includes both layers.
 
+`allowed_ips` is a destination-address control, separate from REST method/path
+and MCP tool rules. A host resolving to a private address needs the explicit
+exception permitted by the matched proxy; that exception does not skip its
+application rules. Loopback and link-local destinations remain blocked. In
+`openshell --gateway appsandbox term`, inspect the selected sandbox's full rule,
+not only its IP list. The [Pi example](../examples/pi/README.md#inspect-the-policy-and-reconnect)
+shows the explicit `POST /v1/responses` rule.
+
 The shared supervisor also supports `protocol: mcp`, with JSON-RPC method rules
 and `params.name` matching for tool calls. The native driver uses that same
 proxy and requires clients to honor it. The Pi example exercises REST inference;
 it does not attach or qualify an MCP client/server combination.
+A small MCP example is [planned](roadmap.md#next-work-in-order).
 
 `appsandbox:native` with initial network rules publishes authenticated HTTP(S)/CONNECT proxy variables and a public CA bundle. OpenShell policy, TLS inspection and credential rewriting apply in the supervisor. Prepared provider placeholders and provider files are published safely for new commands. Applications must honor an explicit proxy; direct TCP, UDP and DNS remain denied.
 

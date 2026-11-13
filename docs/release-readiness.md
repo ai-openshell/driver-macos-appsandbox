@@ -2,66 +2,77 @@
 
 # Release readiness
 
-Alpha8 adds native Pi/C examples, read-only operator diagnostics, narrower
-filesystem read policies and OpenShell's stopped-watch revalidation backport.
-It remains an experimental prerelease. The changed runtime was installed and
-qualified on macOS 26.7.2 (25G332), with a passing targeted narrow-policy
-lifecycle and account/process cleanup. See [validation scope](parity.md#validation)
-for source identities; local runtime results do not establish tagged archive
-provenance. Release assets carry the exact build identities and any installed
-release receipt.
-
-The preceding published installation is
-[Alpha7](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.7),
-an experimental prerelease. Its exact tagged bundle passed installed acceptance
-on one physical Apple silicon Mac running macOS 26.7.1 (25G241). This supports
-developer evaluation on that tested configuration. Production, multi-tenant use
-and complete Linux-driver parity are not claimed. Repository visibility is a
-separate publication decision.
+[Alpha8](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.8)
+is the published experimental prerelease. Its exact tagged bundle was installed
+and qualified on one Apple silicon Mac running macOS 26.7.2 (25G332). This
+supports developer evaluation within the [recorded scope](parity.md#published-alpha8).
+The [roadmap](roadmap.md) records the next work and deferred scope.
 
 ## Published evidence
 
-Alpha7 passed archive and installer provenance, checksums, upgrade preservation,
-host qualification, two create/exec/stop/start/exec/delete repetitions and
-account/process cleanup. Extended parity covered terminals, environment,
-upload/download, SFTP/SCP, generated programs, native C compilation, HTTPS
-allow/deny behavior, direct-network refusal and sampled CPU/RSS active/idle
-controls. Terminal checks cover Stop from Completed and failed main without
-replay, followed by an explicit fresh Start with the retained account and data.
-See [validation identities and receipts](parity.md#validation).
-
-Alpha7 rejects unsupported filesystem envelopes before account allocation and
-refuses incomplete or ambiguous socket-owner evidence. Its matched gateway
-fixes CLI Stop from Completed. The binary-equivalent review runtime passed
-gateway/driver restart without replay, helper restart and actual reboot recovery,
-opted-in host paths and service forwarding, and Codex 0.156.1 mock/live tool
-loops. Release evidence distinguishes these review runs from exact tagged-bundle
-acceptance. Long-lived provider renewal remains unqualified.
-
-## Release evidence
-
-Alpha7 includes a terminal-workload Stop backport and a helper-owned lifetime
-declaration, plus coding-agent, recovery and host-resource acceptance harnesses.
-The release assets retain exact tagged-bundle acceptance and a validation
-summary that binds supplemental review receipts to matching runtime hashes.
-Review artifacts do not replace tagged archive provenance or final installed
-acceptance. Alpha6 was a review candidate and was not published.
-
-The [development guide](development.md#installed-validation) describes the
-checks. Keep host-specific receipts, privileged logs and working qualification
-notes outside the source checkout. A prepared action, skipped job or source
-unit test is not a passing installed scenario.
-
-## Publication gates and remaining limits
-
-| Area | Requirement |
+| Identity | Alpha8 |
 |---|---|
-| Exact release acceptance | Run formatting, strict Clippy, rootless tests, dependency audit and packaging checks; build and attest the complete bundle; upgrade without discarding state; qualify the exact helper; run the applicable installed scenarios and verify cleanup. |
-| Workload compatibility | Qualify the actual client version and provider flow. Codex 0.166.0 has a macOS managed-preference failure; older-version results do not qualify it. See [Codex with OpenAI](workloads.md#codex-with-openai). |
-| Additional hosts | Current installed coverage is one physical Mac. Add SIP-enabled physical hosts before claiming more builds. Hosted no-SIP checks do not substitute. |
-| Independent security review | No independent review has taken place. Review the root/FDA helper, credential boundaries, private SBPL, cleanup/generation fences and accepted limitations. |
-| Developer ID and notarization | Current bundles are ad hoc signed. A Developer ID build needs Apple acceptance of the private entitlement and fresh installed qualification under hardened runtime. |
-| Upstream adoption | Retain matched tools and tracked backports until a replacement OpenShell source is adapted and qualified. Existing work is coordinated by [OpenShell #5114](https://github.com/NVIDIA/OpenShell/issues/5114); see [adoption status](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md#adoption-status). |
-| Filesystem envelope | Alpha8 admits narrower reads with signed kernel and installed lifecycle coverage, retaining fixed runtime prerequisites and the writable-container launch proof. Alpha7 requires root-read. Use the matching updated artifacts for the new admission path. |
-| Host attachments | Use an explicit matching opt-in configuration for host mappings and services; restore normal gates only after attached resources are cleaned. |
-| Account capacity | Every admitted create permanently consumes one of 1,000 UIDs. Safe recycling requires a separate reviewed design; retain [the capacity and reset limits](operations.md#account-lifetime-limit). |
+| Driver commit | `c9440bb22578798a77f47613ad7efa3bb95a3426` |
+| Matched OpenShell | `a5809e004891d5dc2ef09d5d43e1dfcb0725adf9`, eight patches |
+| Installation manifest SHA-256 | `83a57fcb5ecbf6ef11ca7e208e73e39a84850e275235df5548a4c724f71351a4` |
+| Compiled minimum / bundled Z3 | macOS 15.0 / Z3 5.3.3.0 |
+
+[Source CI](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43286173044)
+and the [tagged release build](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43288255060)
+passed. Downloaded archive, installer and FDA-profile checksums/provenance were
+verified against the exact tag and release workflow.
+
+The installed bundle passed host qualification, one lifecycle repetition,
+terminal Stop/Start from successful and failed main without replay,
+transfer/network parity and account/process cleanup. A separate narrow-policy
+check passed workspace access, denial of `/etc/hosts`, retained UID/data across
+restart and cleanup. Existing sandboxes, credentials and Pi sessions were
+preserved. The release includes the exact
+[installed acceptance](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.8/installed-acceptance-v0.1.0-alpha.8.json)
+and [narrow-policy result](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.8/manual-narrow-check-v0.1.0-alpha.8.json).
+
+Alpha8 ships the Pi/C examples, read-only operator status, narrow read policies,
+stopped-watch revalidation and dependency fixes. It did not repeat a Pi model
+task, Codex, toolchain/budget, service-recovery or host-attachment qualification.
+Those older results retain their [historical release scope](parity.md#published-alpha7).
+Alpha6 was a review candidate and was not published.
+
+## Unreleased source
+
+The supervisor read-grant removal is on `v1alpha1` at
+[165d915a](https://github.com/ai-openshell/driver-macos-appsandbox/commit/165d915a0d5ef09ec0b963a9012e4a36d21b333d).
+Root verifies the installed binary; launch proof v2 binds its protected path,
+and the runner authenticates the kernel-reported path without opening the file.
+Workload reads/execs are denied, including under broad policies. Retained Alpha8
+policies remain admissible and keep their legacy write envelope.
+
+Independent change review and [source CI](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43304126979)
+passed, including signed policy tests and the installation build. This change
+has not passed installed qualification or been included in a published bundle.
+It still uses Alpha8's matched OpenShell source and eight patches.
+
+## Next prerelease
+
+Use the existing [release workflow](development.md#releases): build the complete
+matched bundle, verify checksums and tag-bound attestations, then install and
+qualify the exact helper through the normal state-preserving upgrade. Run the
+existing installed lifecycle checks for the changed launch contract and verify
+cleanup. Reuse passing checks while their inputs are unchanged; do not add a
+new acceptance framework.
+
+Host receipts and privileged logs stay outside the source checkout. A prepared
+action, skipped job or source test does not establish an installed result.
+Recurring Pi acceptance, credential-renewal checks and additional physical Macs
+are deferred in the roadmap and are not next-release gates.
+
+## Remaining limits
+
+| Area | Current limit or future work |
+|---|---|
+| Workload compatibility | Results apply to the recorded client/provider versions. Codex 0.166.0 failed macOS managed-preference synchronization in its recorded checks; no newer-client result is claimed. |
+| Host coverage | One physical Mac across the recorded OS builds. Hosted no-SIP checks do not establish installed lifecycle coverage. Additional physical coverage is deferred. |
+| Independent product security review | Not completed. Internal change review does not qualify production or multi-tenant trust claims. |
+| Developer ID/notarization | Bundles remain ad hoc signed. Private-entitlement acceptance and hardened-runtime behavior need evaluation before changing signing. |
+| Upstream adoption | Keep matched tools and eight patches until the required contracts are adopted and validated; see [OpenShell #5114](https://github.com/NVIDIA/OpenShell/issues/5114) and [adoption status](../patches/OpenShell/README.md#adoption-status). |
+| Host attachments | Host mappings/services need the documented explicit opt-in configuration; their older checks were not rerun for Alpha8. |
+| Account capacity | Every admitted create permanently consumes one of 1,000 UIDs. Safe recycling needs a separate design; see [account lifetime](operations.md#account-lifetime-limit). |

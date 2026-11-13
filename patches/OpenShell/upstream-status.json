@@ -1108,20 +1108,20 @@
   "publication_verified_at": "2026-11-02T17:44:16.261246+00:00",
   "current_compatible_source": {
     "repository": "NVIDIA/OpenShell",
-    "branch": "integration/appsandbox-alpha6/shiju-nv",
-    "head": "39d52ab7804be50652f84e833fe311e1fe21ab54",
-    "tree": "3b58572012b2d60abd228f0b4939db6448e89fac",
-    "url": "https://github.com/NVIDIA/OpenShell/commit/39d52ab7804be50652f84e833fe311e1fe21ab54",
+    "branch": "integration/appsandbox-alpha8/shiju-nv",
+    "head": "a5809e004891d5dc2ef09d5d43e1dfcb0725adf9",
+    "tree": "631db8eb6eed68e7c8131a04f324766dcc6c06bc",
+    "url": "https://github.com/NVIDIA/OpenShell/commit/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9",
     "base_commit": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
-    "selected_archive_inventory_sha256": "cbed4618b61de39c2ff1c4261945e30748c30099127ea9fd0ce24d7213556f94",
+    "selected_archive_inventory_sha256": "fdf40cd0fea4e28c0b493d6f0ea27b58fb095d55d2a46bc287bd96b3bebefa45",
     "signature_verified": true,
     "remote_exact_head_verified": true,
     "driver_pin_advanced": false,
     "future_c92_contract_integration_drop_in_compatible": false,
     "contains_all_tracked_patches": true,
     "dco_verified": true,
-    "previous_head": "95351a9c153c66936d3d0877b90151e3bca1776d",
-    "patch_count": 6,
+    "previous_head": "39d52ab7804be50652f84e833fe311e1fe21ab54",
+    "patch_count": 8,
     "selected_archive_paths": [
       "Cargo.toml",
       "Cargo.lock",
@@ -1142,7 +1142,7 @@
       "tests/suites/features/Cargo.lock",
       "tests/tmachine/Cargo.lock"
     ],
-    "ancillary_scope_note": "The complete source includes the updated dependency policy and eight nested workspace locks outside the selected binary archive; 0005 contains only selected production-source changes.",
+    "ancillary_scope_note": "The complete compatible source includes the dependency-audit policy and nested workspace lockfiles. Eight patches reproduce the selected production source.",
     "source_selection_and_pristine_digest_changed": false
   },
   "shared_lifecycle_fix": {
@@ -1530,6 +1530,83 @@
       "patch": "0007-stopped-watch-revalidation.patch",
       "adaptation": "Retain async boxing required by the matched source; includes upstream regression tests"
     },
-    "scope": "Dated historical records below retain their original scope. Published tags and attested source manifests identify released binaries."
+    "scope": "source_status and current_compatible_source identify the current selection. Other dated records retain their original scope, including alpha7_compatible_source. Published tags and attested manifests identify released binaries.",
+    "status_as_of": "2026-11-13",
+    "published_driver_commit": "c9440bb22578798a77f47613ad7efa3bb95a3426",
+    "published_installed_acceptance": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.8/installed-acceptance-v0.1.0-alpha.8.json",
+    "published_narrow_policy_result": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.8/manual-narrow-check-v0.1.0-alpha.8.json",
+    "published_installation_manifest_sha256": "83a57fcb5ecbf6ef11ca7e208e73e39a84850e275235df5548a4c724f71351a4",
+    "published_installed_scope": "Exact tagged Alpha8 bundle passed qualification, one lifecycle repetition, terminal Stop/Start, transfer/network parity and cleanup on one Apple silicon Mac, macOS 26.7.2 (25G332). Separate narrow-policy result passed on the same bundle. No repeated Pi model task or supplemental Codex/toolchain/budget/recovery/host-attachment qualification.",
+    "unreleased_supervisor_access_fix": {
+      "head": "165d915a0d5ef09ec0b963a9012e4a36d21b333d",
+      "commits": [
+        "4db2c1b8a7dad820adbdaa38e1065d7648a5a0ed",
+        "165d915a0d5ef09ec0b963a9012e4a36d21b333d"
+      ],
+      "issue": "https://github.com/ai-openshell/driver-macos-appsandbox/issues/2",
+      "source_ci": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43304126979",
+      "source_ci_result": "success",
+      "launch_proof_version": 2,
+      "installed_qualification": "pending",
+      "publication": "not released",
+      "compatibility_source_changed": false
+    },
+    "upstream_adoption_checked_on": "2026-11-13",
+    "open_contract_prs": [
+      4806,
+      4791,
+      3844,
+      5115,
+      5116,
+      5117,
+      5118,
+      5119,
+      5120,
+      5121
+    ],
+    "open_prerequisites": [
+      4735,
+      3012
+    ],
+    "roadmap": "../../docs/roadmap.md"
+  },
+  "alpha7_compatible_source": {
+    "repository": "NVIDIA/OpenShell",
+    "branch": "integration/appsandbox-alpha6/shiju-nv",
+    "head": "39d52ab7804be50652f84e833fe311e1fe21ab54",
+    "tree": "3b58572012b2d60abd228f0b4939db6448e89fac",
+    "url": "https://github.com/NVIDIA/OpenShell/commit/39d52ab7804be50652f84e833fe311e1fe21ab54",
+    "base_commit": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
+    "selected_archive_inventory_sha256": "cbed4618b61de39c2ff1c4261945e30748c30099127ea9fd0ce24d7213556f94",
+    "signature_verified": true,
+    "remote_exact_head_verified": true,
+    "driver_pin_advanced": false,
+    "future_c92_contract_integration_drop_in_compatible": false,
+    "contains_all_tracked_patches": true,
+    "dco_verified": true,
+    "previous_head": "95351a9c153c66936d3d0877b90151e3bca1776d",
+    "patch_count": 6,
+    "selected_archive_paths": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "rust-toolchain.toml",
+      "LICENSE",
+      "crates",
+      "proto",
+      "scripts"
+    ],
+    "complete_source_ancillary_changes": [
+      "deny.toml",
+      "e2e/rust/Cargo.lock",
+      "examples/governance-interceptor/Cargo.lock",
+      "examples/isolation-backend-v8/Cargo.lock",
+      "examples/supervisor-middleware-content-guard/Cargo.lock",
+      "tests/suites/conformance/Cargo.lock",
+      "tests/suites/drivers/Cargo.lock",
+      "tests/suites/features/Cargo.lock",
+      "tests/tmachine/Cargo.lock"
+    ],
+    "ancillary_scope_note": "The complete source includes the updated dependency policy and eight nested workspace locks outside the selected binary archive; 0005 contains only selected production-source changes.",
+    "source_selection_and_pristine_digest_changed": false
   }
 }

@@ -12,6 +12,11 @@ Use the published binary bundle for installation. Read the
 Use the release named by that guide; prereleases may not appear in GitHub's
 `latest` endpoint. No Rust, uv, Homebrew or OpenShell source build is needed.
 
+The published bundle is Alpha8. The supervisor read-grant removal is source
+work after that tag and has not passed installed qualification. Consult the
+[roadmap](../../../docs/roadmap.md) before treating a development feature as
+released. Follow its deferred scope when selecting further validation.
+
 ## Choose the installation path
 
 Check the host architecture and macOS version, the installed helper at

@@ -7,8 +7,11 @@ a gateway-held model credential. Keep the sandbox running so you can inspect
 its policy in `openshell term` and attach to the same Pi terminal later.
 
 Use the matched CLI from your verified driver bundle. Pi 1.5.0's standalone
-macOS arm64 binary completed a real Responses tool/edit/test task on Alpha7,
-on macOS 26.7.2 (25G332). Other clients and provider flows need their own working
+macOS arm64 binary completed a real Responses tool/edit/test task on the
+pre-Alpha8 runtime, on macOS 26.7.2 (25G332). The tagged Alpha8 upgrade preserved
+its running process, files and sessions without repeating that model task;
+see [recorded validation](../../docs/parity.md#published-alpha8).
+Other clients and provider flows need their own working
 configuration. This example needs an authorized OpenAI Responses-compatible
 service and an API key for it.
 
@@ -97,6 +100,18 @@ Use `$TMPDIR` for scratch files; App Sandbox denies `/tmp` writes.
 In the TUI, select `pi-example` and press Enter. The generated provider rule
 should show `Allow: POST /v1/responses` without an access preset. Ctrl-P then
 Ctrl-Q detaches from Pi while leaving it running.
+
+An `allowed_ips` row controls destination addresses; it does not replace the
+REST rule. Private DNS answers need explicit exceptions, while the proxy still
+checks the hostname, port, binary identity and allowed method/path. Loopback and
+link-local targets stay blocked. A private IP does not mean the workload can
+connect to it directly: its sockets are restricted to the mediated proxy.
+
+Alpha8 includes a supervisor executable read prerequisite for launch
+authentication. [Post-Alpha8 source](../../docs/request-profile.md) removes it
+and adds a mandatory denial; an old stored entry can remain visible but is
+inert after installing that matching runtime. This example does not exercise
+MCP; see [planned work](../../docs/roadmap.md#next-work-in-order).
 
 The explicit path was exercised with a successful Pi inference request and a
 403 policy denial for `/blocked-policy-check/responses` on the same host.

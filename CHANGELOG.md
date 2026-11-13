@@ -2,7 +2,13 @@
 
 # Changelog
 
-This file records notable changes for each release. Release tags are `v<version>`, matching `version` in `Cargo.toml`. `UPSTREAM_REVISION` records the pristine OpenShell base; each bundle's `source-manifest.json` records the exact compatible source and tracked patches.
+This file records changes for each release. Release tags are `v<version>`, matching `version` in `Cargo.toml`. `UPSTREAM_REVISION` records the pristine OpenShell base; each bundle's `source-manifest.json` records the exact compatible source and tracked patches. See the [roadmap](docs/roadmap.md) for priorities.
+
+## Unreleased
+
+- Remove the supervisor executable from runtime read prerequisites. Root-issued launch proof v2 binds its protected path; the runner checks the kernel-reported path without reading the file. Workload reads and execution of the supervisor are denied even under broad policies.
+- Keep retained Alpha8 policies admissible without widening their legacy write envelope. Preserve launch authority, process identity, ancestry and self/inherit hash checks.
+- Record the published Alpha8 bundle's exact installed results and separate them from source-only changes. Add the current roadmap and operator guidance for gateway connection errors and IP versus REST/MCP rules.
 
 ## 0.1.0-alpha.8 (2026-11-13)
 
@@ -12,6 +18,7 @@ This file records notable changes for each release. Release tags are `v<version>
 - Backport OpenShell #5204's stopped-state watch revalidation and its regression tests to the matched source, retaining the existing asynchronous compatibility adaptation.
 - Fix newly published DNS, extended-attribute and bundled SQLite advisories with Hickory 0.26.2, rustix 1.1.6 and SQLite 3.54.1. Retain SQLx 0.9.0 Rust source with a local SQLite binding manifest adjustment.
 - Correct the published Alpha7 source references in the patch documentation.
+- Publish and install the exact tagged bundle on macOS 26.7.2 (25G332). Qualification, one lifecycle repetition, successful/failed-main terminal Stop/Start, transfer/network parity and cleanup passed. The separate narrow-policy check passed on that same bundle; see [published Alpha8 validation](docs/parity.md#published-alpha8).
 
 ## 0.1.0-alpha.7 (2026-11-04)
 
@@ -34,6 +41,8 @@ This file records notable changes for each release. Release tags are `v<version>
 ## Initial alpha implementation
 
 The following summarizes the initial implementation carried by the alpha series.
+Its validation notes retain that original scope; current coverage is in the
+[parity record](docs/parity.md#validation), with priorities in the roadmap.
 The pristine OpenShell base is `1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97`,
 with tracked compatibility patches. Users install the complete matched bundle;
 source builds use that release's derived source.

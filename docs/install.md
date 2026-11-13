@@ -3,8 +3,9 @@
 # Installation details
 
 This page explains the published-bundle [quick start](../README.md#quick-start).
-Use the release named there and its complete matched tools. Development builds
-have their own [build and validation workflow](development.md).
+Use Alpha8, the release named there, and its complete matched tools. Development
+builds have their own [build and validation workflow](development.md); the
+[roadmap](roadmap.md) identifies source-only changes awaiting a release.
 
 ## Get the published bundle
 

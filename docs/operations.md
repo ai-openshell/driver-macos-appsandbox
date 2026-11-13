@@ -15,15 +15,35 @@ The commands here use `$stage` as set in [quick start step 3](../README.md#3-ins
 
 When a service starts, its log moves to `.1` if it's over 10 MiB. Each component logs timed steps with `elapsed_ms`; see [Performance](#performance).
 
-## Host qualification
+## Operator status
 
-The development setup script includes `scripts/setup-operator.sh status`, which
+Alpha8 includes `scripts/setup-operator.sh status`, which
 reads the running driver/gateway paths, compares the helper manifest with the
 matched CLI bundle, and lists sandboxes. It does not restart services or run
 qualification. With the updated helper, it also reports the last qualification
 result and remaining dedicated-account capacity. Older helpers report those
 fields as unavailable. A recorded pass does not replace launch-time host checks.
 Use `--cli-bin /path/to/bundle/bin/openshell` to select the matched CLI explicitly.
+
+## Gateway connection failures
+
+For a transport error or connection refusal, inspect the selected gateway and
+operator services before changing sandbox policy. From the verified bundle:
+
+```bash
+./scripts/setup-operator.sh status --cli-bin "$PWD/bin/openshell"
+./bin/openshell gateway list
+./bin/openshell --gateway appsandbox status
+```
+
+`gateway list` reads saved endpoints without a live connection. A TCP refusal
+happens before TLS authentication and policy evaluation; it can occur during
+an upgrade while the gateway is stopped. Check the actual registered endpoint
+and the gateway log. Keep `--gateway appsandbox` explicit when another gateway
+is the CLI default. The CLI still reports a terse transport chain;
+[improved gateway context](roadmap.md#next-work-in-order) is planned.
+
+## Host qualification
 
 The helper runs the full assurance suite once per host in a reserved account, `host-qualification`, and writes the record. The suite covers signatures, Unix socket, Mach and LaunchServices trials, and a root cleanup rehearsal. Qualification requires SIP, a sealed system volume, Full Disk Access for the helper, the helper running as the LaunchDaemon, and an Apple silicon Mac whose required probes pass. There's no override.
 
@@ -145,6 +165,12 @@ Download and verify the new complete bundle as in [quick start step 1](../README
 `upgrade` and `uninstall` stop the LaunchDaemon, then wait up to 20 s for every installed `appsandbox-helper` process to exit. A helper stopped during qualification can leave the cleanup rehearsal's canary running as the host-qualification account, and the canary ignores SIGTERM by design. If such canaries are the only processes left, the script kills them with SIGKILL and prints each one. Otherwise it lists the remaining processes with their PIDs, UIDs and commands and stops before changing anything, with the helper service stopped. End those processes and run the command again, or restart the installed helper with `sudo launchctl bootstrap system /Library/LaunchDaemons/com.nvidia.openshell.appsandbox.plist`. To avoid interrupting a qualification, run `appsandbox-helper qualify` before upgrading a helper that has just started; it waits for the running qualification.
 
 A driver must not be older than its helper. This release writes helper leases and driver records in format v2. A binary that finds a newer format than it reads refuses to start and names the file.
+
+Post-Alpha8 source changes the separate internal launch proof to v2. Upgrade
+the complete matching helper/runtime together; this proof version is distinct
+from persisted record formats. Old Alpha8 supervisor read entries remain
+admissible but cannot override the new generated denial. The published Alpha8
+bundle still uses the earlier behavior; see [request admission](request-profile.md).
 
 The helper reads the previous native profile identity in retained leases only as recovery evidence. It preserves account IDs, generations and the original descriptor; it never treats that identity as the current signed profile. Recovery cleans the old generation and a subsequent launch requires a newly qualified current profile. Do not remove retained leases to work around an upgrade error: they reserve UIDs and record cleanup authority.
 

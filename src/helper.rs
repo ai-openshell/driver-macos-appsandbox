@@ -3538,14 +3538,32 @@ fn require_launch_daemon(uid: u32, parent: i32) -> Result<(), Status> {
     Ok(())
 }
 
-/// Require `diskutil info -plist /` to report a sealed snapshot root volume.
-fn require_sealed_volume(plist: &[u8]) -> Result<(), Status> {
-    let value = plist::Value::from_reader_xml(plist)
-        .map_err(|_| Status::failed_precondition("cannot read the root volume description"))?;
-    let info = value.as_dictionary();
-    let sealed = info.and_then(|info| info.get("Sealed")?.as_string()) == Some("Yes");
-    let snapshot = info.and_then(|info| info.get("APFSSnapshot")?.as_boolean()) == Some(true);
-    if !sealed || !snapshot {
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct RootVolumeAttributes {
+    length: u32,
+    capabilities: libc::vol_capabilities_attr_t,
+}
+
+#[cfg(target_os = "macos")]
+fn validate_sealed_volume(
+    filesystem: &libc::statfs,
+    attributes: &RootVolumeAttributes,
+) -> Result<(), Status> {
+    let required_flags = (libc::MNT_ROOTFS | libc::MNT_SNAPSHOT | libc::MNT_RDONLY) as u32;
+    let format = libc::VOL_CAPABILITIES_FORMAT;
+    if !filesystem
+        .f_fstypename
+        .starts_with(&b"apfs\0".map(|byte| byte as libc::c_char))
+        || !filesystem
+            .f_mntonname
+            .starts_with(&[b'/' as libc::c_char, 0])
+        || filesystem.f_flags & required_flags != required_flags
+        || attributes.length as usize != std::mem::size_of::<RootVolumeAttributes>()
+        || attributes.capabilities.valid[format] & libc::VOL_CAP_FMT_SEALED == 0
+        || attributes.capabilities.capabilities[format] & libc::VOL_CAP_FMT_SEALED == 0
+    {
         return Err(Status::failed_precondition(
             "the root volume is not a sealed system snapshot",
         ));
@@ -3553,11 +3571,78 @@ fn require_sealed_volume(plist: &[u8]) -> Result<(), Status> {
     Ok(())
 }
 
+/// Inspect the mounted root itself, rather than diskutil's parent-volume summary.
+fn require_sealed_volume() -> Result<(), Status> {
+    #[cfg(target_os = "macos")]
+    {
+        let root = File::open("/").map_err(|error| {
+            Status::failed_precondition(format!("cannot open the root volume: {error}"))
+        })?;
+        // SAFETY: statfs contains only integer fields and arrays; zero is valid.
+        let mut filesystem = unsafe { std::mem::zeroed::<libc::statfs>() };
+        // SAFETY: the root descriptor stays open and filesystem is writable statfs storage.
+        if unsafe { libc::fstatfs(root.as_raw_fd(), &mut filesystem) } != 0 {
+            return Err(Status::failed_precondition(format!(
+                "cannot inspect the root volume mount: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let mut requested = libc::attrlist {
+            bitmapcount: libc::ATTR_BIT_MAP_COUNT,
+            reserved: 0,
+            commonattr: 0,
+            volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_CAPABILITIES,
+            dirattr: 0,
+            fileattr: 0,
+            forkattr: 0,
+        };
+        let mut attributes = RootVolumeAttributes {
+            length: 0,
+            capabilities: libc::vol_capabilities_attr_t {
+                capabilities: [0; 4],
+                valid: [0; 4],
+            },
+        };
+        // SAFETY: both queries use the same live root descriptor. The repr(C)
+        // buffer matches the length plus sole requested volume-capabilities record.
+        if unsafe {
+            libc::fgetattrlist(
+                root.as_raw_fd(),
+                std::ptr::from_mut(&mut requested).cast(),
+                std::ptr::from_mut(&mut attributes).cast(),
+                std::mem::size_of::<RootVolumeAttributes>(),
+                0,
+            )
+        } != 0
+        {
+            return Err(Status::failed_precondition(format!(
+                "cannot inspect the root volume capabilities: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        validate_sealed_volume(&filesystem, &attributes)
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err(Status::failed_precondition(
+        "sealed root volume inspection requires macOS",
+    ))
+}
+
 /// Require full System Integrity Protection, not a custom configuration.
 fn require_sip(status: &[u8]) -> Result<(), Status> {
     if status != b"System Integrity Protection status: enabled.\n" {
         return Err(Status::failed_precondition(
             "System Integrity Protection is not fully enabled",
+        ));
+    }
+    Ok(())
+}
+
+/// Require the boot policy that admits only sealed system snapshots.
+fn require_authenticated_root(status: &[u8]) -> Result<(), Status> {
+    if status != b"Authenticated Root status: enabled\n" {
+        return Err(Status::failed_precondition(
+            "Authenticated Root is not enabled",
         ));
     }
     Ok(())
@@ -3591,11 +3676,12 @@ fn check_host_preconditions(inputs: &QualificationInputs) -> Result<(), Status> 
         .map_err(|error| Status::failed_precondition(error.to_string()))?;
     // SAFETY: getuid and getppid have no arguments or side effects.
     require_launch_daemon(unsafe { libc::getuid() }, unsafe { libc::getppid() })?;
-    require_sealed_volume(&fixed_command(
-        "/usr/sbin/diskutil",
-        &["info".into(), "-plist".into(), "/".into()],
-    )?)?;
     require_sip(&fixed_command("/usr/bin/csrutil", &["status".into()])?)?;
+    require_authenticated_root(&fixed_command(
+        "/usr/bin/csrutil",
+        &["authenticated-root".into(), "status".into()],
+    )?)?;
+    require_sealed_volume()?;
     require_full_disk_access()
 }
 
@@ -8691,32 +8777,54 @@ mod tests {
 
     #[test]
     fn host_preconditions_require_sealed_snapshot_and_full_sip() {
-        let volume = |sealed: &str, snapshot: &str| {
-            format!(
-                r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>APFSSnapshot</key>{snapshot}
-<key>Sealed</key>{sealed}
-<key>VolumeName</key><string>Macintosh HD</string>
-</dict></plist>
-"#
-            )
-        };
-        assert!(
-            require_sealed_volume(volume("<string>Yes</string>", "<true/>").as_bytes()).is_ok()
-        );
-        for (sealed, snapshot) in [
-            ("<string>No</string>", "<true/>"),
-            ("<string>Broken</string>", "<true/>"),
-            ("<true/>", "<true/>"),
-            ("<string>Yes</string>", "<false/>"),
-            ("<string>Yes</string>", "<string>Yes</string>"),
-        ] {
-            assert!(require_sealed_volume(volume(sealed, snapshot).as_bytes()).is_err());
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(std::mem::size_of::<RootVolumeAttributes>(), 36);
+            // SAFETY: statfs contains only integer fields and arrays; zero is valid.
+            let mut filesystem = unsafe { std::mem::zeroed::<libc::statfs>() };
+            filesystem.f_fstypename[..5]
+                .copy_from_slice(&b"apfs\0".map(|byte| byte as libc::c_char));
+            filesystem.f_mntonname[0] = b'/' as libc::c_char;
+            filesystem.f_flags = (libc::MNT_ROOTFS | libc::MNT_SNAPSHOT | libc::MNT_RDONLY) as u32;
+            let format = libc::VOL_CAPABILITIES_FORMAT;
+            let mut attributes = RootVolumeAttributes {
+                length: std::mem::size_of::<RootVolumeAttributes>() as u32,
+                capabilities: libc::vol_capabilities_attr_t {
+                    capabilities: [0; 4],
+                    valid: [0; 4],
+                },
+            };
+            attributes.capabilities.capabilities[format] = libc::VOL_CAP_FMT_SEALED;
+            attributes.capabilities.valid[format] = libc::VOL_CAP_FMT_SEALED;
+            assert!(validate_sealed_volume(&filesystem, &attributes).is_ok());
+
+            for missing in [libc::MNT_ROOTFS, libc::MNT_SNAPSHOT, libc::MNT_RDONLY] {
+                let mut invalid = filesystem;
+                invalid.f_flags &= !(missing as u32);
+                assert!(validate_sealed_volume(&invalid, &attributes).is_err());
+            }
+            let mut wrong_type = filesystem;
+            wrong_type.f_fstypename[0] = b'h' as libc::c_char;
+            assert!(validate_sealed_volume(&wrong_type, &attributes).is_err());
+            let mut wrong_mount = filesystem;
+            wrong_mount.f_mntonname[1] = b'x' as libc::c_char;
+            assert!(validate_sealed_volume(&wrong_mount, &attributes).is_err());
+            for length in [0, 4, attributes.length - 1, attributes.length + 1] {
+                let mut invalid = attributes;
+                invalid.length = length;
+                assert!(validate_sealed_volume(&filesystem, &invalid).is_err());
+            }
+            let mut unreported = attributes;
+            unreported.capabilities.valid[format] = 0;
+            assert!(validate_sealed_volume(&filesystem, &unreported).is_err());
+            let mut unsealed = attributes;
+            unsealed.capabilities.capabilities[format] = 0;
+            assert!(validate_sealed_volume(&filesystem, &unsealed).is_err());
+            let mut wrong_group = attributes;
+            wrong_group.capabilities.valid.swap(format, 1);
+            wrong_group.capabilities.capabilities.swap(format, 1);
+            assert!(validate_sealed_volume(&filesystem, &wrong_group).is_err());
         }
-        assert!(require_sealed_volume(b"Sealed: Yes\n").is_err());
-        assert!(require_sealed_volume(b"").is_err());
 
         assert!(require_sip(b"System Integrity Protection status: enabled.\n").is_ok());
         for status in [
@@ -8728,23 +8836,37 @@ mod tests {
         ] {
             assert!(require_sip(status.as_bytes()).is_err(), "{status:?}");
         }
+        assert!(require_authenticated_root(b"Authenticated Root status: enabled\n").is_ok());
+        for status in [
+            "Authenticated Root status: disabled\n",
+            "Authenticated Root status: enabled (Custom Configuration)\n",
+            "Authenticated Root status: enabled\nextra\n",
+            "Authenticated Root status: enabled",
+            "",
+        ] {
+            assert!(
+                require_authenticated_root(status.as_bytes()).is_err(),
+                "{status:?}"
+            );
+        }
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "needs SIP fully enabled, which hosted CI runners don't have"]
     fn this_host_reports_a_sealed_volume_and_sip() -> Result<(), Status> {
-        // Read-only queries; neither needs root.
-        let volume = Command::new("/usr/sbin/diskutil")
-            .args(["info", "-plist", "/"])
-            .output()
-            .map_err(io_status("run diskutil"))?;
-        require_sealed_volume(&volume.stdout)?;
+        // Read-only host queries run as the operator.
         let sip = Command::new("/usr/bin/csrutil")
             .arg("status")
             .output()
             .map_err(io_status("run csrutil"))?;
-        require_sip(&sip.stdout)
+        require_sip(&sip.stdout)?;
+        let authenticated_root = Command::new("/usr/bin/csrutil")
+            .args(["authenticated-root", "status"])
+            .output()
+            .map_err(io_status("run csrutil authenticated-root"))?;
+        require_authenticated_root(&authenticated_root.stdout)?;
+        require_sealed_volume()
     }
 
     #[test]

@@ -39,6 +39,13 @@ The backend refuses an attach whose filesystem policy differs from the root-sign
 
 ## Native assurance
 
+Host qualification requires full System Integrity Protection, Authenticated Root
+enabled and Full Disk Access for the helper. It opens `/` once and queries that
+descriptor for an APFS root mount with the root-filesystem, snapshot and
+read-only flags. The complete kernel capability response must include a valid,
+set sealing-state bit; Authenticated Root supplies the sealed-boot policy.
+Incomplete responses or failed queries refuse qualification.
+
 The full suite runs once per host at [qualification](operations.md#host-qualification). A sandbox becomes Ready only after its own launch evidence passes and binds to that record. Each launch checks:
 
 - the launch proof;

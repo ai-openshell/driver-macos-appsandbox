@@ -44,7 +44,25 @@ jobs:
           echo "RELEASE_NAME=openshell-driver-appsandbox-v$version-macos-arm64" >> "$GITHUB_ENV"
 
       - name: Install build dependencies
-        run: brew install uv z3
+        run: brew install uv
+
+      - name: Prepare qualified Z3 5.3.3
+        run: |
+          archive="$RUNNER_TEMP/z3-5.3.3-arm64-osx-13.3.zip"
+          curl --fail --location --retry 3 --output "$archive" \
+            https://github.com/Z3Prover/z3/releases/download/z3-5.3.3/z3-5.3.3-arm64-osx-13.3.zip
+          printf '%s  %s\n' 6957e6c75266d7ca8fa77030e86e83d78624567dcdf34cc11f4192fdc6f93c6b "$archive" | shasum -a 256 -c
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          z3="$RUNNER_TEMP/z3-5.3.3-arm64-osx-13.3"
+          mkdir -p "$z3/lib"
+          install -m 0755 "$z3/bin/libz3.dylib" "$z3/lib/libz3.dylib"
+          # The packager follows the linked absolute path and its sibling license.
+          install_name_tool -id "$z3/lib/libz3.dylib" "$z3/lib/libz3.dylib"
+          codesign --force --sign - --timestamp=none "$z3/lib/libz3.dylib"
+          "$z3/bin/z3" --version
+          printf '%s\n' "Z3_SYS_Z3_HEADER=$z3/include/z3.h" \
+            "Z3_LIBRARY_PATH_OVERRIDE=$z3/lib" Z3_NO_PKG_CONFIG=1 >> "$GITHUB_ENV"
+          printf '%s\n' "$z3/bin" >> "$GITHUB_PATH"
 
       - name: Check release packaging contract
         run: /usr/bin/python3 scripts/test-release-package.py
@@ -67,8 +85,6 @@ jobs:
 
       - name: Build the matched OpenShell CLI and gateway
         run: |
-          z3=$(brew --prefix z3)
-          export Z3_SYS_Z3_HEADER="$z3/include/z3.h" Z3_LIBRARY_PATH_OVERRIDE="$z3/lib"
           cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell-native/Cargo.toml \
             --target-dir "$RUNNER_TEMP/openshell-target" -p openshell-cli -p openshell-gateway
 

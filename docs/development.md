@@ -128,18 +128,19 @@ Releases have no macOS-major allowlist. A compatible Apple silicon host can atte
 
 ## Build from Source
 
-Release users do not need a compiler or source checkout. For development, install Command Line Tools, uv, Z3 5.3.x (`brew install z3`) and Rust 1.95.0 through rustup. Check `z3 --version` before building the matched OpenShell tools: their committed bindings require the qualified Z3 5.3 ABI. Use a dedicated build directory with enough free space.
+Release users do not need a compiler or source checkout. For development, install Command Line Tools, uv and Rust 1.95.0 through rustup. Use the official Apple silicon Z3 5.3.3 archive pinned by URL and SHA-256 in the [Release workflow](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/.github/workflows/release.yml). Its Z3 preparation step verifies the archive and stages the dylib with an absolute install name. Set `z3` to that prepared archive directory below. Keep its headers and library together; a current Homebrew Z3 may use a newer ABI. Use a dedicated build directory with enough free space.
 
 ```bash
 git clone https://github.com/NVIDIA/OpenShell ../OpenShell
 ./scripts/build-driver.sh --local-repo ../OpenShell --target-dir "$PWD/target" --release
 ./build-runner.sh --runtime-dir "$PWD/target/release" --output-dir "$PWD/build/candidate"
-Z3_SYS_Z3_HEADER="$(brew --prefix z3)/include/z3.h" Z3_LIBRARY_PATH_OVERRIDE="$(brew --prefix z3)/lib" \
+PATH="$z3/bin:$PATH" Z3_NO_PKG_CONFIG=1 \
+  Z3_SYS_Z3_HEADER="$z3/include/z3.h" Z3_LIBRARY_PATH_OVERRIDE="$z3/lib" \
   cargo +1.95.0 build --release --locked --manifest-path .upstream/OpenShell-native/Cargo.toml \
   --target-dir "$PWD/target/openshell" -p openshell-cli -p openshell-gateway
 ```
 
-Preparation extracts `UPSTREAM_REVISION` into `.upstream/OpenShell`, verifies its source inventory and derives `.upstream/OpenShell-native` with every tracked patch. Both the driver and OpenShell tools must use that exact derived source. The source-built gateway uses the installed Homebrew Z3 library. Binary release packaging copies and relocates that library instead.
+Preparation extracts `UPSTREAM_REVISION` into `.upstream/OpenShell`, verifies its source inventory and derives `.upstream/OpenShell-native` with every tracked patch. Both the driver and OpenShell tools must use that exact derived source. The source-built gateway links the prepared Z3 library. Binary release packaging copies and relocates that library and includes the archive's license. `Z3_NO_PKG_CONFIG=1` prevents an ambient installation from taking precedence over the pinned library path.
 
 ## Releases
 

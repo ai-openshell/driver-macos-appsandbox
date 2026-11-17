@@ -15,9 +15,9 @@ after its tag take effect only after a matching bundle is installed.
 | Read-only operator status | Shipped in Alpha8; reads service identity, recorded qualification, sandbox inventory and account capacity. |
 | Narrow read policies and stopped-watch fix | Shipped in Alpha8 with matching OpenShell tools. |
 | Supervisor file access | Fixed in source at [165d915a](https://github.com/ai-openshell/driver-macos-appsandbox/commit/165d915a0d5ef09ec0b963a9012e4a36d21b333d). Launch proof v2 authenticates the root-verified path without workload file reads; Alpha8 policy upgrades remain admissible. [Source CI](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43304126979) passed. Installed validation of this change is pending. |
-| MCP example | Source-ready with an installed Alpha8 check: allowed `read_status`, proxy-denied `echo`, full effective policy and cleanup. Included in the Alpha10 candidate. |
-| Alpha10 candidate | Replaces unpublished Alpha9 after its source audit refused an informational chrono maintenance advisory. Exact-bundle installed qualification is pending. |
-| Matched OpenShell | Alpha10 selects policy-only `02c286ce55240a35b4f0ba389d8461abb3655ee6`; selected binary source, lockfiles, eight patches and pristine pin remain identical to Alpha8. |
+| MCP example | Source-ready with an installed Alpha8 check: allowed `read_status`, proxy-denied `echo`, full effective policy and cleanup. Included in the Alpha11 candidate. |
+| Alpha11 candidate | Replaces unpublished Alpha9 (maintenance advisory) and Alpha10 (floating Homebrew Z3 5.4.1 rejected by the 5.3 ABI gate). Pins qualified Z3 5.3.3; exact-bundle installed qualification is pending. |
+| Matched OpenShell | Alpha11 selects policy-only `02c286ce55240a35b4f0ba389d8461abb3655ee6`; selected binary source, lockfiles, eight patches and pristine pin remain identical to Alpha8. |
 
 ## Next work, in order
 

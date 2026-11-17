@@ -4,8 +4,9 @@
 
 This file records changes for each release. Release tags are `v<version>`, matching `version` in `Cargo.toml`. `UPSTREAM_REVISION` records the pristine OpenShell base; each bundle's `source-manifest.json` records the exact compatible source and tracked patches. See the [roadmap](docs/roadmap.md) for priorities.
 
-## 0.1.0-alpha.10 (release candidate)
+## 0.1.0-alpha.11 (release candidate)
 
+- Pin release builds to verified Z3 5.3.3 instead of floating Homebrew Z3. Alpha10 compiled successfully but its package gate rejected Homebrew 5.4.1; it remains unpublished. Keep the qualified 5.3 ABI gate.
 - Add a runnable MCP example with an allowed `read_status` call, a proxy-denied `echo` call, and complete policy inspection. The example passed on the unchanged Alpha8 runtime.
 - Record an explicit maintenance-only exception for unmaintained `chrono` (RUSTSEC-2026-0543) in the matched source policy. No dependency or runtime source changed. Alpha9 remains unpublished after its audit refused this advisory.
 - Remove the supervisor executable from runtime read prerequisites. Root-issued launch proof v2 binds its protected path; the runner checks the kernel-reported path without reading the file. Workload reads and execution of the supervisor are denied even under broad policies.

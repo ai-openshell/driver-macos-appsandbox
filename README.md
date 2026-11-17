@@ -14,17 +14,17 @@ them. Read the [account capacity and reset limits](docs/operations.md#account-li
 before repeated evaluation. The [release readiness record](docs/release-readiness.md)
 separates published-binary results from source-only changes and remaining limits.
 Codex compatibility is version-specific; see [Codex with OpenAI](docs/workloads.md#codex-with-openai).
-This checkout prepares Alpha10, which removes supervisor file reads from workload
+This checkout prepares Alpha11, which removes supervisor file reads from workload
 permissions while retaining admission of Alpha8 policies. Alpha8 remains the last
 recorded published and installed release; its exact artifact identities and
-coverage are in [validation](docs/parity.md#validation). Check the Alpha10 release
+coverage are in [validation](docs/parity.md#validation). Check the Alpha11 release
 notes for publication and installed results before upgrading. Source builds and
 review artifacts are described in [Development](docs/development.md). The
 [roadmap](docs/roadmap.md) records the remaining work.
 
 ## Quick start
 
-Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.10). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
+Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.11). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
 
 For an agent-assisted installation, point your agent to [AGENTS.md](AGENTS.md) and the [OpenShell App Sandbox Agent Skill](.agents/skills/openshell-appsandbox/SKILL.md). Ask it to download and verify the release, install or upgrade this Mac, qualify the host and run a sandbox lifecycle check. You handle administrator authentication and the Full Disk Access grant locally.
 
@@ -45,7 +45,7 @@ Qualification checks SIP, the sealed volume and Full Disk Access. Run each step 
 Download with `gh` or `curl`, because a browser quarantines the files. Verify the archive checksum and build provenance before extracting it:
 
 ```bash
-release=v0.1.0-alpha.10
+release=v0.1.0-alpha.11
 release_name="openshell-driver-appsandbox-$release-macos-arm64"
 release_dir="$HOME/Applications/OpenShellAppSandbox/$release"
 mkdir -p "$release_dir"
@@ -69,7 +69,7 @@ export PATH="$PWD/bin:$PATH"
 
 The bundle contains `bin/openshell`, `bin/openshell-gateway`, their Z3 library, setup scripts, deploy templates, the Agent Skill and the installed e2e checks. `source-manifest.json` records the minimum macOS deployment target measured from the compiled binaries. `installation/` contains the signed helper, driver, supervisor and runner. The release notes list the installation manifest SHA-256 and helper-admin SHA-256 for step 3. The binaries are ad hoc signed and are not notarized.
 
-`source-manifest.json` identifies the driver commit, the pinned OpenShell source and every tracked patch. The [Alpha8 compatibility patches](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v0.1.0-alpha.8/patches/OpenShell/README.md) contain all patches used by this driver. Alpha8's complete compatible OpenShell source is [a5809e00](https://github.com/NVIDIA/OpenShell/commit/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9). Alpha10 selects [02c286ce](https://github.com/NVIDIA/OpenShell/commit/02c286ce55240a35b4f0ba389d8461abb3655ee6), whose selected binary source is identical and whose audit policy explicitly records the unmaintained-chrono exception. The [development patch inventory](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md) describes the current source and upstream adoption work. Use this release's matched tools for installation. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
+`source-manifest.json` identifies the driver commit, the pinned OpenShell source and every tracked patch. The [Alpha8 compatibility patches](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v0.1.0-alpha.8/patches/OpenShell/README.md) contain all patches used by this driver. Alpha8's complete compatible OpenShell source is [a5809e00](https://github.com/NVIDIA/OpenShell/commit/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9). Alpha11 selects [02c286ce](https://github.com/NVIDIA/OpenShell/commit/02c286ce55240a35b4f0ba389d8461abb3655ee6), whose selected binary source is identical and whose audit policy explicitly records the unmaintained-chrono exception. The [development patch inventory](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md) describes the current source and upstream adoption work. Use this release's matched tools for installation. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
 
 ### 2. Prepare the operator configuration
 

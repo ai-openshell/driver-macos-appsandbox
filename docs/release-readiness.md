@@ -50,15 +50,18 @@ Independent change review and [source CI](https://github.com/ai-openshell/driver
 passed, including signed policy tests and the installation build. This change
 has not passed installed qualification or been included in a published bundle.
 Its selected OpenShell binary source and eight patches remain identical to
-Alpha8. Alpha10 selects policy-only compatible commit `02c286ce` to document
+Alpha8. Alpha11 selects policy-only compatible commit `02c286ce` to document
 the informational unmaintained-chrono exception RUSTSEC-2026-0543. Both
 configured dependency audits passed locally with that policy. No dependency
 versions changed. Alpha9 remains unpublished after its source audit refused
 this advisory.
+Alpha10 also remains unpublished: its runtime and matched tools compiled, but
+packaging correctly rejected floating Homebrew Z3 5.4.1. Alpha11 pins the
+qualified 5.3.3 distribution and retains the 5.3 ABI check.
 
-Alpha10 also includes the [MCP example](../examples/mcp/README.md), whose
+Alpha11 also includes the [MCP example](../examples/mcp/README.md), whose
 allowed/denied tool calls and cleanup passed against the exact installed
-Alpha8 runtime. This does not establish installed Alpha10 qualification.
+Alpha8 runtime. This does not establish installed Alpha11 qualification.
 
 ## Next prerelease
 

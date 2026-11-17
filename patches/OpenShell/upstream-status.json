@@ -1520,7 +1520,7 @@
   "source_status": {
     "published_release": "v0.1.0-alpha.8",
     "published_compatibility_commit": "a5809e004891d5dc2ef09d5d43e1dfcb0725adf9",
-    "development_version": "0.1.0-alpha.10",
+    "development_version": "0.1.0-alpha.11",
     "development_compatibility_commit": "02c286ce55240a35b4f0ba389d8461abb3655ee6",
     "development_compatibility_published": true,
     "development_patch_count": 8,
@@ -1659,5 +1659,14 @@
     "dependency_versions_changed": false,
     "configured_audit": "Both locked driver and prepared-native graphs passed locally on 2026-11-17 using cargo-deny 0.20.2 and the exact compatible-source policy.",
     "superseded_candidate": "v0.1.0-alpha.9 (not published)"
+  },
+  "alpha11_release_preparation": {
+    "previous_candidate": "v0.1.0-alpha.10 (not published)",
+    "previous_source_ci": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/44072426473",
+    "previous_source_ci_result": "success",
+    "previous_release_build": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/44072495350",
+    "previous_release_failure": "Runtime and paired tools compiled; packaging correctly rejected Homebrew Z3 5.4.1 because qualified ABI is 5.3.",
+    "toolchain_fix": "Pin verified official Z3 5.3.3 distribution, retaining the existing ABI gate.",
+    "runtime_source_and_dependency_versions_changed": false
   }
 }

@@ -12,7 +12,7 @@ Use the published binary bundle for installation. Read the
 Use the release named by that guide; prereleases may not appear in GitHub's
 `latest` endpoint. No Rust, uv, Homebrew or OpenShell source build is needed.
 
-The quick start selects the Alpha9 candidate. It includes the supervisor
+The quick start selects the Alpha10 candidate. It includes the supervisor
 read-grant removal; check its release notes for publication and exact-bundle
 installed qualification. Alpha8 retains its recorded installed results. Consult
 the [roadmap](../../../docs/roadmap.md) and follow its deferred scope when

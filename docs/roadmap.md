@@ -2,7 +2,7 @@
 
 # Roadmap
 
-Updated November 13, 2026. AppSandbox changes land on this repository's
+Updated November 17, 2026. AppSandbox changes land on this repository's
 `v1alpha1` branch. The published installation remains Alpha8; source changes
 after its tag take effect only after a matching bundle is installed.
 
@@ -15,7 +15,9 @@ after its tag take effect only after a matching bundle is installed.
 | Read-only operator status | Shipped in Alpha8; reads service identity, recorded qualification, sandbox inventory and account capacity. |
 | Narrow read policies and stopped-watch fix | Shipped in Alpha8 with matching OpenShell tools. |
 | Supervisor file access | Fixed in source at [165d915a](https://github.com/ai-openshell/driver-macos-appsandbox/commit/165d915a0d5ef09ec0b963a9012e4a36d21b333d). Launch proof v2 authenticates the root-verified path without workload file reads; Alpha8 policy upgrades remain admissible. [Source CI](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43304126979) passed. Installed validation of this change is pending. |
-| Matched OpenShell | Still `a5809e004891d5dc2ef09d5d43e1dfcb0725adf9`, with eight patches over the unchanged pristine pin. |
+| MCP example | Source-ready with an installed Alpha8 check: allowed `read_status`, proxy-denied `echo`, full effective policy and cleanup. Included in the Alpha10 candidate. |
+| Alpha10 candidate | Replaces unpublished Alpha9 after its source audit refused an informational chrono maintenance advisory. Exact-bundle installed qualification is pending. |
+| Matched OpenShell | Alpha10 selects policy-only `02c286ce55240a35b4f0ba389d8461abb3655ee6`; selected binary source, lockfiles, eight patches and pristine pin remain identical to Alpha8. |
 
 ## Next work, in order
 
@@ -28,14 +30,10 @@ after its tag take effect only after a matching bundle is installed.
 2. **Explain gateway connection failures.** Improve the shared OpenShell CLI's
    `term` error with the selected gateway name, actual endpoint and the offline
    `openshell gateway list` hint, while retaining the transport cause. The
-   diagnosis and proposal are complete; implementation has not started. This
+   implementation is tracked in [OpenShell #5639](https://github.com/NVIDIA/OpenShell/issues/5639). This
    belongs at the CLI connection boundary. The current
    [operator checks](operations.md#gateway-connection-failures) remain usable.
-3. **Add a small MCP example.** Show one allowed and one denied tool call through
-   the existing mediated proxy, with explicit JSON-RPC/tool rules and policy
-   inspection. The shared proxy supports MCP rules; no native MCP client/server
-   combination is qualified by the Pi REST example.
-4. **Reduce the OpenShell backports.** Coordinate the existing
+3. **Reduce the OpenShell backports.** Coordinate the existing
    [contract PRs](../patches/OpenShell/README.md#upstream-coverage), adapt the
    driver to a compatible upstream source and remove only covered patches.
    Check lifecycle and effective-policy behavior when adopting that source.

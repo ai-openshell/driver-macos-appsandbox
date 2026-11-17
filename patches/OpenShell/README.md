@@ -24,6 +24,14 @@ The post-Alpha8 driver changes through `165d915a` use the same matched source
 and eight patches. The supervisor path-authentication change is driver-local;
 it does not advance the OpenShell pin or remove a backport.
 
+Alpha10 selects [02c286ce](https://github.com/NVIDIA/OpenShell/commit/02c286ce55240a35b4f0ba389d8461abb3655ee6)
+on `integration/appsandbox-alpha10/shiju-nv`. Its only change from Alpha8's
+complete source is a reasoned exception for the informational unmaintained-chrono
+advisory RUSTSEC-2026-0543. The selected binary source, lockfiles and all eight
+patches are unchanged. Migrating the workspace and transitive SQLx/Kubernetes
+consumers is separate work; no patched chrono version is available. Alpha9's
+source audit refused this advisory, and that candidate remains unpublished.
+
 The release tag and each bundle's `source-manifest.json` identify its exact
 inputs. Historical Alpha7 retains the six-patch source
 [39d52ab7](https://github.com/NVIDIA/OpenShell/commit/39d52ab7804be50652f84e833fe311e1fe21ab54)

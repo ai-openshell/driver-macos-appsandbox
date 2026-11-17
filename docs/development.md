@@ -143,22 +143,26 @@ Preparation extracts `UPSTREAM_REVISION` into `.upstream/OpenShell`, verifies it
 
 ## Releases
 
-The release candidate is `v0.1.0-alpha.9`; Alpha8 is the last recorded published
+The release candidate is `v0.1.0-alpha.10`; Alpha8 is the last recorded published
 release. A tag must equal `v` plus the driver version
 in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or
 non-arm64 build host before building. See [release readiness](release-readiness.md)
 for completed evidence and the remaining next-release check.
 
 The post-Alpha8 supervisor path-authentication change is source-ready on
-`v1alpha1`; it has not been installed or released. Its matching OpenShell source
-and eight patches remain unchanged. Ship it through this existing release path,
+`v1alpha1`; it has not been installed or released. Its selected OpenShell binary source
+and eight patches remain unchanged. Alpha10 uses a policy-only compatible-source
+commit to document the maintenance advisory below. Ship it through this existing release path,
 with the exact bundle's installed qualification. See the [roadmap](roadmap.md).
 
 A manual `Release` workflow run builds a review artifact without creating a tag or GitHub release. It builds the driver/runtime and matched OpenShell CLI/gateway from the same verified pinned-plus-patches source, checks that the published compatibility snapshot has exactly that source inventory, bundles Z3 and its license, and records the source and lockfile identities. The privileged installation manifest remains unchanged inside `installation/`; tools, libraries, setup scripts, deploy templates and licenses live beside it.
 
 Packaging checks every Mach-O architecture, ad hoc signature and dynamic dependency, and records the bundle’s compiled minimum macOS version. It reads the actual bundled Z3 version, requires the qualified 5.3 ABI and records that version in `source-manifest.json`. The extracted archive is checked again, relocated and smoked with a system-only PATH using CLI/gateway version output, driver help and gateway certificate generation. This is packaging verification, not installed sandbox lifecycle qualification.
 
-CI audits both the driver and matched OpenShell lockfiles with the policy from the exact compatible source commit. The configured policy includes an existing RSA advisory exception where no patched release is available and an existing unmaintained PEM dependency exception. Record the audit result for the exact candidate lockfiles. See the [machine ledger](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/upstream-status.json) for the exact scope and exceptions.
+CI audits both the driver and matched OpenShell lockfiles with the policy from the exact compatible source commit. The configured policy includes an existing RSA advisory exception where no patched release is available and an existing unmaintained PEM dependency exception. Alpha10 adds an explicit
+exception for the informational unmaintained-chrono advisory RUSTSEC-2026-0543.
+The retained workspace, SQLx and Kubernetes consumers need a coordinated API
+migration; no patched chrono version exists. Vulnerability checks remain enabled. Record the audit result for the exact candidate lockfiles. See the [machine ledger](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/upstream-status.json) for the exact scope and exceptions.
 
 GitHub artifact attestation remains mandatory. [Private repositories require GitHub Enterprise Cloud](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) for this feature; an entitlement failure fails the workflow. The review archive is still uploaded for inspection, but no draft release is created on an attestation failure. Do not replace provenance verification with an unannounced fallback.
 

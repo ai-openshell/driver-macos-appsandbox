@@ -143,7 +143,8 @@ Preparation extracts `UPSTREAM_REVISION` into `.upstream/OpenShell`, verifies it
 
 ## Releases
 
-The current release is `v0.1.0-alpha.8`. A tag must equal `v` plus the driver version
+The release candidate is `v0.1.0-alpha.9`; Alpha8 is the last recorded published
+release. A tag must equal `v` plus the driver version
 in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or
 non-arm64 build host before building. See [release readiness](release-readiness.md)
 for completed evidence and the remaining next-release check.

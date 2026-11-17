@@ -12,10 +12,11 @@ Use the published binary bundle for installation. Read the
 Use the release named by that guide; prereleases may not appear in GitHub's
 `latest` endpoint. No Rust, uv, Homebrew or OpenShell source build is needed.
 
-The published bundle is Alpha8. The supervisor read-grant removal is source
-work after that tag and has not passed installed qualification. Consult the
-[roadmap](../../../docs/roadmap.md) before treating a development feature as
-released. Follow its deferred scope when selecting further validation.
+The quick start selects the Alpha9 candidate. It includes the supervisor
+read-grant removal; check its release notes for publication and exact-bundle
+installed qualification. Alpha8 retains its recorded installed results. Consult
+the [roadmap](../../../docs/roadmap.md) and follow its deferred scope when
+selecting further validation.
 
 ## Choose the installation path
 

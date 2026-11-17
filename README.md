@@ -14,16 +14,17 @@ them. Read the [account capacity and reset limits](docs/operations.md#account-li
 before repeated evaluation. The [release readiness record](docs/release-readiness.md)
 separates published-binary results from source-only changes and remaining limits.
 Codex compatibility is version-specific; see [Codex with OpenAI](docs/workloads.md#codex-with-openai).
-The published installation is Alpha8. Its installed coverage and exact artifact
-identities are recorded in [validation](docs/parity.md#validation). Source
-builds and review artifacts are described in [Development](docs/development.md).
-The [roadmap](docs/roadmap.md) records what is shipped, what is source-ready and
-what comes next. The supervisor read-grant removal is on `v1alpha1` after
-Alpha8 and awaits the next release; it is not part of the published Alpha8 bundle.
+This checkout prepares Alpha9, which removes supervisor file reads from workload
+permissions while retaining admission of Alpha8 policies. Alpha8 remains the last
+recorded published and installed release; its exact artifact identities and
+coverage are in [validation](docs/parity.md#validation). Check the Alpha9 release
+notes for publication and installed results before upgrading. Source builds and
+review artifacts are described in [Development](docs/development.md). The
+[roadmap](docs/roadmap.md) records the remaining work.
 
 ## Quick start
 
-Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.8). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
+Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.9). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
 
 For an agent-assisted installation, point your agent to [AGENTS.md](AGENTS.md) and the [OpenShell App Sandbox Agent Skill](.agents/skills/openshell-appsandbox/SKILL.md). Ask it to download and verify the release, install or upgrade this Mac, qualify the host and run a sandbox lifecycle check. You handle administrator authentication and the Full Disk Access grant locally.
 
@@ -44,7 +45,7 @@ Qualification checks SIP, the sealed volume and Full Disk Access. Run each step 
 Download with `gh` or `curl`, because a browser quarantines the files. Verify the archive checksum and build provenance before extracting it:
 
 ```bash
-release=v0.1.0-alpha.8
+release=v0.1.0-alpha.9
 release_name="openshell-driver-appsandbox-$release-macos-arm64"
 release_dir="$HOME/Applications/OpenShellAppSandbox/$release"
 mkdir -p "$release_dir"

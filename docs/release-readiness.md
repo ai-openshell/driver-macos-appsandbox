@@ -50,18 +50,29 @@ Independent change review and [source CI](https://github.com/ai-openshell/driver
 passed, including signed policy tests and the installation build. This change
 has not passed installed qualification or been included in a published bundle.
 Its selected OpenShell binary source and eight patches remain identical to
-Alpha8. Alpha11 selects policy-only compatible commit `02c286ce` to document
+Alpha8. Alpha12 selects policy-only compatible commit `02c286ce` to document
 the informational unmaintained-chrono exception RUSTSEC-2026-0543. Both
 configured dependency audits passed locally with that policy. No dependency
 versions changed. Alpha9 remains unpublished after its source audit refused
 this advisory.
 Alpha10 also remains unpublished: its runtime and matched tools compiled, but
-packaging correctly rejected floating Homebrew Z3 5.4.1. Alpha11 pins the
+packaging correctly rejected floating Homebrew Z3 5.4.1. Alpha12 pins the
 qualified 5.3.3 distribution and retains the 5.3 ABI check.
 
-Alpha11 also includes the [MCP example](../examples/mcp/README.md), whose
+Alpha12 also includes the [MCP example](../examples/mcp/README.md), whose
 allowed/denied tool calls and cleanup passed against the exact installed
-Alpha8 runtime. This does not establish installed Alpha11 qualification.
+Alpha8 runtime. This does not establish installed Alpha12 qualification.
+
+## Root-snapshot qualification correction
+
+Alpha11 built and verified successfully and its helper was installed. The
+unchanged seal probe then refused the host: `diskutil info /` reported the
+update-staging parent as broken, while the booted snapshot remained sealed.
+Alpha12 uses the reviewed correction at `1190ca26`: exact SIP and current
+authenticated-root protection, plus kernel mount and sealing-state queries on
+one root descriptor. The existing unit and read-only host tests passed without
+a reboot. This is source validation; exact Alpha12 installed acceptance remains
+pending. No security setting or qualification result was overridden.
 
 ## Next prerelease
 

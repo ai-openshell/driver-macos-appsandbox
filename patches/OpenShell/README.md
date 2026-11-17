@@ -24,7 +24,7 @@ The post-Alpha8 driver changes through `165d915a` use the same matched source
 and eight patches. The supervisor path-authentication change is driver-local;
 it does not advance the OpenShell pin or remove a backport.
 
-Alpha11 selects [02c286ce](https://github.com/NVIDIA/OpenShell/commit/02c286ce55240a35b4f0ba389d8461abb3655ee6)
+Alpha12 selects [02c286ce](https://github.com/NVIDIA/OpenShell/commit/02c286ce55240a35b4f0ba389d8461abb3655ee6)
 on `integration/appsandbox-alpha10/shiju-nv`. Its only change from Alpha8's
 complete source is a reasoned exception for the informational unmaintained-chrono
 advisory RUSTSEC-2026-0543. The selected binary source, lockfiles and all eight

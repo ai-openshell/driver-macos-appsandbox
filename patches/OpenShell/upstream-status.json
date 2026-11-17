@@ -1520,7 +1520,7 @@
   "source_status": {
     "published_release": "v0.1.0-alpha.8",
     "published_compatibility_commit": "a5809e004891d5dc2ef09d5d43e1dfcb0725adf9",
-    "development_version": "0.1.0-alpha.11",
+    "development_version": "0.1.0-alpha.12",
     "development_compatibility_commit": "02c286ce55240a35b4f0ba389d8461abb3655ee6",
     "development_compatibility_published": true,
     "development_patch_count": 8,
@@ -1568,7 +1568,15 @@
       4735,
       3012
     ],
-    "roadmap": "../../docs/roadmap.md"
+    "roadmap": "../../docs/roadmap.md",
+    "unreleased_root_snapshot_fix": {
+      "head": "1190ca266d55b94702e591671cffe441f17088a1",
+      "scope": "Verify the booted APFS root through same-descriptor kernel mount/capability queries and exact authenticated-root protection, retaining full SIP and FDA. No OS security-setting change or reboot.",
+      "source_checks": "Existing preconditions unit, ignored read-only host case and strict all-target Clippy passed. Independent Gator/principal review has no findings.",
+      "installed_qualification": "pending",
+      "publication": "not released",
+      "openshell_compatibility_source_changed": false
+    }
   },
   "alpha7_compatible_source": {
     "repository": "NVIDIA/OpenShell",
@@ -1668,5 +1676,13 @@
     "previous_release_failure": "Runtime and paired tools compiled; packaging correctly rejected Homebrew Z3 5.4.1 because qualified ABI is 5.3.",
     "toolchain_fix": "Pin verified official Z3 5.3.3 distribution, retaining the existing ABI gate.",
     "runtime_source_and_dependency_versions_changed": false
+  },
+  "alpha12_release_preparation": {
+    "superseded_candidate": "v0.1.0-alpha.11 (unpublished)",
+    "prior_tagged_build": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/44075730553",
+    "prior_tagged_build_result": "success",
+    "prior_installation_result": "Alpha11 helper installed successfully; unchanged host probe rejected ambiguous parent-volume seal report during update staging. No workloads started and no installed acceptance claimed.",
+    "root_snapshot_fix": "1190ca266d55b94702e591671cffe441f17088a1",
+    "dependency_versions_changed": false
   }
 }

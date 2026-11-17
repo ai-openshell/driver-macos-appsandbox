@@ -3,7 +3,7 @@
 # Native macOS feature parity
 
 This driver runs native macOS processes under App Sandbox. The table describes
-the released Alpha8 implementation; [validation](#validation) separately records the
+the released Alpha12 implementation; [validation](#validation) separately records the
 scope and source identity of each run. Install the complete release named
 in the [quick start](../README.md#quick-start), with its matched CLI and gateway.
 The [roadmap](roadmap.md) distinguishes unreleased source changes and priorities.
@@ -86,6 +86,68 @@ package verification and installed acceptance establish different facts.
 | Additional development harnesses | Actual Codex tool loops, service/helper/reboot recovery and opted-in host-resource scenarios | Separate receipts are required; availability of a script is not a passing result. |
 | Hosted nightly `macos-e2e` | Installation and qualification refusal when SIP is disabled | A green no-SIP run is not installed lifecycle evidence. |
 
+### Published Alpha12
+
+| Identity | Value |
+|---|---|
+| Release | `v0.1.0-alpha.12`, published November 17, 2026 |
+| Driver source | `4929e05614335c23e78bb803f9f435ee62b40a6a` |
+| Matched OpenShell | `02c286ce55240a35b4f0ba389d8461abb3655ee6`, eight compatibility patches |
+| Installation manifest SHA-256 | `22d3a7810fcb7e2303aa0e8f1b87b21807fdbfed5b1f68b676a31a93253e676f` |
+| Installed host | Apple silicon, macOS 26.7.2 (25G332), the same physical Mac and boot session |
+| Installed acceptance | Passed: `--repeat 1 --network --terminal`, 57 checks |
+| Compiled minimum / bundled Z3 | macOS 15.0 / Z3 5.3.3.0 |
+
+[Source CI](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/44116552992)
+and the [tagged build](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/44116564188)
+passed on this exact driver commit. The downloaded archive, installer and FDA
+profile passed checksums and attestations bound to this tag and release
+workflow. Extracted package verification and expected source identities passed.
+Installed host qualification passed in the same boot after the new helper
+received Full Disk Access. The exact downloaded bundle passed one
+create/exec/stop/start/exec/delete repetition, terminal Stop/Start from both
+Completed (exit 0) and Error (exit 9), fresh Start without replay, retained
+UID/data, transfer/network parity and owned account/process cleanup. See the
+[installed acceptance receipt](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.12/installed-acceptance-v0.1.0-alpha.12.json).
+
+Alpha12 includes the reviewed root-snapshot correction at `1190ca26`.
+Same-descriptor kernel mount and sealing-state queries verify the booted root
+alongside full SIP and explicit current authenticated-root protection. Existing
+unit and read-only host checks passed without rebooting. Alpha11's earlier
+helper installed, but its unchanged probe rejected the update-staging parent
+seal report; no installed acceptance or publication is claimed for Alpha11.
+The exact Alpha12 helper passed host qualification without rebooting. Matching
+operator services are running. Pi was stopped for the upgrade, then restarted
+Ready with its original UID `62208`, files, saved sessions and canonical Pi
+1.5.0 process. No model task was repeated. The existing `alpha5-test` remains
+Stopped.
+
+The release removes workload reads/execs of the supervisor while preserving
+admission of retained Alpha8 policies. Its MCP example was exercised separately
+on the exact installed Alpha8 runtime: initialization, tool listing, allowed
+`read_status`, proxy-denied `echo`, full effective policy and owned
+account/process cleanup passed. That result does not qualify Alpha12 MCP or
+other clients, server features or protocol revisions.
+
+Alpha12 did not rerun Alpha8's separate narrow-policy check or the older
+Codex, toolchain/budget, service-recovery and host-resource scenarios below.
+Those results retain their exact original release scope.
+
+### Supervisor launch-proof source checks
+
+Commits `4db2c1b8` and `165d915a` remove the supervisor read prerequisite and
+deny workload reads/execs of that file. Root verifies the installed executable;
+launch proof v2 binds its protected path, which the runner checks through the
+kernel alongside existing launch authentication. Retained Alpha8 policies
+remain admissible without widening their write envelope.
+
+[CI on 165d915a](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43304126979)
+passed both dependency audits, strict Clippy, the complete rootless suite and
+signed installation build. Signed tests cover path authentication with denied
+supervisor reads, parent-image replacement and broad/narrow policy enforcement.
+Alpha12 ships this change and passed exact-bundle qualification and selected
+installed acceptance. See [the published record](#published-alpha12).
+
 ### Published Alpha8
 
 | Identity | Value |
@@ -117,21 +179,6 @@ files and saved sessions and left running. The working REST allow/deny example
 was established on the preceding runtime; Alpha8 did not repeat a model-task
 acceptance run. Alpha8's checks did not rerun the older toolchain, sampled-budget,
 Codex, service-recovery or opted-in host-resource scenarios below.
-
-### Unreleased source after Alpha8
-
-Commits `4db2c1b8` and `165d915a` remove the supervisor read prerequisite and
-deny workload reads/execs of that file. Root verifies the installed executable;
-launch proof v2 binds its protected path, which the runner checks through the
-kernel alongside existing launch authentication. Retained Alpha8 policies
-remain admissible without widening their write envelope.
-
-[CI on 165d915a](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43304126979)
-passed both dependency audits, strict Clippy, the complete rootless suite and
-signed installation build. Signed tests cover path authentication with denied
-supervisor reads, parent-image replacement and broad/narrow policy enforcement.
-The proof-v2 change has not passed installed qualification or shipped in a
-release. See [next work](roadmap.md#next-work-in-order).
 
 ### Published Alpha7
 
@@ -215,7 +262,7 @@ They do not qualify newer Codex versions or an unreleased driver. See
 
 | Host | Rootless/source checks | Installed release acceptance |
 |---|---|---|
-| Physical Apple silicon Mac, 26.7.2 (25G332) | Passed | Alpha8 exact tagged bundle and narrow-policy check passed with the scopes above. |
+| Physical Apple silicon Mac, 26.7.2 (25G332) | Passed | Alpha12 exact tagged-bundle acceptance passed without rebooting. Historical Alpha8 narrow-policy and separate MCP results retain their scopes above. |
 | Same physical Mac, 26.7.1 (25G241) | Passed | Historical Alpha7 and Alpha5 passed with the scopes above. |
 | Hosted macOS 15 | Passed in CI | Not run on a SIP-enabled host. |
 | Hosted macOS 14 and 26 | Nightly install/refusal checks | Not run on a SIP-enabled host. |

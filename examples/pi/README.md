@@ -109,7 +109,7 @@ link-local targets stay blocked. A private IP does not mean the workload can
 connect to it directly: its sockets are restricted to the mediated proxy.
 
 Alpha8 includes a supervisor executable read prerequisite for launch
-authentication. [Post-Alpha8 source](../../docs/request-profile.md) removes it
+authentication. The [Alpha12](../../docs/request-profile.md) removes it
 and adds a mandatory denial; an old stored entry can remain visible but is
 inert after installing that matching runtime. For a separate allowed/denied MCP
 tool call, see the [MCP example](../mcp/README.md).

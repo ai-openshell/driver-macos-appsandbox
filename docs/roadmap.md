@@ -3,42 +3,40 @@
 # Roadmap
 
 Updated November 17, 2026. AppSandbox changes land on this repository's
-`v1alpha1` branch. The published installation remains Alpha8; source changes
-after its tag take effect only after a matching bundle is installed.
+`v1alpha1` branch. Alpha12 is published and installed; exact tagged-bundle
+qualification and acceptance passed without rebooting the Mac.
 
 ## Current state
 
 | Work | Status |
 |---|---|
-| Alpha8 | Published and installed on macOS 26.7.2 (25G332). Exact tagged-bundle acceptance and the narrow-policy check passed; see [release readiness](release-readiness.md). |
+| Alpha12 | Published November 17, 2026 and installed on macOS 26.7.2 (25G332). Exact tagged-bundle qualification, lifecycle/terminal/network parity and cleanup passed without rebooting; see [release readiness](release-readiness.md). |
 | Pi and native C examples | Shipped in Alpha8. Pi uses one provider-generated explicit REST rule; [policy inspection](../examples/pi/README.md#inspect-the-policy-and-reconnect) explains the IP and application rules. |
 | Read-only operator status | Shipped in Alpha8; reads service identity, recorded qualification, sandbox inventory and account capacity. |
 | Narrow read policies and stopped-watch fix | Shipped in Alpha8 with matching OpenShell tools. |
-| Supervisor file access | Fixed in source at [165d915a](https://github.com/ai-openshell/driver-macos-appsandbox/commit/165d915a0d5ef09ec0b963a9012e4a36d21b333d). Launch proof v2 authenticates the root-verified path without workload file reads; Alpha8 policy upgrades remain admissible. [Source CI](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43304126979) passed. Installed validation of this change is pending. |
-| MCP example | Source-ready with an installed Alpha8 check: allowed `read_status`, proxy-denied `echo`, full effective policy and cleanup. Included in the Alpha12 candidate. |
-| Root-snapshot qualification | Source correction at `1190ca26` verifies the booted root through same-descriptor kernel queries and explicit authenticated-root protection. Existing unit/read-only host checks passed without reboot. Exact-bundle installed validation is pending. |
-| Alpha12 candidate | Includes the supervisor fix, MCP example, qualified Z3 pin and root-snapshot correction. Alpha9/10/11 remain unpublished candidates; exact-bundle installed qualification is pending. |
+| Supervisor file access | Shipped in Alpha12. Launch proof v2 authenticates the root-verified path without workload file reads; retained Alpha8 policies remain admissible. Exact-bundle qualification and selected installed acceptance passed. |
+| MCP example | Shipped in Alpha12. Its separate installed Alpha8 exercise passed allowed `read_status`, proxy-denied `echo`, full effective policy and cleanup. That MCP result retains its Alpha8 scope. |
+| Root-snapshot qualification | Shipped in Alpha12 at `1190ca26`. Same-descriptor kernel queries and explicit authenticated-root protection verify the booted root. Exact-bundle qualification and acceptance passed without rebooting; no security setting or qualification result was overridden. |
+| Release preparation | Alpha9, Alpha10 and Alpha11 remain unpublished candidates. Alpha12 includes the reviewed fixes, matched source and qualified Z3 pin; source CI, tagged build and artifact verification passed. |
 | Matched OpenShell | Alpha12 selects policy-only `02c286ce55240a35b4f0ba389d8461abb3655ee6`; selected binary source, lockfiles, eight patches and pristine pin remain identical to Alpha8. |
+| Gateway connection diagnostics | Implemented in [OpenShell PR 5640](https://github.com/NVIDIA/OpenShell/pull/5640), with all 49 ordinary checks passed. Automatic reviewer routing is blocked on maintainer access/roster correction. Not included in Alpha12's matched CLI. |
 
 ## Next work, in order
 
-1. **Ship the supervisor and root-snapshot fixes in Alpha12.** Build a complete matched
-   bundle, verify its provenance, then run the existing installed qualification
-   and lifecycle checks for the changed launch contract. Reuse passing source
-   checks while their inputs are unchanged. Preserve accounts, credentials and
-   Pi sessions through the normal [upgrade](operations.md#upgrade). No next
-   release has been published yet.
-2. **Explain gateway connection failures.** Improve the shared OpenShell CLI's
-   `term` error with the selected gateway name, actual endpoint and the offline
+1. **Adopt gateway connection diagnostics.** The shared OpenShell CLI change adds
+   context to `term` errors: the selected gateway name, actual endpoint and the offline
    `openshell gateway list` hint, while retaining the transport cause. The
-   implementation is ready for review in [OpenShell PR #5640](https://github.com/NVIDIA/OpenShell/pull/5640); all 49 ordinary checks passed. Reviewer routing needs a maintainer access/roster fix. This
-   belongs at the CLI connection boundary. The current
+   implementation is ready for review in [OpenShell PR 5640](https://github.com/NVIDIA/OpenShell/pull/5640),
+   tracked by [issue 5639](https://github.com/NVIDIA/OpenShell/issues/5639).
+   All 49 ordinary checks passed; automatic reviewer routing needs a maintainer
+   access/roster correction. Alpha12's matched source retains the earlier error;
+   adopting the change requires compatible shared tools. The current
    [operator checks](operations.md#gateway-connection-failures) remain usable.
-3. **Reduce the OpenShell backports.** Coordinate the existing
+2. **Reduce the OpenShell backports.** Coordinate the existing
    [contract PRs](../patches/OpenShell/README.md#upstream-coverage), adapt the
    driver to a compatible upstream source and remove only covered patches.
    Check lifecycle and effective-policy behavior when adopting that source.
-   Upstream adoption is separate from shipping the next AppSandbox fix.
+   Keep Alpha12's matched source and eight patches until that replacement is qualified.
 
 ## Later work
 

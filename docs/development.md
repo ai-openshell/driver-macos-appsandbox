@@ -144,17 +144,18 @@ Preparation extracts `UPSTREAM_REVISION` into `.upstream/OpenShell`, verifies it
 
 ## Releases
 
-The release candidate is `v0.1.0-alpha.12`; Alpha8 is the last recorded published
-release. A tag must equal `v` plus the driver version
+The current published release is `v0.1.0-alpha.12`. A tag must equal `v` plus the driver version
 in Cargo.toml and Cargo.lock. The release workflow rejects a mismatched tag or
 non-arm64 build host before building. See [release readiness](release-readiness.md)
-for completed evidence and the remaining next-release check.
+for exact installed evidence and historical release scope.
 
-The post-Alpha8 supervisor path-authentication change is source-ready on
-`v1alpha1`; it has not been installed or released. Its selected OpenShell binary source
-and eight patches remain unchanged. Alpha12 uses a policy-only compatible-source
-commit to document the maintenance advisory below. Ship it through this existing release path,
-with the exact bundle's installed qualification. See the [roadmap](roadmap.md).
+Alpha12 includes the supervisor path-authentication and root-snapshot
+qualification changes. Its exact tagged bundle passed verification and
+installed acceptance without rebooting. Selected OpenShell binary source and
+eight patches remain unchanged from Alpha8. The policy-only compatible-source
+commit `02c286ce` documents the maintenance advisory below, and the release
+toolchain pins Z3 5.3.3. See the [published record](parity.md#published-alpha12)
+and [roadmap](roadmap.md).
 
 A manual `Release` workflow run builds a review artifact without creating a tag or GitHub release. It builds the driver/runtime and matched OpenShell CLI/gateway from the same verified pinned-plus-patches source, checks that the published compatibility snapshot has exactly that source inventory, bundles Z3 and its license, and records the source and lockfile identities. The privileged installation manifest remains unchanged inside `installation/`; tools, libraries, setup scripts, deploy templates and licenses live beside it.
 

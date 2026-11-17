@@ -4,15 +4,15 @@
 
 This file records changes for each release. Release tags are `v<version>`, matching `version` in `Cargo.toml`. `UPSTREAM_REVISION` records the pristine OpenShell base; each bundle's `source-manifest.json` records the exact compatible source and tracked patches. See the [roadmap](docs/roadmap.md) for priorities.
 
-## 0.1.0-alpha.12 (release candidate)
+## 0.1.0-alpha.12 (2026-11-17)
 
-- Inspect the mounted APFS root snapshot through one descriptor instead of an ambiguous parent-volume `diskutil` field during update staging. Require root/snapshot/read-only flags, valid kernel sealing state and explicit authenticated-root protection; retain full SIP and FDA. The existing read-only host test passed without rebooting. Alpha11 remains an unpublished candidate awaiting this correction.
+- Inspect the mounted APFS root snapshot through one descriptor instead of an ambiguous parent-volume `diskutil` field during update staging. Require root/snapshot/read-only flags, valid kernel sealing state and explicit authenticated-root protection; retain full SIP and FDA. The existing read-only host test passed without rebooting. Alpha11 remained unpublished after its earlier probe refused the host.
 - Pin release builds to verified Z3 5.3.3 instead of floating Homebrew Z3. Alpha10 compiled successfully but its package gate rejected Homebrew 5.4.1; it remains unpublished. Keep the qualified 5.3 ABI gate.
-- Add a runnable MCP example with an allowed `read_status` call, a proxy-denied `echo` call, and complete policy inspection. The example passed on the unchanged Alpha8 runtime.
-- Record an explicit maintenance-only exception for unmaintained `chrono` (RUSTSEC-2026-0543) in the matched source policy. No dependency or runtime source changed. Alpha9 remains unpublished after its audit refused this advisory.
+- Add a runnable MCP example with an allowed `read_status` call, a proxy-denied `echo` call, and complete policy inspection. The recorded MCP exercise passed on the Alpha8 runtime.
+- Record an explicit maintenance-only exception for unmaintained `chrono` (RUSTSEC-2026-0543) in the matched source policy. The compatible-source adjustment changes only audit policy; no dependency versions changed. Alpha9 remains unpublished after its audit refused this advisory.
 - Remove the supervisor executable from runtime read prerequisites. Root-issued launch proof v2 binds its protected path; the runner checks the kernel-reported path without reading the file. Workload reads and execution of the supervisor are denied even under broad policies.
 - Keep retained Alpha8 policies admissible without widening their legacy write envelope. Preserve launch authority, process identity, ancestry and self/inherit hash checks.
-- Record the published Alpha8 bundle's exact installed results and separate them from source-only changes. Add the current roadmap and operator guidance for gateway connection errors and IP versus REST/MCP rules.
+- Publish and install the exact tagged bundle on macOS 26.7.2 (25G332) without rebooting. Qualification, one lifecycle repetition, successful/failed-main terminal Stop/Start without replay, transfer/network parity and owned account/process cleanup passed. Retain Pi's original account, files and saved sessions without repeating a model task; keep older narrow-policy, MCP, Codex and supplemental results at their recorded scope. See [published Alpha12 validation](docs/parity.md#published-alpha12).
 
 ## 0.1.0-alpha.8 (2026-11-13)
 

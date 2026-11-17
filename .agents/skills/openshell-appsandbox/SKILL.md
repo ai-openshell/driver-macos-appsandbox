@@ -12,11 +12,12 @@ Use the published binary bundle for installation. Read the
 Use the release named by that guide; prereleases may not appear in GitHub's
 `latest` endpoint. No Rust, uv, Homebrew or OpenShell source build is needed.
 
-The quick start selects the Alpha12 candidate. It includes the supervisor
-read-grant removal; check its release notes for publication and exact-bundle
-installed qualification. Alpha8 retains its recorded installed results. Consult
-the [roadmap](../../../docs/roadmap.md) and follow its deferred scope when
-selecting further validation.
+The quick start selects published Alpha12. Its exact bundle passed installed
+qualification and acceptance on the recorded Mac without rebooting, including
+the supervisor read-grant removal and root-snapshot correction. Read
+[release readiness](../../../docs/release-readiness.md) for the exact scope.
+Consult the [roadmap](../../../docs/roadmap.md) and follow its deferred scope
+when selecting further validation.
 
 ## Choose the installation path
 
@@ -24,7 +25,8 @@ Check the host architecture and macOS version, the installed helper at
 `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox`, the operator
 state at `~/Library/Application Support/OpenShellAppSandbox`, the existing
 LaunchAgents and the `appsandbox` gateway registration. Hosts need Apple
-silicon, SIP enabled and a sealed system volume. Read the
+silicon, full SIP and Authenticated Root enabled, and a sealed read-only APFS
+root snapshot. Read the
 bundle’s compiled minimum macOS requirement from `source-manifest.json`; there
 is no macOS-major allowlist. Other versions may attempt qualification. Record
 the OS build and failed check when reporting a compatibility problem.

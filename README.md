@@ -14,13 +14,12 @@ them. Read the [account capacity and reset limits](docs/operations.md#account-li
 before repeated evaluation. The [release readiness record](docs/release-readiness.md)
 separates published-binary results from source-only changes and remaining limits.
 Codex compatibility is version-specific; see [Codex with OpenAI](docs/workloads.md#codex-with-openai).
-This checkout prepares Alpha12, which removes supervisor file reads from workload
-permissions while retaining admission of Alpha8 policies. Alpha8 remains the last
-recorded published and installed release; its exact artifact identities and
-coverage are in [validation](docs/parity.md#validation). Check the Alpha12 release
-notes for publication and installed results before upgrading. Source builds and
-review artifacts are described in [Development](docs/development.md). The
-[roadmap](docs/roadmap.md) records the remaining work.
+Alpha12 is the published and installed release. It removes supervisor file
+reads from workload permissions while retaining admission of Alpha8 policies,
+and verifies the booted root snapshot during update staging. Its exact artifact
+identities and installed coverage are in [validation](docs/parity.md#published-alpha12).
+Source builds and review artifacts are described in [Development](docs/development.md).
+The [roadmap](docs/roadmap.md) records the remaining work.
 
 ## Quick start
 
@@ -32,13 +31,13 @@ Already installed? Follow [Upgrade](docs/operations.md#upgrade) to preserve your
 
 ### Prerequisites
 
-- An Apple silicon Mac with SIP on and a sealed system volume. The release manifest records the binaries’ minimum macOS requirement; host qualification checks whether this Mac can run the sandbox.
+- An Apple silicon Mac with full SIP and Authenticated Root enabled, and a sealed read-only APFS root snapshot. The release manifest records the binaries’ minimum macOS requirement; host qualification checks whether this Mac can run the sandbox.
 - An administrator with `sudo` who can grant the helper [Full Disk Access](docs/install.md#full-disk-access) in System Settings, or an MDM privacy profile that grants it. Without it, no sandbox account can be deleted.
 - The GitHub CLI (`gh`), authenticated for this repository, to download and verify the release assets.
 - The complete release bundle from step 1. It includes the matching OpenShell CLI, gateway and Z3 library; Rust, uv, Homebrew and a source checkout are not required.
 - The Directory Services names `_osasb*` and UIDs and GIDs 62000..62999, reserved for the helper. No administrator, MDM or other root program may change them while the helper or its leases exist. A collision fails without repair.
 
-Qualification checks SIP, the sealed volume and Full Disk Access. Run each step as the operator from the extracted release directory, unless it uses `sudo`. Keep that directory at a stable path while the gateway runs.
+Qualification checks full SIP, Authenticated Root, the mounted root snapshot and Full Disk Access. Run each step as the operator from the extracted release directory, unless it uses `sudo`. Keep that directory at a stable path while the gateway runs.
 
 ### 1. Download the complete release
 
@@ -153,7 +152,7 @@ allowed and one denied tool call through the mediated proxy.
 
 Seatbelt is macOS's underlying sandbox enforcement mechanism. App Sandbox configures that mechanism through a signed executable's entitlements and Apple's base `application.sb` profile. A direct Seatbelt launcher instead supplies a custom Sandbox Profile Language (SBPL) policy, for example through `sandbox-exec` or the `sandbox_init` family. Apple confirms that [App Sandbox uses the same underlying implementation](https://developer.apple.com/forums/thread/777509).
 
-This driver already uses Seatbelt through App Sandbox. It also embeds custom SBPL in the private `com.apple.security.temporary-exception.sbpl` entitlement: see the [Alpha8 runner entitlements](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v0.1.0-alpha.8/strict-runner-entitlements.plist) and [Alpha8 policy compiler](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v0.1.0-alpha.8/src/profile.rs). Its account isolation, launch checks, proxy and cleanup are additional driver features.
+This driver already uses Seatbelt through App Sandbox. It also embeds custom SBPL in the private `com.apple.security.temporary-exception.sbpl` entitlement: see the [Alpha12 runner entitlements](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v0.1.0-alpha.12/strict-runner-entitlements.plist) and [Alpha12 policy compiler](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v0.1.0-alpha.12/src/profile.rs). Its account isolation, launch checks, proxy and cleanup are additional driver features.
 
 | Area | This App Sandbox driver | Rootless Seatbelt native subset |
 |---|---|---|
@@ -184,7 +183,7 @@ Share OpenShell's protocol contracts and move generic fixes upstream. Extract a 
 
 | Area | Support |
 |---|---|
-| macOS | Apple silicon Macs that meet the bundle's compiled minimum and pass [host qualification](docs/operations.md#host-qualification). There is no macOS-major allowlist. Alpha8 passed installed acceptance on 26.7.2 (25G332); historical Alpha7 and Alpha5 results cover 26.7.1 (25G241) on the same physical Mac. Other versions can attempt qualification. Intel Macs are not supported. |
+| macOS | Apple silicon Macs that meet the bundle's compiled minimum and pass [host qualification](docs/operations.md#host-qualification). There is no macOS-major allowlist. Alpha12 passed installed acceptance on 26.7.2 (25G332) without rebooting; historical Alpha8 results cover that build and Alpha7/Alpha5 cover 26.7.1 (25G241) on the same physical Mac. Other versions can attempt qualification. Intel Macs are not supported. |
 | Network | Explicit policy-enforcing HTTP(S)/CONNECT proxy, provider rewriting and admitted service forwarding; direct TCP/UDP/DNS remain denied. See [scope and validation](docs/parity.md). |
 | Filesystem | Root-signed per-generation policies and explicit host path mappings; see [request admission](docs/request-profile.md). |
 | Terminal | Main and exec PTYs, raw mode, job control and resize; TIOCSTI input injection remains denied. |
@@ -196,7 +195,7 @@ Share OpenShell's protocol contracts and move generic fixes upstream. Extract a 
 ## Documentation
 
 - [Roadmap](docs/roadmap.md): released work, the next prerelease and deferred scope.
-- [Release readiness](docs/release-readiness.md): exact Alpha8 evidence and the remaining next-release check.
+- [Release readiness](docs/release-readiness.md): exact Alpha12 installed evidence and historical release scope.
 - [Installation details](docs/install.md): what each quick start step does and checks.
 - [Admitted request profile](docs/request-profile.md): the one request shape the driver accepts.
 - [Running workloads](docs/workloads.md): files, toolchains, ports and other differences from a Linux sandbox.

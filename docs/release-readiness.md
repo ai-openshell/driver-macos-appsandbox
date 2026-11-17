@@ -2,13 +2,92 @@
 
 # Release readiness
 
-[Alpha8](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.8)
-is the published experimental prerelease. Its exact tagged bundle was installed
-and qualified on one Apple silicon Mac running macOS 26.7.2 (25G332). This
-supports developer evaluation within the [recorded scope](parity.md#published-alpha8).
-The [roadmap](roadmap.md) records the next work and deferred scope.
+[Alpha12](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.12)
+is the published experimental prerelease, released November 17, 2026. Its exact
+tagged bundle passed installed qualification and acceptance on one Apple
+silicon Mac running macOS 26.7.2 (25G332), without rebooting. This supports
+developer evaluation within the [recorded scope](parity.md#published-alpha12).
+The [roadmap](roadmap.md) records the remaining work and deferred scope.
 
-## Published evidence
+## Published Alpha12 evidence
+
+| Identity | Alpha12 |
+|---|---|
+| Driver commit | `4929e05614335c23e78bb803f9f435ee62b40a6a` |
+| Matched OpenShell | `02c286ce55240a35b4f0ba389d8461abb3655ee6`, eight patches |
+| Installation manifest SHA-256 | `22d3a7810fcb7e2303aa0e8f1b87b21807fdbfed5b1f68b676a31a93253e676f` |
+| Compiled minimum / bundled Z3 | macOS 15.0 / Z3 5.3.3.0 |
+| Installer SHA-256 | `5673cbdd13db8dc4b14287ac08302e80e776199dd255655a4a9a6b1862612e27` |
+| Installed qualification | Passed on macOS 26.7.2 (25G332), arm64, without rebooting |
+| Installed acceptance | Passed: one lifecycle repetition, terminal Stop/Start, transfer/network parity and cleanup |
+| Publication | November 17, 2026, 17:21:49 UTC |
+
+[Source CI](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/44116552992)
+and the [tagged build](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/44116564188)
+passed on `4929e05`, including both configured dependency audits, strict
+Clippy, the complete rootless suite and signed installation build. The archive,
+installer and FDA profile passed checksums and attestations bound to this exact
+tag and release workflow. Extracted package verification and expected source
+identities passed. The source manifest records minimum macOS 15.0 and bundled
+Z3 5.3.3.0. Installed host qualification passed in the same boot after the new
+helper received Full Disk Access. The existing downloaded-bundle acceptance
+passed all 57 checks with `--repeat 1 --network --terminal`, including terminal
+Stop/Start after successful and failed main, fresh Start without replay, retained
+UID/data, transfer/network parity and owned account/process cleanup. The exact
+[installed acceptance receipt](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.12/installed-acceptance-v0.1.0-alpha.12.json)
+identifies these binaries and checks.
+
+Alpha12 includes the supervisor read-grant removal from `4db2c1b8` and
+`165d915a`. Root verifies the installed binary; launch proof v2 binds its
+protected path, and the runner authenticates the kernel-reported path without
+opening the file. Workload reads/execs are denied, including under broad
+policies. Retained Alpha8 policies remain admissible and keep their legacy
+write envelope. The original [source CI](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43304126979)
+passed signed policy tests and the installation build. The exact Alpha12 helper
+passed host qualification and the selected installed acceptance checks.
+
+Alpha12 selects policy-only compatible commit `02c286ce` to record the
+informational unmaintained-chrono exception RUSTSEC-2026-0543. Selected OpenShell
+binary source, lockfiles, eight patches and pristine pin remain identical to
+Alpha8. Alpha9 remained unpublished after its source audit refused this
+advisory. Alpha10 also remained unpublished: its runtime and matched tools
+compiled, but packaging rejected floating Homebrew Z3 5.4.1. Alpha12 pins the
+qualified 5.3.3 distribution and retains the 5.3 ABI check.
+
+The release includes the [MCP example](../examples/mcp/README.md), whose
+allowed/denied tool calls and cleanup passed against the exact installed
+Alpha8 runtime. This does not establish installed Alpha12 MCP coverage.
+
+## Root-snapshot qualification correction
+
+Alpha11 source CI and the tagged build passed at `91265f7`; archive, installer
+and FDA-profile attestations and package verification passed. Its manifest
+records minimum macOS 15.0, Z3 5.3.3.0 and installation-manifest SHA-256
+`18133d55fc803d0acc25f53854d3be97188cf9787008647c7a298dfe9fd74662`.
+Its helper was installed, but qualification and publication did not complete. The
+unchanged seal probe then refused the host: `diskutil info /` reported the
+update-staging parent as broken, while the booted snapshot remained sealed.
+Alpha12 uses the reviewed correction at `1190ca26`: exact SIP and current
+authenticated-root protection, plus kernel mount and sealing-state queries on
+one root descriptor. The existing unit and read-only host tests passed without
+a reboot. The exact Alpha12 helper then passed qualification on macOS 26.7.2
+(25G332) in that same boot after the new Full Disk Access grant. The qualification
+record captured by the passing acceptance run is
+`df7021be395c8221db8d268605733ef554db37471d4d68154abf96cbe6b70962`.
+No security setting or qualification result was overridden. Installed acceptance
+and owned account/process cleanup passed in the same boot.
+
+Both matching Alpha12 operator services are running. Pi was stopped for the
+upgrade, then restarted Ready with its original UID `62208`, files, saved
+sessions and canonical Pi 1.5.0 process. No Pi model task was repeated.
+`alpha5-test` remains Stopped. The final status records 771 remaining account
+IDs and 229 permanently reserved IDs.
+
+The separate narrow-policy and MCP checks retain their Alpha8 scope. Older
+Codex, toolchain/budget, recovery and host-resource results retain their original
+release scope; none was rerun for Alpha12.
+
+## Historical Alpha8 evidence
 
 | Identity | Alpha8 |
 |---|---|
@@ -37,57 +116,6 @@ task, Codex, toolchain/budget, service-recovery or host-attachment qualification
 Those older results retain their [historical release scope](parity.md#published-alpha7).
 Alpha6 was a review candidate and was not published.
 
-## Unreleased source
-
-The supervisor read-grant removal is on `v1alpha1` at
-[165d915a](https://github.com/ai-openshell/driver-macos-appsandbox/commit/165d915a0d5ef09ec0b963a9012e4a36d21b333d).
-Root verifies the installed binary; launch proof v2 binds its protected path,
-and the runner authenticates the kernel-reported path without opening the file.
-Workload reads/execs are denied, including under broad policies. Retained Alpha8
-policies remain admissible and keep their legacy write envelope.
-
-Independent change review and [source CI](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43304126979)
-passed, including signed policy tests and the installation build. This change
-has not passed installed qualification or been included in a published bundle.
-Its selected OpenShell binary source and eight patches remain identical to
-Alpha8. Alpha12 selects policy-only compatible commit `02c286ce` to document
-the informational unmaintained-chrono exception RUSTSEC-2026-0543. Both
-configured dependency audits passed locally with that policy. No dependency
-versions changed. Alpha9 remains unpublished after its source audit refused
-this advisory.
-Alpha10 also remains unpublished: its runtime and matched tools compiled, but
-packaging correctly rejected floating Homebrew Z3 5.4.1. Alpha12 pins the
-qualified 5.3.3 distribution and retains the 5.3 ABI check.
-
-Alpha12 also includes the [MCP example](../examples/mcp/README.md), whose
-allowed/denied tool calls and cleanup passed against the exact installed
-Alpha8 runtime. This does not establish installed Alpha12 qualification.
-
-## Root-snapshot qualification correction
-
-Alpha11 built and verified successfully and its helper was installed. The
-unchanged seal probe then refused the host: `diskutil info /` reported the
-update-staging parent as broken, while the booted snapshot remained sealed.
-Alpha12 uses the reviewed correction at `1190ca26`: exact SIP and current
-authenticated-root protection, plus kernel mount and sealing-state queries on
-one root descriptor. The existing unit and read-only host tests passed without
-a reboot. This is source validation; exact Alpha12 installed acceptance remains
-pending. No security setting or qualification result was overridden.
-
-## Next prerelease
-
-Use the existing [release workflow](development.md#releases): build the complete
-matched bundle, verify checksums and tag-bound attestations, then install and
-qualify the exact helper through the normal state-preserving upgrade. Run the
-existing installed lifecycle checks for the changed launch contract and verify
-cleanup. Reuse passing checks while their inputs are unchanged; do not add a
-new acceptance framework.
-
-Host receipts and privileged logs stay outside the source checkout. A prepared
-action, skipped job or source test does not establish an installed result.
-Recurring Pi acceptance, credential-renewal checks and additional physical Macs
-are deferred in the roadmap and are not next-release gates.
-
 ## Remaining limits
 
 | Area | Current limit or future work |
@@ -97,5 +125,5 @@ are deferred in the roadmap and are not next-release gates.
 | Independent product security review | Not completed. Internal change review does not qualify production or multi-tenant trust claims. |
 | Developer ID/notarization | Bundles remain ad hoc signed. Private-entitlement acceptance and hardened-runtime behavior need evaluation before changing signing. |
 | Upstream adoption | Keep matched tools and eight patches until the required contracts are adopted and validated; see [OpenShell #5114](https://github.com/NVIDIA/OpenShell/issues/5114) and [adoption status](../patches/OpenShell/README.md#adoption-status). |
-| Host attachments | Host mappings/services need the documented explicit opt-in configuration; their older checks were not rerun for Alpha8. |
+| Host attachments | Host mappings/services need the documented explicit opt-in configuration; their older checks retain their recorded release scope. |
 | Account capacity | Every admitted create permanently consumes one of 1,000 UIDs. Safe recycling needs a separate design; see [account lifetime](operations.md#account-lifetime-limit). |

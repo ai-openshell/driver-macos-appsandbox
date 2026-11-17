@@ -45,7 +45,7 @@ is the CLI default. The CLI still reports a terse transport chain;
 
 ## Host qualification
 
-The helper runs the full assurance suite once per host in a reserved account, `host-qualification`, and writes the record. The suite covers signatures, Unix socket, Mach and LaunchServices trials, and a root cleanup rehearsal. Qualification requires SIP, a sealed system volume, Full Disk Access for the helper, the helper running as the LaunchDaemon, and an Apple silicon Mac whose required probes pass. There's no override.
+The helper runs the full assurance suite once per host in a reserved account, `host-qualification`, and writes the record. The suite covers signatures, Unix socket, Mach and LaunchServices trials, and a root cleanup rehearsal. Qualification requires full SIP and Authenticated Root enabled, a sealed read-only APFS root snapshot, Full Disk Access for the helper, the helper running as the LaunchDaemon, and an Apple silicon Mac whose required probes pass. The [mount and seal checks](security-model.md#native-assurance) query the mounted root through one descriptor. There's no override.
 
 The helper qualifies:
 
@@ -166,7 +166,7 @@ Download and verify the new complete bundle as in [quick start step 1](../README
 
 A driver must not be older than its helper. This release writes helper leases and driver records in format v2. A binary that finds a newer format than it reads refuses to start and names the file.
 
-Post-Alpha8 source changes the separate internal launch proof to v2. Upgrade
+The Alpha12 changes the separate internal launch proof to v2. Upgrade
 the complete matching helper/runtime together; this proof version is distinct
 from persisted record formats. Old Alpha8 supervisor read entries remain
 admissible but cannot override the new generated denial. The published Alpha8

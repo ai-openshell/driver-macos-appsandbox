@@ -19,7 +19,7 @@ allowed data access and refusal of an ordinary file
 outside those grants. Alpha7 retains its root-read admission requirement; the
 new admission path needs the complete updated runtime installed together.
 
-Development after Alpha8 removes the supervisor executable from workload read
+The Alpha12 removes the supervisor executable from workload read
 grants. The root helper verifies its bytes outside App Sandbox and seals its
 protected path into the launch proof. The runner checks the kernel-reported
 supervisor path alongside its existing process and ancestry checks. Workload

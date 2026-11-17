@@ -1518,8 +1518,8 @@
     "source_selection_and_pristine_digest_changed": false
   },
   "source_status": {
-    "published_release": "v0.1.0-alpha.8",
-    "published_compatibility_commit": "a5809e004891d5dc2ef09d5d43e1dfcb0725adf9",
+    "published_release": "v0.1.0-alpha.12",
+    "published_compatibility_commit": "02c286ce55240a35b4f0ba389d8461abb3655ee6",
     "development_version": "0.1.0-alpha.12",
     "development_compatibility_commit": "02c286ce55240a35b4f0ba389d8461abb3655ee6",
     "development_compatibility_published": true,
@@ -1532,25 +1532,10 @@
     },
     "scope": "source_status and current_compatible_source identify the current selection. Other dated records retain their original scope, including alpha7_compatible_source. Published tags and attested manifests identify released binaries.",
     "status_as_of": "2026-11-17",
-    "published_driver_commit": "c9440bb22578798a77f47613ad7efa3bb95a3426",
-    "published_installed_acceptance": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.8/installed-acceptance-v0.1.0-alpha.8.json",
-    "published_narrow_policy_result": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.8/manual-narrow-check-v0.1.0-alpha.8.json",
-    "published_installation_manifest_sha256": "83a57fcb5ecbf6ef11ca7e208e73e39a84850e275235df5548a4c724f71351a4",
-    "published_installed_scope": "Exact tagged Alpha8 bundle passed qualification, one lifecycle repetition, terminal Stop/Start, transfer/network parity and cleanup on one Apple silicon Mac, macOS 26.7.2 (25G332). Separate narrow-policy result passed on the same bundle. No repeated Pi model task or supplemental Codex/toolchain/budget/recovery/host-attachment qualification.",
-    "unreleased_supervisor_access_fix": {
-      "head": "165d915a0d5ef09ec0b963a9012e4a36d21b333d",
-      "commits": [
-        "4db2c1b8a7dad820adbdaa38e1065d7648a5a0ed",
-        "165d915a0d5ef09ec0b963a9012e4a36d21b333d"
-      ],
-      "issue": "https://github.com/ai-openshell/driver-macos-appsandbox/issues/2",
-      "source_ci": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43304126979",
-      "source_ci_result": "success",
-      "launch_proof_version": 2,
-      "installed_qualification": "pending",
-      "publication": "not released",
-      "compatibility_source_changed": false
-    },
+    "published_driver_commit": "4929e05614335c23e78bb803f9f435ee62b40a6a",
+    "published_installed_acceptance": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.12/installed-acceptance-v0.1.0-alpha.12.json",
+    "published_installation_manifest_sha256": "22d3a7810fcb7e2303aa0e8f1b87b21807fdbfed5b1f68b676a31a93253e676f",
+    "published_installed_scope": "Exact tagged Alpha12 bundle passed qualification, one lifecycle repetition, terminal Stop/Start after successful/failed main without replay, retained UID/data, transfer/network parity and owned account/process cleanup on one Apple silicon Mac, macOS 26.7.2 (25G332), without rebooting. Pi restarted Ready under original UID62208 with retained files/saved sessions; no model task repeated. Separate narrow-policy/MCP and older Codex/toolchain/budget/recovery/host-resource checks retain their original release scope.",
     "upstream_adoption_checked_on": "2026-11-13",
     "open_contract_prs": [
       4806,
@@ -1569,13 +1554,78 @@
       3012
     ],
     "roadmap": "../../docs/roadmap.md",
-    "unreleased_root_snapshot_fix": {
+    "previous_published_release": {
+      "release": "v0.1.0-alpha.8",
+      "compatibility_commit": "a5809e004891d5dc2ef09d5d43e1dfcb0725adf9",
+      "driver_commit": "c9440bb22578798a77f47613ad7efa3bb95a3426",
+      "installed_acceptance": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.8/installed-acceptance-v0.1.0-alpha.8.json",
+      "narrow_policy_result": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.8/manual-narrow-check-v0.1.0-alpha.8.json",
+      "installation_manifest_sha256": "83a57fcb5ecbf6ef11ca7e208e73e39a84850e275235df5548a4c724f71351a4",
+      "installed_scope": "Exact tagged Alpha8 bundle passed qualification, one lifecycle repetition, terminal Stop/Start, transfer/network parity and cleanup on one Apple silicon Mac, macOS 26.7.2 (25G332). Separate narrow-policy result passed on the same bundle. No repeated Pi model task or supplemental Codex/toolchain/budget/recovery/host-attachment qualification."
+    },
+    "published_at": "2026-11-17T17:21:49Z",
+    "supervisor_access_fix": {
+      "head": "165d915a0d5ef09ec0b963a9012e4a36d21b333d",
+      "commits": [
+        "4db2c1b8a7dad820adbdaa38e1065d7648a5a0ed",
+        "165d915a0d5ef09ec0b963a9012e4a36d21b333d"
+      ],
+      "issue": "https://github.com/ai-openshell/driver-macos-appsandbox/issues/2",
+      "source_ci": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/43304126979",
+      "source_ci_result": "success",
+      "launch_proof_version": 2,
+      "installed_qualification": "passed on exact Alpha12 bundle",
+      "publication": "published in v0.1.0-alpha.12",
+      "compatibility_source_changed": false,
+      "installed_acceptance": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.12/installed-acceptance-v0.1.0-alpha.12.json"
+    },
+    "root_snapshot_fix": {
       "head": "1190ca266d55b94702e591671cffe441f17088a1",
       "scope": "Verify the booted APFS root through same-descriptor kernel mount/capability queries and exact authenticated-root protection, retaining full SIP and FDA. No OS security-setting change or reboot.",
       "source_checks": "Existing preconditions unit, ignored read-only host case and strict all-target Clippy passed. Independent Gator/principal review has no findings.",
-      "installed_qualification": "pending",
-      "publication": "not released",
-      "openshell_compatibility_source_changed": false
+      "installed_qualification": "passed on exact Alpha12 bundle",
+      "publication": "published in v0.1.0-alpha.12",
+      "openshell_compatibility_source_changed": false,
+      "installed_acceptance": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.12/installed-acceptance-v0.1.0-alpha.12.json"
+    },
+    "published_bundle": {
+      "tag": "v0.1.0-alpha.12",
+      "driver_commit": "4929e05614335c23e78bb803f9f435ee62b40a6a",
+      "compatibility_commit": "02c286ce55240a35b4f0ba389d8461abb3655ee6",
+      "source_ci": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/44116552992",
+      "source_ci_result": "success",
+      "release_build": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/44116564188",
+      "release_build_result": "success",
+      "installation_manifest_sha256": "22d3a7810fcb7e2303aa0e8f1b87b21807fdbfed5b1f68b676a31a93253e676f",
+      "installer_sha256": "5673cbdd13db8dc4b14287ac08302e80e776199dd255655a4a9a6b1862612e27",
+      "minimum_macos": "15.0",
+      "z3_version": "5.3.3.0",
+      "artifact_verification": "Archive checksum, all three exact-tag/workflow-bound attestations, extracted package verification and expected source identities passed.",
+      "installed_qualification": "passed",
+      "installed_acceptance": "passed",
+      "publication": "published prerelease",
+      "scope": "Exact tagged Alpha12 bundle passed qualification, one lifecycle repetition, terminal Stop/Start after successful/failed main without replay, retained UID/data, transfer/network parity and owned account/process cleanup on one Apple silicon Mac, macOS 26.7.2 (25G332), without rebooting. Pi restarted Ready under original UID62208 with retained files/saved sessions; no model task repeated. Separate narrow-policy/MCP and older Codex/toolchain/budget/recovery/host-resource checks retain their original release scope.",
+      "qualification_record_sha256": "df7021be395c8221db8d268605733ef554db37471d4d68154abf96cbe6b70962",
+      "qualification_elapsed_ms": 11201,
+      "installed_host": "macOS 26.7.2 (25G332), aarch64",
+      "same_boot_no_mac_restart": true,
+      "retained_pi": {
+        "phase": "Ready",
+        "uid": 62208,
+        "canonical_executable": "/Library/OpenShellTools/pi/1.5.0/pi",
+        "model_task_repeated": false,
+        "files_and_saved_sessions_retained": true
+      },
+      "operator_services": "Matching Alpha12 driver and gateway are running; saved gateway definitions point to the stable Alpha12 bundle.",
+      "installed_acceptance_receipt": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.12/installed-acceptance-v0.1.0-alpha.12.json",
+      "installed_acceptance_completed_at": "2026-11-17T17:18:41.029192+00:00",
+      "installed_acceptance_checks": 57,
+      "owned_account_process_cleanup": "passed",
+      "published_at": "2026-11-17T17:21:49Z",
+      "account_capacity": {
+        "remaining": 771,
+        "permanently_reserved": 229
+      }
     }
   },
   "alpha7_compatible_source": {
@@ -1683,6 +1733,16 @@
     "prior_tagged_build_result": "success",
     "prior_installation_result": "Alpha11 helper installed successfully; unchanged host probe rejected ambiguous parent-volume seal report during update staging. No workloads started and no installed acceptance claimed.",
     "root_snapshot_fix": "1190ca266d55b94702e591671cffe441f17088a1",
-    "dependency_versions_changed": false
+    "dependency_versions_changed": false,
+    "prior_driver_commit": "91265f76d8de8d51b2be005fb0953a3d3a82bcdc",
+    "prior_source_ci": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/44075723466",
+    "prior_source_ci_result": "success",
+    "prior_installation_manifest_sha256": "18133d55fc803d0acc25f53854d3be97188cf9787008647c7a298dfe9fd74662",
+    "prior_installer_sha256": "5673cbdd13db8dc4b14287ac08302e80e776199dd255655a4a9a6b1862612e27",
+    "prior_minimum_macos": "15.0",
+    "prior_z3_version": "5.3.3.0",
+    "prior_artifact_verification": "Archive, installer and FDA-profile checksums and exact-tag/workflow attestations passed; extracted package verification passed.",
+    "prior_installed_acceptance": "not run",
+    "prior_publication": "not published"
   }
 }

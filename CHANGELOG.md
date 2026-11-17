@@ -4,7 +4,7 @@
 
 This file records changes for each release. Release tags are `v<version>`, matching `version` in `Cargo.toml`. `UPSTREAM_REVISION` records the pristine OpenShell base; each bundle's `source-manifest.json` records the exact compatible source and tracked patches. See the [roadmap](docs/roadmap.md) for priorities.
 
-## Unreleased
+## 0.1.0-alpha.9 (release candidate)
 
 - Remove the supervisor executable from runtime read prerequisites. Root-issued launch proof v2 binds its protected path; the runner checks the kernel-reported path without reading the file. Workload reads and execution of the supervisor are denied even under broad policies.
 - Keep retained Alpha8 policies admissible without widening their legacy write envelope. Preserve launch authority, process identity, ancestry and self/inherit hash checks.

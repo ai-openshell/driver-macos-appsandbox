@@ -49,6 +49,7 @@ EXAMPLES = (
     "pi/README.md", "pi/policy.yaml", "pi/provider.yaml", "pi/models.json",
     "pi/settings.json", "pi/calc.py", "pi/test_calc.py",
     "native/README.md", "native/hello.c",
+    "mcp/README.md", "mcp/policy.yaml", "mcp/server.py", "mcp/client.sh",
 )
 
 

@@ -9,8 +9,9 @@ not by itself establish that every application works.
 
 ## Examples
 
-For complete working examples, see [Pi](../examples/pi/README.md) and
-[native C compilation](../examples/native/README.md). Pi's example retains its
+For complete working examples, see [Pi](../examples/pi/README.md),
+[native C compilation](../examples/native/README.md) and
+[MCP tool policy](../examples/mcp/README.md). Pi's example retains its
 interactive terminal and makes its allowed REST path visible in `openshell term`.
 
 ## Commands
@@ -62,9 +63,11 @@ shows the explicit `POST /v1/responses` rule.
 
 The shared supervisor also supports `protocol: mcp`, with JSON-RPC method rules
 and `params.name` matching for tool calls. The native driver uses that same
-proxy and requires clients to honor it. The Pi example exercises REST inference;
-it does not attach or qualify an MCP client/server combination.
-A small MCP example is [planned](roadmap.md#next-work-in-order).
+proxy and requires clients to honor it. The [MCP example](../examples/mcp/README.md)
+uses system curl and a read-only host fixture to demonstrate one allowed and
+one denied tool call, with explicit rules and full-policy inspection. Its
+recorded Alpha8 result applies to that client, fixture and protocol revision.
+The Pi example separately exercises REST inference.
 
 `appsandbox:native` with initial network rules publishes authenticated HTTP(S)/CONNECT proxy variables and a public CA bundle. OpenShell policy, TLS inspection and credential rewriting apply in the supervisor. Prepared provider placeholders and provider files are published safely for new commands. Applications must honor an explicit proxy; direct TCP, UDP and DNS remain denied.
 

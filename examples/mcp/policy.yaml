@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# Replace both occurrences of 192.168.1.10 with this Mac's private IPv4 address.
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/]
+  read_write: [/private, /dev]
+landlock:
+  compatibility: best_effort
+network_policies:
+  mcp_example:
+    name: mcp_example
+    endpoints:
+      - host: 192.168.1.10
+        port: 18791
+        path: /mcp
+        allowed_ips: [192.168.1.10]
+        protocol: mcp
+        enforcement: enforce
+        mcp:
+          versions: ["2025-03-26"]
+          max_body_bytes: 4096
+        rules:
+          - allow: {method: initialize}
+          - allow: {method: notifications/initialized}
+          - allow: {method: tools/list}
+          - allow: {method: tools/call, tool: read_status}
+        deny_rules:
+          - {method: tools/call, tool: echo}
+    binaries:
+      - {path: /usr/bin/curl}
+network_middlewares: {}

@@ -111,8 +111,8 @@ connect to it directly: its sockets are restricted to the mediated proxy.
 Alpha8 includes a supervisor executable read prerequisite for launch
 authentication. [Post-Alpha8 source](../../docs/request-profile.md) removes it
 and adds a mandatory denial; an old stored entry can remain visible but is
-inert after installing that matching runtime. This example does not exercise
-MCP; see [planned work](../../docs/roadmap.md#next-work-in-order).
+inert after installing that matching runtime. For a separate allowed/denied MCP
+tool call, see the [MCP example](../mcp/README.md).
 
 The explicit path was exercised with a successful Pi inference request and a
 403 policy denial for `/blocked-policy-check/responses` on the same host.

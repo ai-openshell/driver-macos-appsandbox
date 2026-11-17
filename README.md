@@ -139,6 +139,8 @@ For a retained interactive coding agent, follow the [Pi example](examples/pi/REA
 Its provider supplies one explicit REST method/path rule to the effective policy.
 The [native C example](examples/native/README.md) shows compilation and execution
 with the installed Command Line Tools.
+The [MCP example](examples/mcp/README.md) uses system curl to demonstrate one
+allowed and one denied tool call through the mediated proxy.
 
 | Component | Runs as | What it does |
 |---|---|---|

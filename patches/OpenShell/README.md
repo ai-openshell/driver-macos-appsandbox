@@ -32,6 +32,13 @@ patches are unchanged. Migrating the workspace and transitive SQLx/Kubernetes
 consumers is separate work; no patched chrono version is available. Alpha9's
 source audit refused this advisory, and that candidate remains unpublished.
 
+The development snapshot adds patch `0009` to update `url` to 2.5.9 and
+`form_urlencoded` to 1.2.3 for [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html).
+The [matching OpenShell snapshot](https://github.com/ai-openshell/openshell/tree/b13f457776e66f02c6c6c41b8f2808dc2a9d3546)
+includes that lockfile update and an audit exception for RUSTSEC-2026-0600.
+The audit bans the affected `kube-client` feature, `openssl-tls`. The
+workspace uses `rustls-tls`.
+
 The release tag and each bundle's `source-manifest.json` identify its exact
 inputs. Historical Alpha7 retains the six-patch source
 [39d52ab7](https://github.com/NVIDIA/OpenShell/commit/39d52ab7804be50652f84e833fe311e1fe21ab54)

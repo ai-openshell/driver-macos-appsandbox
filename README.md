@@ -2,24 +2,37 @@
 
 # OpenShell App Sandbox driver for macOS
 
-An out-of-tree [OpenShell](https://github.com/NVIDIA/OpenShell) compute driver that runs native macOS workloads in App Sandbox. Each sandbox runs under its own dedicated macOS account. Use it through the matched `openshell` CLI and `openshell-gateway` included in the release.
+An out-of-tree [OpenShell](https://github.com/NVIDIA/OpenShell) compute driver for
+macOS command-line workloads on Apple silicon. Each sandbox runs under a
+dedicated macOS account, and a signed App Sandbox runner restricts workload access.
+The release includes the driver, `openshell` CLI and `openshell-gateway` as a
+matched set.
 
-There's no VM and no Linux guest. Workloads are Mach-O processes on the host's Darwin kernel, so they can use Darwin APIs and Apple toolchains. App Sandbox shares that kernel and the platform services with the host, so it isn't a VM's kernel boundary.
+## Why use native macOS sandboxing?
 
-> **Alpha.** Expect breaking changes. It uses a root helper and Full Disk Access. Keep its bundled OpenShell CLI and gateway together; rolling OpenShell builds are not interchangeable. Installed coverage is one physical Mac across the recorded OS builds, and nothing has had an independent product security review. Read [Before you rely on this](docs/security-model.md#before-you-rely-on-this) and [validation](docs/parity.md#validation) before you evaluate it.
+An agent can use the Mac's installed Command Line Tools to compile a C program
+against the macOS SDK, then run the resulting Mach-O binary under the same
+sandbox policy. The driver uses the running macOS installation, so there's no
+guest OS to provision or boot. See the [native C example](examples/native/README.md).
 
-Each create permanently consumes one of 1,000 dedicated account IDs, including
-test runs and launches that fail after admission. Delete does not replenish
-them. Read the [account capacity and reset limits](docs/operations.md#account-lifetime-limit)
-before repeated evaluation. The [release readiness record](docs/release-readiness.md)
-separates published-binary results from source-only changes and remaining limits.
-Codex compatibility is version-specific; see [Codex with OpenAI](docs/workloads.md#codex-with-openai).
-Alpha12 is the published and installed release. It removes supervisor file
-reads from workload permissions while retaining admission of Alpha8 policies,
-and verifies the booted root snapshot during update staging. Its exact artifact
-identities and installed coverage are in [validation](docs/parity.md#published-alpha12).
-Source builds and review artifacts are described in [Development](docs/development.md).
-The [roadmap](docs/roadmap.md) records the remaining work.
+| If you need | Choose |
+|---|---|
+| macOS command-line tools and Darwin APIs in the host environment | This App Sandbox driver |
+| Linux packages, OCI images or a local environment that matches Linux CI | Docker Desktop or Podman |
+| Linux workloads with a separate guest kernel per sandbox | A microVM, such as OpenShell's VM driver |
+| macOS workloads with a separate guest kernel | A macOS VM |
+
+Native workloads share the Mac's kernel and network stack. Installation requires
+a root helper with Full Disk Access. Use this alpha to evaluate your own workloads
+on a Mac you administer. See the [backend comparison](docs/parity.md#choosing-a-backend)
+and [security model](docs/security-model.md#before-you-rely-on-this).
+
+**Alpha.** Expect breaking changes and keep the bundled CLI and gateway together.
+Installed validation covers one physical Mac. Independent security review remains
+on the [roadmap](docs/roadmap.md#later-work). See [release readiness](docs/release-readiness.md).
+
+Each admitted create permanently uses one of 1,000 account IDs, even if the
+launch fails. See the [account lifetime limit](docs/operations.md#account-lifetime-limit).
 
 ## Quick start
 
@@ -169,15 +182,10 @@ Apple documents [App Sandbox](https://developer.apple.com/documentation/security
 
 ### Rootless Seatbelt native subset
 
-The sibling [openshell-driver-seatbelt](https://github.com/NVIDIA-dev/openshell-driver-seatbelt) repository provides a rootless native subset for standalone offline commands, private workspaces, explicit read-only grants and environment settings, inherited per-process CPU/file limits, and live qualification. This comparison was checked at [8be0c3ab](https://github.com/NVIDIA-dev/openshell-driver-seatbelt/tree/8be0c3ab782ef1b96b49194cad74ad0f7c1f0c58) on November 13, 2026. Its [parity matrix](https://github.com/NVIDIA-dev/openshell-driver-seatbelt/blob/8be0c3ab782ef1b96b49194cad74ad0f7c1f0c58/docs/parity.md) compares it with a pinned microVM reference. OpenShell gateway integration, verified detached-descendant cleanup, mediated networking and remote terminal/file workflows remain disabled at that revision. This repository retains the dedicated-account model.
-
-The native suite checks offline confinement, child inheritance, descriptor cleanup and Mach entry points. Future gateway integration still needs complete launch evidence, protection of supervisor credentials and verified detached-descendant cleanup, using OpenShell's actual driver and isolation interfaces. Networking needs a separate design: this driver's authenticated proxy relies on dedicated UIDs and root-owned port reservations, which a driver sharing the operator UID cannot assume. Expose only capabilities that the backend has demonstrated, and keep this repository's [alpha limitations](docs/security-model.md#before-you-rely-on-this) in mind when comparing them.
-
-### Where should it live?
-
-The native subset lives in the separate sibling repository `openshell-driver-seatbelt`, with its own binary and validation. Its future backend registration, installation, state directories and capability declarations should also remain separate. This repository's lifecycle and launch evidence depend on a privileged helper, dedicated accounts and signed app bundles. A rootless driver needs a different launcher, credential boundary and cleanup strategy; keeping those implementations separate makes their guarantees and release requirements easier to review.
-
-Share OpenShell's protocol contracts and move generic fixes upstream. Extract a small shared Rust crate only after both drivers demonstrate code with the same semantics; keep policy compilation, launch evidence, identity checks, network attribution and cleanup specific to each backend. Coordinate compatible OpenShell revisions while the tracked upstream patches remain necessary. Driver selection should be explicit, with no automatic switch to the rootless driver when App Sandbox setup or qualification fails.
+A separate rootless Seatbelt prototype covers standalone offline commands with
+private workspaces, explicit read-only grants and per-process limits. Gateway
+integration, mediated networking and verified cleanup of detached descendants
+would require separate work under the operator's UID.
 
 ## Status and support
 
@@ -188,7 +196,7 @@ Share OpenShell's protocol contracts and move generic fixes upstream. Extract a 
 | Filesystem | Root-signed per-generation policies and explicit host path mappings; see [request admission](docs/request-profile.md). |
 | Terminal | Main and exec PTYs, raw mode, job control and resize; TIOCSTI input injection remains denied. |
 | Files and environment | Upload/download, container-rooted SFTP, and create-time environment variables; see [driver parity](docs/parity.md). |
-| Workloads | No setuid programs. Generated binaries and scripts inherit App Sandbox; existing quarantine is preserved. The Command Line Tools are on `PATH`; see [running workloads](docs/workloads.md). |
+| Workloads | Generated binaries and scripts inherit App Sandbox, and existing quarantine is preserved. See [workload limits](docs/workloads.md), [Apple toolchains](docs/workloads.md#apple-toolchains) and version-specific [Codex compatibility](docs/workloads.md#codex-with-openai). |
 | Fleet | An MDM can grant Full Disk Access with the profile each release attaches; see [Full Disk Access](docs/install.md#full-disk-access). |
 | Accounts | At most 1,000 sandboxes over the life of an installation; see the [account lifetime limit](docs/operations.md#account-lifetime-limit). |
 
@@ -199,6 +207,7 @@ Share OpenShell's protocol contracts and move generic fixes upstream. Extract a 
 - [Installation details](docs/install.md): what each quick start step does and checks.
 - [Admitted request profile](docs/request-profile.md): the one request shape the driver accepts.
 - [Running workloads](docs/workloads.md): files, toolchains, ports and other differences from a Linux sandbox.
+- [Backend comparison and validation](docs/parity.md): trade-offs, supported features and tested release scope.
 - [Operations](docs/operations.md): logs, host qualification, restarts, policy revisions, upgrade, uninstall, the account limit and performance.
 - [Security model](docs/security-model.md): who controls what, what each launch checks, and the accepted limitations.
 - [Development](docs/development.md): tests, CI, macOS compatibility, and releases.

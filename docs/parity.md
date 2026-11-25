@@ -24,6 +24,29 @@ The [roadmap](roadmap.md) distinguishes unreleased source changes and priorities
 | Portable CPU/memory reservations and hard aggregate limits, GPU/CDI | Rejected; these guarantees cannot be supplied by the native watchdog |
 | Linux images, syscalls, namespace and guest kernel | Platform differences; no Linux guest is introduced |
 
+## Choosing a backend
+
+Pick the operating system the workload needs, then decide whether it needs a
+separate kernel.
+
+| Backend | When to use it | What to account for |
+|---|---|---|
+| Native App Sandbox | Run Apple silicon Mach-O commands or build against the host macOS SDK with the installed Command Line Tools. | Runs on the Mac's kernel with App Sandbox and a dedicated account. The host's OS and admitted tools determine what the workload can run. See [Apple toolchains](workloads.md#apple-toolchains). |
+| Docker Desktop or Podman on macOS | Use Linux packages, share OCI images with CI or reproduce a Linux deployment environment. | Local containers run in a Linux VM and share its kernel. See [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-permission-requirements/) and [Podman machine](https://docs.podman.io/en/latest/markdown/podman-machine.1.html). |
+| OpenShell microVM | Run a Linux workload that requires a separate guest kernel for each sandbox. | The VM driver provisions a Linux guest with its own virtual CPUs, memory and guest filesystem. See the [matched VM driver guide](https://github.com/NVIDIA/OpenShell/blob/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9/crates/openshell-driver-vm/README.md). |
+| macOS VM | Run macOS tools with a separate guest kernel or test a different supported macOS release. | Install and maintain macOS and its toolchain inside the guest. See [Apple's macOS VM guide](https://developer.apple.com/documentation/virtualization/running-macos-in-a-virtual-machine-on-apple-silicon). |
+
+Native execution skips guest provisioning, boot and disk images. Startup still
+includes account provisioning and checks that the workload is properly confined.
+The [published timing records](operations.md#performance) cover individual
+lifecycle runs on the tested Mac.
+
+Choose this alpha for your own workloads on a Mac you administer. It relies on a
+root helper with Full Disk Access and shares the host network stack. The native
+watchdog samples CPU and memory use, and each admitted create permanently
+consumes an account ID. See the [security model](security-model.md#before-you-rely-on-this)
+and [account lifetime limit](operations.md#account-lifetime-limit).
+
 ## Scope and external gaps
 
 Compared with the matched Docker and microVM implementations:
@@ -31,7 +54,7 @@ Compared with the matched Docker and microVM implementations:
 | Area | Native App Sandbox | Docker | microVM |
 |---|---|---|---|
 | Workload platform | macOS arm64 executables | Linux containers; Docker Desktop supplies a Linux VM on macOS | Linux guest on libkrun |
-| Kernel boundary | Shares the Mac kernel | Container boundary within its Linux kernel | Separate guest kernel |
+| Kernel boundary | Shares the Mac kernel | Containers share a Linux kernel. On Docker Desktop for Mac, that kernel runs in a VM. | Separate Linux guest kernel per sandbox |
 | Images and retained storage | Native account container; explicit path grants/links | OCI images and container storage/volumes | Image filesystem plus retained writable `overlay.ext4` |
 | OpenShell policy path | Native explicit HTTP(S) proxy; clients need immutable executable identities | Linux supervisor/proxy integration | Host supervisor/proxy over protected vsock; guest has no virtual NIC |
 | Service scope | Explicit host-interface exposure; shared host ports | Container/runtime-specific networking | Guest/runtime-specific forwarding |

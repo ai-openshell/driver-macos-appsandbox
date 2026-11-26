@@ -21,6 +21,14 @@ passed qualification and acceptance without a reboot.
 | Matched OpenShell | Alpha12 retains its published eight-patch source. Development retains the pristine pin and applies nine patches, including the `url` advisory fix. [Patch inventory](../patches/OpenShell/README.md#published-and-development-sources) |
 | Gateway connection diagnostics | [OpenShell PR #5640](https://github.com/ai-openshell/openshell/pull/5640) is open for review. Alpha12 uses the earlier CLI diagnostic. |
 
+## Work in progress
+
+| Area | Current work | Next |
+|---|---|---|
+| Networked generated tools | The [operator workflow](workloads.md#networked-generated-tools) publishes an approved build at a fresh root-owned path for use with an explicit proxy policy. | Exercise the workflow with a generated client on a qualified Mac. |
+| Account lifetime | Inspect, Stop and Delete for unknown sandboxes skip slot allocation. Each provisioned UID remains single-use. | Evaluate a fresh reserved range and the evidence needed for recycling. [Account capacity proposal](account-capacity.md) |
+| Signing and Full Disk Access | The signing script assigns a stable Developer ID helper identifier. The [experimental MDM profile](install.md#full-disk-access) checks that identifier, the expected team and the Developer ID certificate class. | Sign and notarize a candidate, qualify it and check Full Disk Access across two signed builds. |
+
 ## Next work, in order
 
 1. **Adopt gateway connection diagnostics.** The shared OpenShell CLI change adds
@@ -42,9 +50,6 @@ passed qualification and acceptance without a reboot.
 | Area | Remaining decision or work |
 |---|---|
 | Typed CPU and memory | The proposed OpenShell API gives scheduler requests, hard limits and sampled budgets distinct fields. Review the wire and migration design independently of gateway diagnostics and the AppSandbox release path. [Resource API proposal](resource-api-proposal.md) |
-| Signing and Full Disk Access | Evaluate Developer ID/notarization with the private SBPL entitlement before promising a stable upgrade identity. Current ad hoc helpers still require an exact-build FDA grant. |
-| Networked generated tools | Design an executable identity model for locally built or mutable programs. They execute today, but cannot supply the immutable digest required for proxy authorization. |
-| Account lifetime | A safe UID-reuse design is needed before removing the 1,000-create lifetime limit. Delete does not restore capacity. |
 | Independent security review | Review the root/FDA helper and isolation boundaries before expanding the product's trust claims. Internal change reviews are not an independent product security assessment. |
 | SQLite compatibility copy | Remove the local SQLx manifest adjustment when a compatible released binding update is available; [SQLx #4516](https://github.com/transact-rs/sqlx/issues/4516) remains open as of this update. |
 

@@ -77,6 +77,117 @@ An offline-created generation has no broker envelope. A later network policy can
 
 Native path mappings and explicit resource watchdog budgets are documented in [request admission](request-profile.md). Portable hard CPU/memory limits and GPU/CDI remain unsupported.
 
+## Networked generated tools
+
+A generated Mach-O client can use the managed proxy after an administrator
+installs reviewed bytes at a protected host path. The proxy checks the executable
+that owns the connection and its same-account ancestors. Each executable and
+its parent directories must be root-owned, with group and other write bits
+clear.
+Workspace copies lack the trusted digest needed for proxy authorization.
+
+### Review and install a build
+
+Build a macOS arm64 client that makes its own requests through the managed
+HTTP(S) proxy and trusts its CA bundle. The commands below install one
+executable. Use macOS system libraries or already installed, reviewed
+dependencies at protected paths. Keep any code the client loads out of
+writable locations.
+
+Export the artifact from the build sandbox to a private directory on the host.
+The examples in this section use Bash or Zsh.
+
+```sh
+cli=/absolute/path/to/bundle/bin/openshell
+build_sandbox=build
+artifact_dir=$(mktemp -d "${TMPDIR:-/tmp}/appsandbox-tool.XXXXXXXX")
+"$cli" --gateway appsandbox sandbox download "$build_sandbox" client "$artifact_dir/client"
+```
+
+Review the build and obtain the expected SHA-256 for the approved artifact from
+a trusted build or review record. A checksum supplied by the build sandbox
+alone only establishes transfer integrity. The administrator publishes the
+approved bytes under a fresh path named for that digest.
+
+Use `ls -lde / /Library /Library/OpenShellTools` to inspect the destination
+parents. If the tools directory is missing, create it with
+`sudo install -d -o root -g wheel -m 0755 /Library/OpenShellTools`.
+Use real directories owned by root with no group or other write access,
+including through ACLs.
+
+```sh
+reviewed_sha256=REPLACE_WITH_APPROVED_SHA256
+tool_dir="/Library/OpenShellTools/client-$reviewed_sha256"
+(
+  set -eu
+  [[ $reviewed_sha256 =~ ^[0-9a-f]{64}$ ]]
+  printf '%s  %s\n' "$reviewed_sha256" "$artifact_dir/client" | shasum -a 256 -c -
+  sudo /bin/mkdir -m 0700 "$tool_dir"
+  sudo /bin/chmod -N "$tool_dir"
+  sudo /usr/bin/install -o root -g wheel -m 0555 "$artifact_dir/client" "$tool_dir/client"
+  sudo /bin/chmod -N "$tool_dir/client"
+  printf '%s  %s\n' "$reviewed_sha256" "$tool_dir/client" | sudo /usr/bin/shasum -a 256 -c -
+  sudo /usr/bin/codesign --verify --strict "$tool_dir/client"
+  sudo /bin/chmod 0755 "$tool_dir"
+)
+```
+
+The new directory stays private until the copied file passes both checks.
+An existing directory stops the install. Use a fresh digest path for every
+different build so policy and the runtime's integrity cache keep identifying
+the same executable.
+
+### Admit and run the installed client
+
+Save a policy like the one below as `client-policy.yaml`. Replace
+`REVIEWED_SHA256` in both paths and set the destination and REST rule to the
+request your client makes. An explicit host read like this requires an
+administrator configuration that permits host filesystem grants. If the
+sandbox already uses the legacy filesystem envelope and can read the tool, keep
+that filesystem policy. See [host resource admission](request-profile.md#host-resource-admission).
+
+```yaml
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/Library/OpenShellTools/client-REVIEWED_SHA256]
+  read_write: [/sandbox]
+landlock:
+  compatibility: best_effort
+network_policies:
+  reviewed_client:
+    name: reviewed-client
+    endpoints:
+      - host: service.example.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        rules:
+          - allow: {method: GET, path: /status}
+    binaries:
+      - {path: /Library/OpenShellTools/client-REVIEWED_SHA256/client}
+network_middlewares: {}
+```
+
+Choose an unused sandbox name. Check the full policy for the installed path
+and the expected destination and REST rule. Invoke the client by its installed
+path and confirm the request succeeds. Use the arguments your client expects.
+
+```sh
+name=reviewed-client
+"$cli" --gateway appsandbox sandbox create --name "$name" \
+  --from appsandbox:native --policy client-policy.yaml \
+  --detach --no-tty --no-auto-providers -- /bin/sleep 3600
+"$cli" --gateway appsandbox policy get "$name" --full -o json
+"$cli" --gateway appsandbox sandbox exec "$name" --no-tty --no-login-shell -- \
+  "$tool_dir/client" https://service.example.com/status
+```
+
+Policy matches the executable path. The proxy measures and pins its digest
+when it first sees that path. If you created the sandbox just for this check,
+remove it with `"$cli" --gateway appsandbox sandbox delete "$name"` when finished.
+See [proxy identity](security-model.md#per-generation-policy-and-network-transport).
+
 ## Accounts
 
 Every create that passes the driver's validation uses one of the 1,000 dedicated accounts, even if the launch fails later. Test, benchmark and probe runs use one per create too. See the [account lifetime limit](operations.md#account-lifetime-limit).

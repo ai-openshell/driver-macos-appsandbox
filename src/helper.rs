@@ -163,6 +163,15 @@ pub struct HostTarget {
     pub runtime_identity: String,
 }
 
+impl HostTarget {
+    fn validate(&self) -> Result<(), Status> {
+        if !logical_name(&self.sandbox_id) || !logical_name(&self.runtime_identity) {
+            return Err(Status::invalid_argument("invalid helper target"));
+        }
+        Ok(())
+    }
+}
+
 /// Observed ownership, without an assertion that protocol attachment is ready.
 #[derive(Clone, Debug)]
 pub struct HostInstance {
@@ -1688,6 +1697,15 @@ struct LeaseScheduler<T> {
     slots: std::sync::Mutex<BTreeMap<String, Arc<LeaseSlot<T>>>>,
 }
 impl<T> LeaseScheduler<T> {
+    fn get(&self, id: &str) -> Result<Option<Arc<LeaseSlot<T>>>, Status> {
+        Ok(self
+            .slots
+            .lock()
+            .map_err(|_| Status::internal("lease registry poisoned"))?
+            .get(id)
+            .cloned())
+    }
+
     fn get_or_insert(
         &self,
         id: &str,
@@ -4208,9 +4226,7 @@ impl Engine {
     }
 
     fn target(&self, target: &HostTarget) -> Result<Option<Lease>, Status> {
-        if !logical_name(&target.sandbox_id) || !logical_name(&target.runtime_identity) {
-            return Err(Status::invalid_argument("invalid helper target"));
-        }
+        target.validate()?;
         let Some(lease) = self.leases.get(&target.sandbox_id) else {
             return Ok(None);
         };
@@ -6236,7 +6252,23 @@ async fn dispatch_request(
         }
         _ => None,
     };
-    let slot = registry.slot(&id)?;
+    let slot = match &request {
+        Request::Inspect(target) | Request::Stop(target) | Request::Delete(target) => {
+            // A first Provision publishes its slot under the same registry lock.
+            // A miss precedes that insertion. An existing slot goes through the
+            // usual lease mutex and fence, even before the first lease is saved.
+            let Some(slot) = registry.scheduler.get(&id)? else {
+                target.validate()?;
+                return Ok(if matches!(request, Request::Inspect(_)) {
+                    Response::Instance { value: None }
+                } else {
+                    Response::Done
+                });
+            };
+            slot
+        }
+        _ => registry.slot(&id)?,
+    };
     let (response, pending) = run_lease_operation(slot.clone(), move |state| {
         let response =
             state.fenced_operation(&id, |state| state.request(request, qualified.as_deref()));
@@ -7321,6 +7353,60 @@ mod tests {
         assert!(matches!(challenge, Ok(Ok(true))));
         assert!(matches!(cleaned_while_paused, Ok(Ok(true))));
         assert!(matches!(launch_result, Ok(Ok(()))));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_lease_requests_do_not_consume_scheduler_slots()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let registry = Arc::new(EngineRegistry::from_engine(Engine {
+            config: installed_config(),
+            leases: BTreeMap::new(),
+            live: BTreeMap::new(),
+            proxy_reservations: BTreeMap::new(),
+            last_recovery_attempt: std::time::Instant::now(),
+            _ownership: Arc::new(tempfile::tempfile()?),
+            reserved_uids: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
+            operation_fence: None,
+        }));
+
+        for _ in 0..2 {
+            let target = HostTarget {
+                sandbox_id: Uuid::new_v4().to_string(),
+                runtime_identity: "runtime".to_owned(),
+            };
+            assert!(matches!(
+                dispatch_request(registry.clone(), Request::Inspect(target.clone())).await?,
+                Response::Instance { value: None }
+            ));
+            assert!(matches!(
+                dispatch_request(registry.clone(), Request::Stop(target.clone())).await?,
+                Response::Done
+            ));
+            assert!(matches!(
+                dispatch_request(registry.clone(), Request::Delete(target)).await?,
+                Response::Done
+            ));
+        }
+
+        let malformed = HostTarget {
+            sandbox_id: Uuid::new_v4().to_string(),
+            runtime_identity: "invalid/runtime".to_owned(),
+        };
+        for request in [
+            Request::Inspect(malformed.clone()),
+            Request::Stop(malformed.clone()),
+            Request::Delete(malformed),
+        ] {
+            assert_eq!(
+                dispatch_request(registry.clone(), request)
+                    .await
+                    .err()
+                    .map(|error| error.code()),
+                Some(tonic::Code::InvalidArgument)
+            );
+        }
+        assert!(registry.scheduler.snapshot()?.is_empty());
         Ok(())
     }
 

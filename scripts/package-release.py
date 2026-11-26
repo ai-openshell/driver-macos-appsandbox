@@ -34,6 +34,7 @@ DEPLOY = (
 # Keep release documentation explicit. Local planning files and new source
 # directories must never enter a distribution through a recursive copy.
 PUBLIC_DOCS = (
+    "account-capacity.md",
     "ci-runners.md",
     "development.md",
     "install.md",

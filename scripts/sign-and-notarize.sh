@@ -13,7 +13,8 @@ usage() {
         'Usage: sign-and-notarize.sh --artifacts-dir PATH --output-dir NEW_ABSOLUTE_PATH' \
         '                            --signing-identity DEVELOPER_ID_APPLICATION' \
         '                            --notary-key AUTHKEY_P8 --notary-key-id ID --notary-issuer ID' \
-        'Copies the candidate, signs the copy, and submits it with notarytool --wait.'
+        'The signing identity is a Developer ID Application certificate name or SHA-1 hash.' \
+        'Copies the installation candidate, signs the copy, and submits it with notarytool --wait.'
 }
 
 usage_error() {
@@ -65,7 +66,7 @@ if [ -z "${artifacts_dir+set}" ] || [ -z "${output_dir+set}" ] || [ -z "${signin
     usage >&2
     exit 2
 fi
-if [ "$signing_identity" = - ]; then
+if [ -z "$signing_identity" ] || [ "$signing_identity" = - ]; then
     printf '%s\n' 'Notarization requires a Developer ID Application identity, not ad hoc signing.' >&2
     exit 2
 fi
@@ -73,12 +74,27 @@ if [[ $output_dir != /* ]] || [ -e "$output_dir" ] || [ -L "$output_dir" ]; then
     printf '%s\n' 'Output must be a new absolute directory.' >&2
     exit 2
 fi
+
+# Resolve the identity before copying the candidate. Pass its exact certificate
+# hash to codesign so a similarly named identity cannot be selected.
+identity_pattern='^[[:space:]]*[[:digit:]]+\)[[:space:]]+([[:xdigit:]]{40})[[:space:]]+"(Developer ID Application: .+)"$'
+identity_query_hash=$(printf '%s' "$signing_identity" | /usr/bin/tr '[:lower:]' '[:upper:]')
+available_identities=$(/usr/bin/security find-identity -v -p codesigning)
+identity=''
+while IFS= read -r line; do
+    if [[ $line =~ $identity_pattern ]] &&
+        [[ ${BASH_REMATCH[1]} == "$identity_query_hash" || ${BASH_REMATCH[2]} == "$signing_identity" ]]; then
+        [ -z "$identity" ] || usage_error 'multiple matching Developer ID identities. Use the certificate SHA-1 hash.'
+        identity=${BASH_REMATCH[1]}
+    fi
+done <<< "$available_identities"
+[ -n "$identity" ] || usage_error 'no matching valid Developer ID Application identity in the keychain search list'
+
 root=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 # shellcheck source=scripts/artifact-guard.sh
 source "$root/scripts/artifact-guard.sh" || exit 1
 input=$(resolve_path "$artifacts_dir")
 output=$(resolve_path "$output_dir")
-identity=$signing_identity
 notary_auth=(--key "$notary_key" --key-id "$notary_key_id" --issuer "$notary_issuer")
 
 # Accept only a complete, self-consistent candidate from build-runner.sh.
@@ -106,10 +122,16 @@ developer_id_sign "$identity" --entitlements "$root/strict-runner-entitlements.p
 developer_id_sign "$identity" "$output/AssuranceHandler.app" || exit 1
 developer_id_sign "$identity" --identifier com.nvidia.openshell.appsandbox.preflight-control \
     "$output/appsandbox-preflight-control" || exit 1
-for name in appsandbox-helper appsandbox-supervisor openshell-driver-appsandbox assurance-probe assurance-ls assurance-capabilities; do
+helper_identifier=com.nvidia.openshell.appsandbox.helper
+developer_id_sign "$identity" --identifier "$helper_identifier" "$output/appsandbox-helper" || exit 1
+for name in appsandbox-supervisor openshell-driver-appsandbox assurance-probe assurance-ls assurance-capabilities; do
     developer_id_sign "$identity" "$output/$name" || exit 1
 done
-for name in appsandbox-helper appsandbox-supervisor openshell-driver-appsandbox appsandbox-preflight-control assurance-probe assurance-ls assurance-capabilities; do
+helper_requirement="anchor apple generic and identifier \"$helper_identifier\""
+helper_requirement+=' and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
+helper_requirement+=' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+/usr/bin/codesign --verify --strict -R "=$helper_requirement" "$output/appsandbox-helper" || exit 1
+for name in appsandbox-supervisor openshell-driver-appsandbox appsandbox-preflight-control assurance-probe assurance-ls assurance-capabilities; do
     /usr/bin/codesign --verify --strict "$output/$name" || exit 1
 done
 for name in AppSandboxRunner.app AssuranceHandler.app; do

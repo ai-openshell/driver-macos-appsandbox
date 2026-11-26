@@ -4,18 +4,16 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Print an MDM privacy preferences (PPPC) profile that grants the installed
-# helper Full Disk Access. An ad hoc signed build's code requirement is its
-# exact code directory hash, so the profile names one build: generate it again
-# for every candidate and deploy it before the upgrade. The output is an
-# unsigned .mobileconfig for your MDM to import; this script installs nothing.
+# helper Full Disk Access. Ad hoc profiles match one build. Developer ID
+# profiles match the verified helper identifier and the requested Apple team.
 set -euo pipefail
 
 usage() {
     printf '%s\n' \
-        'Usage: fda-profile.sh --helper PATH [--output FILE]' \
+        'Usage: fda-profile.sh --helper PATH [--developer-id-team TEAM_ID] [--output FILE]' \
         'PATH is the appsandbox-helper in the candidate you are about to install.' \
-        'The profile names the installed path /Library/PrivilegedHelperTools/' \
-        'com.nvidia.openshell.appsandbox/appsandbox-helper with the candidate'"'"'s code hash.'
+        'The default profile uses the ad hoc candidate'"'"'s code hash.' \
+        '--developer-id-team requires the candidate to match that Developer ID team.'
 }
 
 usage_error() {
@@ -25,11 +23,15 @@ usage_error() {
 
 helper=""
 output=""
+developer_id_team=""
+developer_id_mode=0
 while [ $# -gt 0 ]; do
     case $1 in
         -h | --help) usage; exit 0 ;;
         --helper) [ $# -ge 2 ] || usage_error "$1 needs a value"; helper=$2; shift ;;
         --helper=*) helper=${1#*=} ;;
+        --developer-id-team) [ $# -ge 2 ] || usage_error "$1 needs a value"; developer_id_team=$2; developer_id_mode=1; shift ;;
+        --developer-id-team=*) developer_id_team=${1#*=}; developer_id_mode=1 ;;
         --output) [ $# -ge 2 ] || usage_error "$1 needs a value"; output=$2; shift ;;
         --output=*) output=${1#*=} ;;
         *) usage_error "unknown argument $1" ;;
@@ -41,16 +43,26 @@ if [ ! -f "$helper" ] || [ -L "$helper" ]; then
     usage_error "not a regular file: $helper"
 fi
 
-# codesign -dr prints `designated => cdhash H"<hex>"` for an ad hoc signature.
-requirement=$(/usr/bin/codesign -d -r- "$helper" 2>&1 | /usr/bin/sed -n 's/^# *designated => //p')
-case $requirement in
-    'cdhash H"'*'"') ;;
-    *)
-        printf '%s: expected an ad hoc signature with a cdhash requirement, got: %s\n' "${0##*/}" "${requirement:-none}" >&2
-        printf '%s\n' 'A Developer ID signed helper needs a requirement built from its team identifier instead.' >&2
+if [ "$developer_id_mode" -eq 1 ]; then
+    [[ $developer_id_team =~ ^[A-Z0-9]{10}$ ]] || usage_error 'expected a 10-character Apple Developer Team ID'
+    # Apple TN3127 describes the Developer ID issuer and Application leaf OIDs.
+    requirement='anchor apple generic and identifier "com.nvidia.openshell.appsandbox.helper"'
+    requirement+=' and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
+    requirement+=' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+    requirement+=" and certificate leaf[subject.OU] = \"$developer_id_team\""
+    description='Matches the helper signed by the specified Developer ID team.'
+else
+    # codesign displays an ad hoc requirement as `designated => cdhash H"<hex>"`.
+    requirement=$(/usr/bin/codesign -d -r- "$helper" 2>&1 | /usr/bin/sed -n 's/^# *designated => //p')
+    cdhash_pattern='^cdhash H"[[:xdigit:]]{40}"$'
+    if [[ ! $requirement =~ $cdhash_pattern ]]; then
+        printf '%s\n' 'Expected an ad hoc signature. For a Developer ID helper, specify --developer-id-team.' >&2
         exit 1
-        ;;
-esac
+    fi
+    description='Names one build by its code hash.'
+fi
+/usr/bin/codesign --verify --strict -R "=$requirement" "$helper"
+requirement_xml=$(printf '%s\n' "$requirement" | /usr/bin/sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g')
 installed=/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper
 payload_uuid=$(/usr/bin/uuidgen)
 profile_uuid=$(/usr/bin/uuidgen)
@@ -65,7 +77,7 @@ profile=$(cat <<EOF
     <key>PayloadIdentifier</key><string>com.nvidia.openshell.appsandbox.fda.${profile_uuid}</string>
     <key>PayloadUUID</key><string>${profile_uuid}</string>
     <key>PayloadDisplayName</key><string>OpenShell App Sandbox helper: Full Disk Access</string>
-    <key>PayloadDescription</key><string>Lets the root helper delete sandbox accounts. Names one build by its code hash.</string>
+    <key>PayloadDescription</key><string>Lets the root helper delete sandbox accounts. ${description}</string>
     <key>PayloadOrganization</key><string>OpenShell App Sandbox</string>
     <key>PayloadScope</key><string>System</string>
     <key>PayloadContent</key>
@@ -83,7 +95,7 @@ profile=$(cat <<EOF
                     <dict>
                         <key>Identifier</key><string>${installed}</string>
                         <key>IdentifierType</key><string>path</string>
-                        <key>CodeRequirement</key><string>${requirement//\"/&quot;}</string>
+                        <key>CodeRequirement</key><string>${requirement_xml}</string>
                         <key>Authorization</key><string>Allow</string>
                         <key>Comment</key><string>appsandbox-helper</string>
                     </dict>

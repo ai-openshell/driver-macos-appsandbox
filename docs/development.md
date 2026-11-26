@@ -170,4 +170,17 @@ GitHub artifact attestation remains mandatory. [Private repositories require Git
 
 A matching tag runs the same build and creates a draft prerelease with the complete tarball, checksum, installation-manifest digest, helper-admin script/digest and build-specific FDA profile. Verify the uploaded assets and attestations before publishing that draft. The release is ad hoc signed and not notarized; administrator installation, Full Disk Access and host qualification remain required.
 
-`scripts/sign-and-notarize.sh` is the separate Developer ID path. No release uses it yet. Before adopting it, validate that notarization accepts the private SBPL entitlement and that the hardened runtime preserves the qualification results.
+`scripts/sign-and-notarize.sh` tests Developer ID signing on a copy of the
+`build-runner.sh` installation candidate. It requires a valid Developer ID
+Application identity in the keychain search list and App Store Connect notary
+credentials. It signs with the hardened runtime and a secure timestamp, writes
+a new installation manifest, then submits a ZIP to Apple. Bare Mach-O files
+use online ticket lookup. [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+The signed helper uses `com.nvidia.openshell.appsandbox.helper`. Use its Apple
+Developer Team ID to generate the [experimental MDM profile](install.md#full-disk-access).
+The script covers the installation directory. The release workflow still builds
+the full matched bundle with ad hoc signatures. Before adopting Developer ID
+signing for a release, confirm that Apple accepts the runner's private SBPL
+entitlement and run installed qualification with the hardened runtime. Check
+Full Disk Access separately across an upgrade between two signed builds.

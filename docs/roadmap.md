@@ -2,9 +2,9 @@
 
 # Roadmap
 
-Updated November 17, 2026. AppSandbox changes land on this repository's
-`v1alpha1` branch. Alpha12 is published and installed; exact tagged-bundle
-qualification and acceptance passed without rebooting the Mac.
+Updated November 26, 2026. AppSandbox changes land on this repository's
+`v1alpha1` branch. Alpha12 is published and installed. The exact tagged bundle
+passed qualification and acceptance without a reboot.
 
 ## Current state
 
@@ -18,30 +18,30 @@ qualification and acceptance passed without rebooting the Mac.
 | MCP example | Shipped in Alpha12. Its separate installed Alpha8 exercise passed allowed `read_status`, proxy-denied `echo`, full effective policy and cleanup. That MCP result retains its Alpha8 scope. |
 | Root-snapshot qualification | Shipped in Alpha12 at `1190ca26`. Same-descriptor kernel queries and explicit authenticated-root protection verify the booted root. Exact-bundle qualification and acceptance passed without rebooting; no security setting or qualification result was overridden. |
 | Release preparation | Alpha9, Alpha10 and Alpha11 remain unpublished candidates. Alpha12 includes the reviewed fixes, matched source and qualified Z3 pin; source CI, tagged build and artifact verification passed. |
-| Matched OpenShell | Alpha12 selects policy-only `02c286ce55240a35b4f0ba389d8461abb3655ee6`; selected binary source, lockfiles, eight patches and pristine pin remain identical to Alpha8. |
-| Gateway connection diagnostics | Implemented in [OpenShell PR 5640](https://github.com/NVIDIA/OpenShell/pull/5640), with all 49 ordinary checks passed. Automatic reviewer routing is blocked on maintainer access/roster correction. Not included in Alpha12's matched CLI. |
+| Matched OpenShell | Alpha12 retains its published eight-patch source. Development retains the pristine pin and applies nine patches, including the `url` advisory fix. [Patch inventory](../patches/OpenShell/README.md#published-and-development-sources) |
+| Gateway connection diagnostics | [OpenShell PR #5640](https://github.com/ai-openshell/openshell/pull/5640) is open for review. Alpha12 uses the earlier CLI diagnostic. |
 
 ## Next work, in order
 
 1. **Adopt gateway connection diagnostics.** The shared OpenShell CLI change adds
    context to `term` errors: the selected gateway name, actual endpoint and the offline
    `openshell gateway list` hint, while retaining the transport cause. The
-   implementation is ready for review in [OpenShell PR 5640](https://github.com/NVIDIA/OpenShell/pull/5640),
-   tracked by [issue 5639](https://github.com/NVIDIA/OpenShell/issues/5639).
-   All 49 ordinary checks passed; automatic reviewer routing needs a maintainer
-   access/roster correction. Alpha12's matched source retains the earlier error;
-   adopting the change requires compatible shared tools. The current
+   implementation is in [OpenShell PR #5640](https://github.com/ai-openshell/openshell/pull/5640),
+   tracked by [issue #5639](https://github.com/ai-openshell/openshell/issues/5639).
+   After upstream review and merge, adopt it in a compatible CLI and gateway. The current
    [operator checks](operations.md#gateway-connection-failures) remain usable.
 2. **Reduce the OpenShell backports.** Coordinate the existing
-   [contract PRs](../patches/OpenShell/README.md#upstream-coverage), adapt the
-   driver to a compatible upstream source and remove only covered patches.
-   Check lifecycle and effective-policy behavior when adopting that source.
-   Keep Alpha12's matched source and eight patches until that replacement is qualified.
+   contract PRs. The merge of #5117 covers integer driver configuration on
+   upstream `main`, and nine of the original contract PRs remain open. Adapt
+   the driver to a compatible source before advancing the pin or removing
+   covered hunks. Check lifecycle and effective-policy behavior against that
+   source. [Adoption status](../patches/OpenShell/README.md#adoption-status)
 
 ## Later work
 
 | Area | Remaining decision or work |
 |---|---|
+| Typed CPU and memory | The proposed OpenShell API gives scheduler requests, hard limits and sampled budgets distinct fields. Review the wire and migration design independently of gateway diagnostics and the AppSandbox release path. [Resource API proposal](resource-api-proposal.md) |
 | Signing and Full Disk Access | Evaluate Developer ID/notarization with the private SBPL entitlement before promising a stable upgrade identity. Current ad hoc helpers still require an exact-build FDA grant. |
 | Networked generated tools | Design an executable identity model for locally built or mutable programs. They execute today, but cannot supply the immutable digest required for proxy authorization. |
 | Account lifetime | A safe UID-reuse design is needed before removing the 1,000-create lifetime limit. Delete does not restore capacity. |

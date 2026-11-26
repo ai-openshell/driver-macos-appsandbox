@@ -32,7 +32,8 @@ patches are unchanged. Migrating the workspace and transitive SQLx/Kubernetes
 consumers is separate work; no patched chrono version is available. Alpha9's
 source audit refused this advisory, and that candidate remains unpublished.
 
-The development snapshot adds patch `0009` to update `url` to 2.5.9 and
+The development snapshot keeps the pristine pin and applies nine patches.
+Patch `0009` updates `url` to 2.5.9 and
 `form_urlencoded` to 1.2.3 for [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html).
 The [matching OpenShell snapshot](https://github.com/ai-openshell/openshell/tree/b13f457776e66f02c6c6c41b8f2808dc2a9d3546)
 includes that lockfile update and an audit exception for RUSTSEC-2026-0600.
@@ -59,12 +60,12 @@ Follow the [installation guide](../../docs/install.md) for host qualification.
 |---|---|---|---|
 | `0001` | Reserved proxy listeners and per-connection executable identity | [#4804](https://github.com/NVIDIA/OpenShell/issues/4804), [PR #4806](https://github.com/NVIDIA/OpenShell/pull/4806) | Preserves the launcher's socket reservation and identifies each proxy connection. |
 | `0002` | Report denied backend Attach | [#4739](https://github.com/NVIDIA/OpenShell/issues/4739), [PR #4791](https://github.com/NVIDIA/OpenShell/pull/4791) | Separates policy refusal from transport failure and protects concurrently authored policy revisions. |
-| `0002` | Integer driver configuration | [#5106](https://github.com/NVIDIA/OpenShell/issues/5106), [PR #5117](https://github.com/NVIDIA/OpenShell/pull/5117) | Preserves integer settings through typed driver decoding. |
+| `0002` | Integer driver configuration | [#5106](https://github.com/ai-openshell/openshell/issues/5106), [PR #5117](https://github.com/ai-openshell/openshell/pull/5117) | Merged upstream. The pinned source still uses the backport to preserve integers through typed driver decoding. |
 | `0002` | Bounded backend startup status | [#5107](https://github.com/NVIDIA/OpenShell/issues/5107), [PR #5118](https://github.com/NVIDIA/OpenShell/pull/5118) | Reports construction, attachment and confirmation failures; follows PR #4791. |
 | `0002` | Backend filesystem prerequisites and policy identity | [#5108](https://github.com/NVIDIA/OpenShell/issues/5108), [PR #5120](https://github.com/NVIDIA/OpenShell/pull/5120) | Uses the same effective policy and provider snapshot for admission, delivery and endpoint evidence. |
 | `0002` | Generation-bound launch policy | [#5109](https://github.com/NVIDIA/OpenShell/issues/5109), [PR #5121](https://github.com/NVIDIA/OpenShell/pull/5121) | Retains admitted input across retries and recovery; follows frozen-policy PR #4735. |
 | `0002` | Service-port admission | [#5110](https://github.com/NVIDIA/OpenShell/issues/5110), [PR #5116](https://github.com/NVIDIA/OpenShell/pull/5116) | Checks service exposure and forwarding before provisioning or opening client listeners. Coordinate with [#4310](https://github.com/NVIDIA/OpenShell/issues/4310); [RFC #4267](https://github.com/NVIDIA/OpenShell/pull/4267) provides design context. |
-| `0002` | Resource enforcement and sampled budgets | [#5111](https://github.com/NVIDIA/OpenShell/issues/5111), [PR #5119](https://github.com/NVIDIA/OpenShell/pull/5119) | Distinguishes hard limits, scheduler requests and sampled termination. The typed-resource migration in [PR #3012](https://github.com/NVIDIA/OpenShell/pull/3012) remains separately coordinated. |
+| `0002` | Resource enforcement and sampled budgets | [#5111](https://github.com/ai-openshell/openshell/issues/5111), [PR #5119](https://github.com/ai-openshell/openshell/pull/5119) | Distinguishes hard limits, scheduler requests and sampled termination. [Typed CPU and memory proposal](../../docs/resource-api-proposal.md) |
 | `0002` | TCP target validation | [#5112](https://github.com/NVIDIA/OpenShell/issues/5112), [PR #5115](https://github.com/NVIDIA/OpenShell/pull/5115) | Rejects invalid targets before gateway lookup or local listener allocation. |
 | `0003` | Git version freshness and archive ownership | [#4186](https://github.com/NVIDIA/OpenShell/issues/4186), [PR #3844](https://github.com/NVIDIA/OpenShell/pull/3844) | Covers source-owned Git metadata and the nested archive guard. |
 | `0004` | Dependency security fixes | [PR #5122](https://github.com/NVIDIA/OpenShell/pull/5122), [PR #5123](https://github.com/NVIDIA/OpenShell/pull/5123), both merged | Updates the SSH and Markdown dependencies while retaining the current driver contracts. Still needed on the older pristine pin. |
@@ -77,19 +78,31 @@ local copy with only its normalized manifest adjusted; original Rust source and
 licenses are retained. Remove that copy when [SQLx #4516](https://github.com/transact-rs/sqlx/issues/4516)
 has a compatible released fix. No advisory exception is added.
 
-`0007` adopts the merged shared gateway stopped-state fix. The Kubernetes-only #5196 does not change this native driver. The required contract PRs remain open, so the pristine base pin and earlier patches stay in place until their replacements are available together. Merged dependency fixes alone do not make the newer source compatible with this driver.
+`0007` adopts the merged shared gateway stopped-state fix. Kubernetes PR #5196
+applies only to that backend. The current pin still requires the earlier patches.
 
 `0002` combines separately scoped changes and their integration resolutions. Use the existing PRs; do not publish the backport as one combined OpenShell PR.
 
 ## Adoption status
 
-As checked on November 13, 2026, the ten required contract PRs remain open:
-`#4806`, `#4791`, `#3844`, and `#5115` through `#5121`. Their frozen-policy
-(`#4735`) and typed-resource (`#3012`) prerequisites also remain open.
+As checked on November 26, 2026, [#5117](https://github.com/ai-openshell/openshell/pull/5117)
+merged into `main` at [`1a0f0fb6`](https://github.com/ai-openshell/openshell/commit/1a0f0fb66904b5d8469d9208cf3dfa576dfc4f11).
+Nine of the original contract PRs remain open. PRs #4806, #4791, #5115, #5116, #5119 and #5120
+conflict with `main`. PR #3844 is mergeable and awaits review. PR #5118 has
+failing checks and targets #4791. PR #5121 has passing checks on
+the open frozen-policy branch, which conflicts with `main`.
+[Frozen-policy PR #4735](https://github.com/ai-openshell/openshell/pull/4735)
+and [parent issue #5114](https://github.com/ai-openshell/openshell/issues/5114)
+remain open.
+
+The typed-resource PR [#3012](https://github.com/ai-openshell/openshell/pull/3012)
+closed without merging. #5119 targets `main` and treats the typed migration as
+separate work. The [resource API proposal](../../docs/resource-api-proposal.md)
+describes a migration for review.
+
 Dependency PRs `#5122`, `#5123`, `#4924`, `#5026` and `#5030`, the Completed-stop
-fix `#4873`, and stopped-watch fix `#5204` are merged. The parent
-[#5114](https://github.com/NVIDIA/OpenShell/issues/5114) remains open. These
-states do not establish a qualified replacement source for this driver.
+fix `#4873`, and stopped-watch fix `#5204` are merged. The driver still needs a
+compatible upstream source before advancing the pin.
 
 The separately reviewed future-contract integration was recorded on 2026-11-03
 at [0cd51131](https://github.com/NVIDIA/OpenShell/commit/0cd511316bc023db2aba0f24175d07a87b04d0bd),
@@ -100,20 +113,15 @@ integration snapshot, not the installed Alpha8 source or current upstream main.
 
 The PR-head records in the JSON retain that dated snapshot. Use #5114 and its linked PRs for live adoption status. PR #5118 follows #4791, PR #5121 follows [#4735](https://github.com/NVIDIA/OpenShell/pull/4735), and PR #5116 and #5120 share the stopped-sandbox lifecycle fix. Other scoped PRs target OpenShell `main`; AppSandbox changes land on this repository's `v1alpha1`. The separate #4145/#4359 stack is historical context and needs a fresh state check before adoption.
 
-The matching [qualification revision c31e56ee](https://github.com/NVIDIA/OpenShell/commit/c31e56eee01c0037dce1b47aa76fb68436e958c8) passed [Branch Checks](https://github.com/NVIDIA/OpenShell/actions/runs/41648227509) and [Core E2E](https://github.com/NVIDIA/OpenShell/actions/runs/41648236130). Driver adoption still requires adaptation and installed lifecycle qualification. Earlier check results in the ledger apply to their recorded revisions. Install [Alpha8](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.8) with its matched tools for the current installation.
+The matching [qualification revision c31e56ee](https://github.com/NVIDIA/OpenShell/commit/c31e56eee01c0037dce1b47aa76fb68436e958c8) passed [Branch Checks](https://github.com/NVIDIA/OpenShell/actions/runs/41648227509) and [Core E2E](https://github.com/NVIDIA/OpenShell/actions/runs/41648236130). Driver adoption still requires adaptation and installed lifecycle qualification. Earlier check results apply to their recorded revisions. The published Alpha12 bundle has its own [installed evidence](../../docs/release-readiness.md#published-alpha12-evidence).
 
 The public API additions target the next minor OpenShell release. Maintainers must qualify that release; do not backport these additions into the active `0.1.x` patch series.
 
 ## Removing the backports
 
-1. Land the required existing PRs and preserve their combined integration resolutions. Keep the separate typed-resource migration coordinated with PR #3012.
+1. Follow the open contract PRs and preserve their integration fixes. Record which changes are present in the candidate upstream revision.
 2. After a parent or overlapping protobuf change lands, replay only the remaining layer onto actual `main`, regenerate shared schema identities and verify the resulting source.
 3. Advance `UPSTREAM_REVISION` only to a reviewed commit or release containing the required implementation. Remove only its covered patch or hunks.
 4. Prepare fresh pristine and patched snapshots in an isolated checkout. Update the reviewed source-digest pins in `scripts/prepare-upstream.sh` and `scripts/prepare-native-upstream.py`, preserving prior snapshots for inspection.
 5. Build the driver, CLI and gateway from the same source and run installed lifecycle/parity qualification. Recheck archive version fallback when adopting PR #3844, then publish the pin and backport reduction together.
 6. Once every required contract is upstream and validated, remove the remaining patches and derived-tree preparation path.
-
-The pristine pin and all eight Alpha8 patch files remain unchanged by the
-post-Alpha8 driver fix. Keep the backported APIs and launch guarantees until a
-replacement source passes the adoption checks above. Do not drop a patch solely
-because its upstream PR merged.

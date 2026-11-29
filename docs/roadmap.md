@@ -3,13 +3,14 @@
 # Roadmap
 
 Updated November 29, 2026. AppSandbox changes land on this repository's
-`v1alpha1` branch. Alpha12 is published and installed. The exact tagged bundle
+`v1alpha1` branch. Alpha13 is published and installed. The exact tagged bundle
 passed qualification and acceptance without a reboot.
 
 ## Current state
 
 | Work | Status |
 |---|---|
+| Alpha13 | Published November 29, 2026. The matched driver and gateway passed all 54 installed checks on macOS 26.7.3 (25G342). [Release readiness](release-readiness.md#published-alpha13-evidence) |
 | Alpha12 | Published November 17, 2026 and installed on macOS 26.7.2 (25G332). Exact tagged-bundle qualification, lifecycle/terminal/network parity and cleanup passed without rebooting; see [release readiness](release-readiness.md). |
 | Pi and native C examples | Shipped in Alpha8. Pi uses one provider-generated explicit REST rule; [policy inspection](../examples/pi/README.md#inspect-the-policy-and-reconnect) explains the IP and application rules. |
 | Read-only operator status | Shipped in Alpha8; reads service identity, recorded qualification, sandbox inventory and account capacity. |
@@ -18,15 +19,15 @@ passed qualification and acceptance without a reboot.
 | MCP example | Shipped in Alpha12. Its separate installed Alpha8 exercise passed allowed `read_status`, proxy-denied `echo`, full effective policy and cleanup. That MCP result retains its Alpha8 scope. |
 | Root-snapshot qualification | Shipped in Alpha12 at `1190ca26`. Same-descriptor kernel queries and explicit authenticated-root protection verify the booted root. Exact-bundle qualification and acceptance passed without rebooting; no security setting or qualification result was overridden. |
 | Release preparation | Alpha9, Alpha10 and Alpha11 remain unpublished candidates. Alpha12 includes the reviewed fixes, matched source and qualified Z3 pin; source CI, tagged build and artifact verification passed. |
-| Matched OpenShell | Alpha12 retains its published eight-patch source. Development retains the pristine pin and applies ten patches, including the `url` and `curve25519-dalek` advisory fixes. [Patch inventory](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md#published-and-development-sources) |
-| Gateway connection diagnostics | [OpenShell PR #5640](https://github.com/ai-openshell/openshell/pull/5640) was rebased and assigned reviewers. Alpha12 uses the earlier CLI diagnostic. |
+| Matched OpenShell | Alpha13 uses ten patches, including the `url` and `curve25519-dalek` advisory fixes. The pristine pin is unchanged. [Patch inventory](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md#published-and-development-sources) |
+| Gateway connection diagnostics | [OpenShell PR #5640](https://github.com/ai-openshell/openshell/pull/5640) passed required checks after its rebase and awaits assigned reviewers. Alpha13 uses the earlier CLI diagnostic. |
 | Networked generated tools | A client built in a sandbox used the managed proxy from an approved installation path on Alpha12. The proxy denied the workspace copy and the disallowed MCP call. [Installed check](release-readiness.md#generated-client-on-alpha12) |
 
 ## Work in progress
 
 | Area | Current work | Next |
 |---|---|---|
-| Account lifetime | Inspect, Stop and Delete for unknown sandboxes skip slot allocation in the Alpha13 candidate. The qualification Mac showed no current users, groups or processes in 63000–63999. | Verify prior assignments on a newly provisioned Mac before reserving a second single-use range. [Account capacity proposal](account-capacity.md) |
+| Account lifetime | Alpha13 skips slot allocation for Inspect, Stop and Delete of unknown sandboxes. The qualification Mac showed no current users, groups or processes in 63000–63999. | Verify prior assignments on a newly provisioned Mac before reserving a second single-use range. [Account capacity proposal](account-capacity.md) |
 | Signing and Full Disk Access | The signing script assigns a stable Developer ID helper identifier. The [experimental MDM profile](install.md#full-disk-access) checks that identifier, the expected team and the Developer ID certificate class. | Sign and notarize a candidate, qualify it and check Full Disk Access across two signed builds. |
 
 ## Next work, in order

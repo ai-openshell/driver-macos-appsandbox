@@ -32,7 +32,7 @@ patches are unchanged. Migrating the workspace and transitive SQLx/Kubernetes
 consumers is separate work; no patched chrono version is available. Alpha9's
 source audit refused this advisory, and that candidate remains unpublished.
 
-The development snapshot keeps the pristine pin and applies ten patches.
+Alpha13 and current development keep the pristine pin and apply ten patches.
 Patch `0009` updates `url` to 2.5.9 and
 `form_urlencoded` to 1.2.3 for [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html).
 Patch `0010` updates `curve25519-dalek` to 5.1.0 for

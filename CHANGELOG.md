@@ -4,7 +4,7 @@
 
 This file records changes for each release. Release tags are `v<version>`, matching `version` in `Cargo.toml`. `UPSTREAM_REVISION` records the pristine OpenShell base; each bundle's `source-manifest.json` records the exact compatible source and tracked patches. See the [roadmap](docs/roadmap.md) for priorities.
 
-## 0.1.0-alpha.13 (candidate)
+## 0.1.0-alpha.13 (2026-11-29)
 
 - Update `url` to 2.5.9 and `form_urlencoded` to 1.2.3 in the driver and matched OpenShell build for RUSTSEC-2026-0592.
 - Update `curve25519-dalek` to 5.1.0 in both lockfiles for RUSTSEC-2026-0620.

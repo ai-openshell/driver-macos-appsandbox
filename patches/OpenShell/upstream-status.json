@@ -1518,8 +1518,8 @@
     "source_selection_and_pristine_digest_changed": false
   },
   "source_status": {
-    "published_release": "v0.1.0-alpha.12",
-    "published_compatibility_commit": "02c286ce55240a35b4f0ba389d8461abb3655ee6",
+    "published_release": "v0.1.0-alpha.13",
+    "published_compatibility_commit": "1e391128f29f71a216b64e1641bc29538aaed462",
     "development_version": "0.1.0-alpha.13",
     "development_compatibility_commit": "1e391128f29f71a216b64e1641bc29538aaed462",
     "development_compatibility_published": true,
@@ -1532,38 +1532,38 @@
     },
     "scope": "source_status and current_compatible_source identify the current selection. Other dated records retain their original scope, including alpha7_compatible_source. Published tags and attested manifests identify released binaries.",
     "status_as_of": "2026-11-30",
-    "published_driver_commit": "4929e05614335c23e78bb803f9f435ee62b40a6a",
-    "published_installed_acceptance": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.12/installed-acceptance-v0.1.0-alpha.12.json",
-    "published_installation_manifest_sha256": "22d3a7810fcb7e2303aa0e8f1b87b21807fdbfed5b1f68b676a31a93253e676f",
-    "published_installed_scope": "Exact tagged Alpha12 bundle passed qualification, one lifecycle repetition, terminal Stop/Start after successful/failed main without replay, retained UID/data, transfer/network parity and owned account/process cleanup on one Apple silicon Mac, macOS 26.7.2 (25G332), without rebooting. Pi restarted Ready under original UID62208 with retained files/saved sessions; no model task repeated. Separate narrow-policy/MCP and older Codex/toolchain/budget/recovery/host-resource checks retain their original release scope.",
-    "upstream_adoption_checked_on": "2026-11-13",
+    "published_driver_commit": "07b53e268091e7ab4735de465f6da39fd25c2058",
+    "published_installed_acceptance": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.13/installed-acceptance-v0.1.0-alpha.13.json",
+    "published_installation_manifest_sha256": "b6c2939397cce06b17d4806330358326d455d8799c14369a4e03cc82064616d9",
+    "published_installed_scope": "The exact tagged Alpha13 bundle passed 54 installed checks on one Apple silicon Mac running macOS 26.7.3 (25G342). In the same boot, the check covered host qualification, one lifecycle repetition, terminal Stop/Start after successful and failed main, retained UID and data, transfers, network parity and test account/process cleanup. Both existing sandboxes stayed stopped.",
+    "upstream_adoption_checked_on": "2026-11-29",
+    "merged_contract_prs": [
+      5117
+    ],
     "open_contract_prs": [
       4806,
       4791,
       3844,
       5115,
       5116,
-      5117,
       5118,
       5119,
       5120,
       5121
     ],
     "open_prerequisites": [
-      4735,
-      3012
+      4735
     ],
     "roadmap": "../../docs/roadmap.md",
     "previous_published_release": {
-      "release": "v0.1.0-alpha.8",
-      "compatibility_commit": "a5809e004891d5dc2ef09d5d43e1dfcb0725adf9",
-      "driver_commit": "c9440bb22578798a77f47613ad7efa3bb95a3426",
-      "installed_acceptance": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.8/installed-acceptance-v0.1.0-alpha.8.json",
-      "narrow_policy_result": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.8/manual-narrow-check-v0.1.0-alpha.8.json",
-      "installation_manifest_sha256": "83a57fcb5ecbf6ef11ca7e208e73e39a84850e275235df5548a4c724f71351a4",
-      "installed_scope": "Exact tagged Alpha8 bundle passed qualification, one lifecycle repetition, terminal Stop/Start, transfer/network parity and cleanup on one Apple silicon Mac, macOS 26.7.2 (25G332). Separate narrow-policy result passed on the same bundle. No repeated Pi model task or supplemental Codex/toolchain/budget/recovery/host-attachment qualification."
+      "release": "v0.1.0-alpha.12",
+      "compatibility_commit": "02c286ce55240a35b4f0ba389d8461abb3655ee6",
+      "driver_commit": "4929e05614335c23e78bb803f9f435ee62b40a6a",
+      "installed_acceptance": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.12/installed-acceptance-v0.1.0-alpha.12.json",
+      "installation_manifest_sha256": "22d3a7810fcb7e2303aa0e8f1b87b21807fdbfed5b1f68b676a31a93253e676f",
+      "installed_scope": "Exact tagged Alpha12 bundle passed qualification, one lifecycle repetition, terminal Stop/Start after successful and failed main, retained UID and data, transfer and network parity and test account/process cleanup on one Apple silicon Mac running macOS 26.7.2 (25G332). Pi restarted under its original UID with retained files and saved sessions."
     },
-    "published_at": "2026-11-17T17:21:49Z",
+    "published_at": "2026-11-29T20:29:14Z",
     "supervisor_access_fix": {
       "head": "165d915a0d5ef09ec0b963a9012e4a36d21b333d",
       "commits": [
@@ -1589,14 +1589,14 @@
       "installed_acceptance": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.12/installed-acceptance-v0.1.0-alpha.12.json"
     },
     "published_bundle": {
-      "tag": "v0.1.0-alpha.12",
-      "driver_commit": "4929e05614335c23e78bb803f9f435ee62b40a6a",
-      "compatibility_commit": "02c286ce55240a35b4f0ba389d8461abb3655ee6",
-      "source_ci": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/44116552992",
+      "tag": "v0.1.0-alpha.13",
+      "driver_commit": "07b53e268091e7ab4735de465f6da39fd25c2058",
+      "compatibility_commit": "1e391128f29f71a216b64e1641bc29538aaed462",
+      "source_ci": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/46304786197",
       "source_ci_result": "success",
-      "release_build": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/44116564188",
+      "release_build": "https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/46304928216",
       "release_build_result": "success",
-      "installation_manifest_sha256": "22d3a7810fcb7e2303aa0e8f1b87b21807fdbfed5b1f68b676a31a93253e676f",
+      "installation_manifest_sha256": "b6c2939397cce06b17d4806330358326d455d8799c14369a4e03cc82064616d9",
       "installer_sha256": "5673cbdd13db8dc4b14287ac08302e80e776199dd255655a4a9a6b1862612e27",
       "minimum_macos": "15.0",
       "z3_version": "5.3.3.0",
@@ -1604,27 +1604,20 @@
       "installed_qualification": "passed",
       "installed_acceptance": "passed",
       "publication": "published prerelease",
-      "scope": "Exact tagged Alpha12 bundle passed qualification, one lifecycle repetition, terminal Stop/Start after successful/failed main without replay, retained UID/data, transfer/network parity and owned account/process cleanup on one Apple silicon Mac, macOS 26.7.2 (25G332), without rebooting. Pi restarted Ready under original UID62208 with retained files/saved sessions; no model task repeated. Separate narrow-policy/MCP and older Codex/toolchain/budget/recovery/host-resource checks retain their original release scope.",
-      "qualification_record_sha256": "df7021be395c8221db8d268605733ef554db37471d4d68154abf96cbe6b70962",
-      "qualification_elapsed_ms": 11201,
-      "installed_host": "macOS 26.7.2 (25G332), aarch64",
+      "scope": "Exact tagged Alpha13 bundle passed 54 checks with one lifecycle repetition, network and terminal acceptance. Both existing sandboxes stayed stopped.",
+      "qualification_record_sha256": "6e6cf8cb30970be9b304982c9e11dd505e2026adc17b168bb0eef4b10fe23caa",
+      "qualification_elapsed_ms": 9408,
+      "installed_host": "macOS 26.7.3 (25G342), aarch64",
       "same_boot_no_mac_restart": true,
-      "retained_pi": {
-        "phase": "Ready",
-        "uid": 62208,
-        "canonical_executable": "/Library/OpenShellTools/pi/1.5.0/pi",
-        "model_task_repeated": false,
-        "files_and_saved_sessions_retained": true
-      },
-      "operator_services": "Matching Alpha12 driver and gateway are running; saved gateway definitions point to the stable Alpha12 bundle.",
-      "installed_acceptance_receipt": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.12/installed-acceptance-v0.1.0-alpha.12.json",
-      "installed_acceptance_completed_at": "2026-11-17T17:18:41.029192+00:00",
-      "installed_acceptance_checks": 57,
+      "operator_services": "Matching Alpha13 driver and gateway are running. Both saved gateway definitions point to the Alpha13 bundle.",
+      "installed_acceptance_receipt": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.13/installed-acceptance-v0.1.0-alpha.13.json",
+      "installed_acceptance_completed_at": "2026-11-29T20:28:44.718041+00:00",
+      "installed_acceptance_checks": 54,
       "owned_account_process_cleanup": "passed",
-      "published_at": "2026-11-17T17:21:49Z",
+      "published_at": "2026-11-29T20:29:14Z",
       "account_capacity": {
-        "remaining": 771,
-        "permanently_reserved": 229
+        "remaining": 763,
+        "permanently_reserved": 237
       }
     }
   },

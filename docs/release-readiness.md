@@ -2,12 +2,33 @@
 
 # Release readiness
 
-[Alpha12](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.12)
-is the published experimental prerelease, released November 17, 2026. Its exact
-tagged bundle passed installed qualification and acceptance on one Apple
-silicon Mac running macOS 26.7.2 (25G332), without rebooting. This supports
-developer evaluation within the [recorded scope](parity.md#published-alpha12).
-The [roadmap](roadmap.md) records the remaining work and deferred scope.
+[Alpha13](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.13)
+is the newest experimental prerelease. Its exact tagged bundle passed
+qualification and all 54 installed checks on one Apple silicon Mac running
+macOS 26.7.3 (25G342). See the [roadmap](roadmap.md) for remaining work.
+
+## Published Alpha13 evidence
+
+| Identity | Alpha13 |
+|---|---|
+| Driver commit | `07b53e268091e7ab4735de465f6da39fd25c2058` |
+| Matched OpenShell | `1e391128f29f71a216b64e1641bc29538aaed462`, ten patches |
+| Installation manifest SHA-256 | `b6c2939397cce06b17d4806330358326d455d8799c14369a4e03cc82064616d9` |
+| Compiled minimum / bundled Z3 | macOS 15.0 / Z3 5.3.3.0 |
+| Publication | November 29, 2026, 20:29:14 UTC |
+
+[Source CI](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/46304786197)
+and the [tagged build](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/46304928216)
+passed. The archive and installer checksums matched. Both assets and the Full
+Disk Access profile passed tag-bound attestation verification. The extracted
+bundle passed package verification.
+
+The operator upgraded from Alpha12 and granted Full Disk Access to the new
+ad hoc helper. Qualification and installed acceptance passed in the same boot
+with `--repeat 1 --network --terminal`. The checks covered the lifecycle,
+terminal Stop/Start after successful and failed main, retained UID and data,
+transfers, network parity and test-account cleanup. Both pre-existing sandboxes
+stayed stopped. [Installed acceptance receipt](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.13/installed-acceptance-v0.1.0-alpha.13.json)
 
 ## Published Alpha12 evidence
 
@@ -77,10 +98,10 @@ record captured by the passing acceptance run is
 No security setting or qualification result was overridden. Installed acceptance
 and owned account/process cleanup passed in the same boot.
 
-Both matching Alpha12 operator services are running. Pi was stopped for the
+Both matching Alpha12 operator services were running after that upgrade. Pi was stopped for the
 upgrade, then restarted Ready with its original UID `62208`, files, saved
 sessions and canonical Pi 1.5.0 process. No Pi model task was repeated.
-`alpha5-test` remains Stopped. The final status records 771 remaining account
+`alpha5-test` stayed stopped. The final status recorded 771 remaining account
 IDs and 229 permanently reserved IDs.
 
 The separate narrow-policy and MCP checks retain their Alpha8 scope. Older

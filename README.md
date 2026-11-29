@@ -193,7 +193,7 @@ would require separate work under the operator's UID.
 
 | Area | Support |
 |---|---|
-| macOS | Apple silicon Macs that meet the bundle's compiled minimum and pass [host qualification](docs/operations.md#host-qualification). There is no macOS-major allowlist. Alpha12 passed installed acceptance on 26.7.2 (25G332) without rebooting; historical Alpha8 results cover that build and Alpha7/Alpha5 cover 26.7.1 (25G241) on the same physical Mac. Other versions can attempt qualification. Intel Macs are not supported. |
+| macOS | Apple silicon Macs that meet the bundle's compiled minimum and pass [host qualification](docs/operations.md#host-qualification). Alpha13 passed installed acceptance on macOS 26.7.3 (25G342). See [release readiness](docs/release-readiness.md) for previously tested builds. |
 | Network | Explicit policy-enforcing HTTP(S)/CONNECT proxy, provider rewriting and admitted service forwarding; direct TCP/UDP/DNS remain denied. See [scope and validation](docs/parity.md). |
 | Filesystem | Root-signed per-generation policies and explicit host path mappings; see [request admission](docs/request-profile.md). |
 | Terminal | Main and exec PTYs, raw mode, job control and resize; TIOCSTI input injection remains denied. |
@@ -205,7 +205,7 @@ would require separate work under the operator's UID.
 ## Documentation
 
 - [Roadmap](docs/roadmap.md): released work, the next prerelease and deferred scope.
-- [Release readiness](docs/release-readiness.md): exact Alpha12 installed evidence and historical release scope.
+- [Release readiness](docs/release-readiness.md) records the installed checks for each tested release.
 - [Installation details](docs/install.md): what each quick start step does and checks.
 - [Admitted request profile](docs/request-profile.md): the one request shape the driver accepts.
 - [Running workloads](docs/workloads.md): files, toolchains, ports and other differences from a Linux sandbox.

@@ -4,6 +4,13 @@
 
 This file records changes for each release. Release tags are `v<version>`, matching `version` in `Cargo.toml`. `UPSTREAM_REVISION` records the pristine OpenShell base; each bundle's `source-manifest.json` records the exact compatible source and tracked patches. See the [roadmap](docs/roadmap.md) for priorities.
 
+## 0.1.0-alpha.13 (candidate)
+
+- Update `url` to 2.5.9 and `form_urlencoded` to 1.2.3 in the driver and matched OpenShell build for RUSTSEC-2026-0592.
+- Avoid consuming a helper scheduler slot when Inspect, Stop or Delete targets an unknown sandbox. Every provisioned UID remains single-use.
+- Document how to promote an approved generated executable to a root-owned path and authorize it with an explicit proxy policy. [Networked generated tools](docs/workloads.md#networked-generated-tools)
+- Add a fixed signing identifier for experimental Developer ID helper builds and a Full Disk Access profile that verifies the identifier and Apple team. Release bundles still use ad hoc signing. [Developer ID workflow](docs/development.md#releases)
+
 ## 0.1.0-alpha.12 (2026-11-17)
 
 - Inspect the mounted APFS root snapshot through one descriptor instead of an ambiguous parent-volume `diskutil` field during update staging. Require root/snapshot/read-only flags, valid kernel sealing state and explicit authenticated-root protection; retain full SIP and FDA. The existing read-only host test passed without rebooting. Alpha11 remained unpublished after its earlier probe refused the host.

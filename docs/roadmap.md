@@ -18,7 +18,7 @@ passed qualification and acceptance without a reboot.
 | MCP example | Shipped in Alpha12. Its separate installed Alpha8 exercise passed allowed `read_status`, proxy-denied `echo`, full effective policy and cleanup. That MCP result retains its Alpha8 scope. |
 | Root-snapshot qualification | Shipped in Alpha12 at `1190ca26`. Same-descriptor kernel queries and explicit authenticated-root protection verify the booted root. Exact-bundle qualification and acceptance passed without rebooting; no security setting or qualification result was overridden. |
 | Release preparation | Alpha9, Alpha10 and Alpha11 remain unpublished candidates. Alpha12 includes the reviewed fixes, matched source and qualified Z3 pin; source CI, tagged build and artifact verification passed. |
-| Matched OpenShell | Alpha12 retains its published eight-patch source. Development retains the pristine pin and applies nine patches, including the `url` advisory fix. [Patch inventory](../patches/OpenShell/README.md#published-and-development-sources) |
+| Matched OpenShell | Alpha12 retains its published eight-patch source. Development retains the pristine pin and applies ten patches, including the `url` and `curve25519-dalek` advisory fixes. [Patch inventory](../patches/OpenShell/README.md#published-and-development-sources) |
 | Gateway connection diagnostics | [OpenShell PR #5640](https://github.com/ai-openshell/openshell/pull/5640) is open for review. Alpha12 uses the earlier CLI diagnostic. |
 
 ## Work in progress

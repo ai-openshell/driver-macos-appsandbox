@@ -1108,20 +1108,20 @@
   "publication_verified_at": "2026-11-02T17:44:16.261246+00:00",
   "current_compatible_source": {
     "repository": "NVIDIA/OpenShell",
-    "branch": "integration/appsandbox-url-2.5.9/shiju-nv",
-    "head": "b13f457776e66f02c6c6c41b8f2808dc2a9d3546",
-    "tree": "ca677f390576b7438382ef15d564c673d823d8b2",
-    "url": "https://github.com/ai-openshell/openshell/commit/b13f457776e66f02c6c6c41b8f2808dc2a9d3546",
+    "branch": "integration/appsandbox-dalek-5.1.0/shiju-nv",
+    "head": "1e391128f29f71a216b64e1641bc29538aaed462",
+    "tree": "d7fbb67966705582bdb89a97f824cd23e16d6509",
+    "url": "https://github.com/ai-openshell/openshell/commit/1e391128f29f71a216b64e1641bc29538aaed462",
     "base_commit": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
-    "selected_archive_inventory_sha256": "1efbe1c7d1d585b22c47975d5b32245527823f5078ef6f17b7ffc34838ac70b4",
+    "selected_archive_inventory_sha256": "5102b5d2af32bf541c959fdc8c9d1a07ac37152f4efef0c2a04afb72e959c955",
     "signature_verified": true,
     "remote_exact_head_verified": true,
     "driver_pin_advanced": false,
     "future_c92_contract_integration_drop_in_compatible": false,
     "contains_all_tracked_patches": true,
     "dco_verified": true,
-    "previous_head": "02c286ce55240a35b4f0ba389d8461abb3655ee6",
-    "patch_count": 9,
+    "previous_head": "b13f457776e66f02c6c6c41b8f2808dc2a9d3546",
+    "patch_count": 10,
     "selected_archive_paths": [
       "Cargo.toml",
       "Cargo.lock",
@@ -1142,7 +1142,7 @@
       "tests/suites/features/Cargo.lock",
       "tests/tmachine/Cargo.lock"
     ],
-    "ancillary_scope_note": "The root lockfile update addresses RUSTSEC-2026-0592. The audit policy exempts RUSTSEC-2026-0600 and denies the affected kube-client openssl-tls feature.",
+    "ancillary_scope_note": "The root lockfile updates address RUSTSEC-2026-0592 and RUSTSEC-2026-0620. The audit policy exempts RUSTSEC-2026-0600 and denies the affected kube-client openssl-tls feature.",
     "source_selection_and_pristine_digest_changed": false
   },
   "shared_lifecycle_fix": {
@@ -1520,10 +1520,10 @@
   "source_status": {
     "published_release": "v0.1.0-alpha.12",
     "published_compatibility_commit": "02c286ce55240a35b4f0ba389d8461abb3655ee6",
-    "development_version": "0.1.0-alpha.12",
-    "development_compatibility_commit": "b13f457776e66f02c6c6c41b8f2808dc2a9d3546",
+    "development_version": "0.1.0-alpha.13",
+    "development_compatibility_commit": "1e391128f29f71a216b64e1641bc29538aaed462",
     "development_compatibility_published": true,
-    "development_patch_count": 9,
+    "development_patch_count": 10,
     "additional_upstream_backport": {
       "pr": 5204,
       "commit": "bfa68b208b3e8bf816f983326a4f19466dba0572",
@@ -1531,7 +1531,7 @@
       "adaptation": "Retain async boxing required by the matched source; includes upstream regression tests"
     },
     "scope": "source_status and current_compatible_source identify the current selection. Other dated records retain their original scope, including alpha7_compatible_source. Published tags and attested manifests identify released binaries.",
-    "status_as_of": "2026-11-26",
+    "status_as_of": "2026-11-30",
     "published_driver_commit": "4929e05614335c23e78bb803f9f435ee62b40a6a",
     "published_installed_acceptance": "https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.12/installed-acceptance-v0.1.0-alpha.12.json",
     "published_installation_manifest_sha256": "22d3a7810fcb7e2303aa0e8f1b87b21807fdbfed5b1f68b676a31a93253e676f",

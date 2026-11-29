@@ -36,7 +36,7 @@ launch fails. See the [account lifetime limit](docs/operations.md#account-lifeti
 
 ## Quick start
 
-Install the [prebuilt macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.12). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
+Install the newest [published macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
 
 For an agent-assisted installation, point your agent to [AGENTS.md](AGENTS.md) and the [OpenShell App Sandbox Agent Skill](.agents/skills/openshell-appsandbox/SKILL.md). Ask it to download and verify the release, install or upgrade this Mac, qualify the host and run a sandbox lifecycle check. You handle administrator authentication and the Full Disk Access grant locally.
 
@@ -54,10 +54,12 @@ Qualification checks full SIP, Authenticated Root, the mounted root snapshot and
 
 ### 1. Download the complete release
 
-Download with `gh` or `curl`, because a browser quarantines the files. Verify the archive checksum and build provenance before extracting it:
+Use `gh` to find the newest published release and download it without browser quarantine. To install a specific version, set `release` to its published tag. Verify the archive checksum and build provenance before extraction.
 
 ```bash
-release=v0.1.0-alpha.12
+release=$(gh release list --repo ai-openshell/driver-macos-appsandbox \
+  --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // empty')
+: "${release:?No published App Sandbox release found}"
 release_name="openshell-driver-appsandbox-$release-macos-arm64"
 release_dir="$HOME/Applications/OpenShellAppSandbox/$release"
 mkdir -p "$release_dir"
@@ -81,7 +83,7 @@ export PATH="$PWD/bin:$PATH"
 
 The bundle contains `bin/openshell`, `bin/openshell-gateway`, their Z3 library, setup scripts, deploy templates, the Agent Skill and the installed e2e checks. `source-manifest.json` records the minimum macOS deployment target measured from the compiled binaries. `installation/` contains the signed helper, driver, supervisor and runner. The release notes list the installation manifest SHA-256 and helper-admin SHA-256 for step 3. The binaries are ad hoc signed and are not notarized.
 
-`source-manifest.json` identifies the driver commit, the pinned OpenShell source and every tracked patch. The [Alpha8 compatibility patches](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v0.1.0-alpha.8/patches/OpenShell/README.md) contain all patches used by this driver. Alpha8's complete compatible OpenShell source is [a5809e00](https://github.com/NVIDIA/OpenShell/commit/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9). Alpha12 selects [02c286ce](https://github.com/NVIDIA/OpenShell/commit/02c286ce55240a35b4f0ba389d8461abb3655ee6), whose selected binary source is identical and whose audit policy explicitly records the unmaintained-chrono exception. The [development patch inventory](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md) describes the current source and upstream adoption work. Use this release's matched tools for installation. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
+Use this release's matched tools for installation. `source-manifest.json` records the driver commit, the compatible OpenShell commit and every patch used in the bundle. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
 
 ### 2. Prepare the operator configuration
 

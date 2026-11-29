@@ -18,7 +18,7 @@ passed qualification and acceptance without a reboot.
 | MCP example | Shipped in Alpha12. Its separate installed Alpha8 exercise passed allowed `read_status`, proxy-denied `echo`, full effective policy and cleanup. That MCP result retains its Alpha8 scope. |
 | Root-snapshot qualification | Shipped in Alpha12 at `1190ca26`. Same-descriptor kernel queries and explicit authenticated-root protection verify the booted root. Exact-bundle qualification and acceptance passed without rebooting; no security setting or qualification result was overridden. |
 | Release preparation | Alpha9, Alpha10 and Alpha11 remain unpublished candidates. Alpha12 includes the reviewed fixes, matched source and qualified Z3 pin; source CI, tagged build and artifact verification passed. |
-| Matched OpenShell | Alpha12 retains its published eight-patch source. Development retains the pristine pin and applies ten patches, including the `url` and `curve25519-dalek` advisory fixes. [Patch inventory](../patches/OpenShell/README.md#published-and-development-sources) |
+| Matched OpenShell | Alpha12 retains its published eight-patch source. Development retains the pristine pin and applies ten patches, including the `url` and `curve25519-dalek` advisory fixes. [Patch inventory](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md#published-and-development-sources) |
 | Gateway connection diagnostics | [OpenShell PR #5640](https://github.com/ai-openshell/openshell/pull/5640) was rebased and assigned reviewers. Alpha12 uses the earlier CLI diagnostic. |
 | Networked generated tools | A client built in a sandbox used the managed proxy from an approved installation path on Alpha12. The proxy denied the workspace copy and the disallowed MCP call. [Installed check](release-readiness.md#generated-client-on-alpha12) |
 
@@ -43,13 +43,13 @@ passed qualification and acceptance without a reboot.
    upstream `main`, and nine of the original contract PRs remain open. Adapt
    the driver to a compatible source before advancing the pin or removing
    covered hunks. Check lifecycle and effective-policy behavior against that
-   source. [Adoption status](../patches/OpenShell/README.md#adoption-status)
+   source. [Adoption status](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md#adoption-status)
 
 ## Later work
 
 | Area | Remaining decision or work |
 |---|---|
-| Typed CPU and memory | The proposed OpenShell API gives scheduler requests, hard limits and sampled budgets distinct fields. Review the wire and migration design independently of gateway diagnostics and the AppSandbox release path. [Resource API proposal](resource-api-proposal.md) |
+| Typed CPU and memory | The proposed OpenShell API gives scheduler requests, hard limits and sampled budgets distinct fields. Review the wire and migration design independently of gateway diagnostics and the AppSandbox release path. [Resource API proposal](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/docs/resource-api-proposal.md) |
 | Independent security review | Review the root/FDA helper and isolation boundaries before expanding the product's trust claims. Internal change reviews are not an independent product security assessment. |
 | SQLite compatibility copy | Remove the local SQLx manifest adjustment when a compatible released binding update is available; [SQLx #4516](https://github.com/transact-rs/sqlx/issues/4516) remains open as of this update. |
 

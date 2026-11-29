@@ -3,8 +3,8 @@
 # Installation details
 
 This page explains the published-bundle [quick start](../README.md#quick-start).
-Use Alpha12 and its complete matched tools. Its
-[release readiness](release-readiness.md) records the exact installed scope.
+Use the tools from the same release bundle. The
+[release readiness record](release-readiness.md) describes the installed checks.
 Development builds have their own [build and validation workflow](development.md).
 
 ## Get the published bundle

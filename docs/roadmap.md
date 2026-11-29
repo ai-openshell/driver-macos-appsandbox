@@ -2,7 +2,7 @@
 
 # Roadmap
 
-Updated November 26, 2026. AppSandbox changes land on this repository's
+Updated November 29, 2026. AppSandbox changes land on this repository's
 `v1alpha1` branch. Alpha12 is published and installed. The exact tagged bundle
 passed qualification and acceptance without a reboot.
 
@@ -19,14 +19,14 @@ passed qualification and acceptance without a reboot.
 | Root-snapshot qualification | Shipped in Alpha12 at `1190ca26`. Same-descriptor kernel queries and explicit authenticated-root protection verify the booted root. Exact-bundle qualification and acceptance passed without rebooting; no security setting or qualification result was overridden. |
 | Release preparation | Alpha9, Alpha10 and Alpha11 remain unpublished candidates. Alpha12 includes the reviewed fixes, matched source and qualified Z3 pin; source CI, tagged build and artifact verification passed. |
 | Matched OpenShell | Alpha12 retains its published eight-patch source. Development retains the pristine pin and applies ten patches, including the `url` and `curve25519-dalek` advisory fixes. [Patch inventory](../patches/OpenShell/README.md#published-and-development-sources) |
-| Gateway connection diagnostics | [OpenShell PR #5640](https://github.com/ai-openshell/openshell/pull/5640) is open for review. Alpha12 uses the earlier CLI diagnostic. |
+| Gateway connection diagnostics | [OpenShell PR #5640](https://github.com/ai-openshell/openshell/pull/5640) was rebased and assigned reviewers. Alpha12 uses the earlier CLI diagnostic. |
+| Networked generated tools | A client built in a sandbox used the managed proxy from an approved installation path on Alpha12. The proxy denied the workspace copy and the disallowed MCP call. [Installed check](release-readiness.md#generated-client-on-alpha12) |
 
 ## Work in progress
 
 | Area | Current work | Next |
 |---|---|---|
-| Networked generated tools | The [operator workflow](workloads.md#networked-generated-tools) publishes an approved build at a fresh root-owned path for use with an explicit proxy policy. | Exercise the workflow with a generated client on a qualified Mac. |
-| Account lifetime | Inspect, Stop and Delete for unknown sandboxes skip slot allocation. Each provisioned UID remains single-use. | Evaluate a fresh reserved range and the evidence needed for recycling. [Account capacity proposal](account-capacity.md) |
+| Account lifetime | Inspect, Stop and Delete for unknown sandboxes skip slot allocation in the Alpha13 candidate. The qualification Mac showed no current users, groups or processes in 63000–63999. | Verify prior assignments on a newly provisioned Mac before reserving a second single-use range. [Account capacity proposal](account-capacity.md) |
 | Signing and Full Disk Access | The signing script assigns a stable Developer ID helper identifier. The [experimental MDM profile](install.md#full-disk-access) checks that identifier, the expected team and the Developer ID certificate class. | Sign and notarize a candidate, qualify it and check Full Disk Access across two signed builds. |
 
 ## Next work, in order

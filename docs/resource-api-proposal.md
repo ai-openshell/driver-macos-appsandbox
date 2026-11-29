@@ -1,11 +1,12 @@
 # OpenShell CPU and memory requirements
 
-Proposal for review, independent of gateway diagnostics PR #5640 and the
-App Sandbox release path. OpenShell `main` has scalar CPU and memory limits on
-named workload templates, a legacy inline resource map, and separate driver
-request and limit fields. The typed API in #3012 closed unmerged. Continue
-the resource-design discussion in #5111 and coordinate sampled budget support
-with #5119. [Public schema](https://github.com/ai-openshell/openshell/blob/9996a59e93f64576b0cfb67c266a042059f9d766/proto/openshell.proto#L1255)
+OpenShell accepted the direction for typed portable resource requirements in
+RFC 0004. The CPU and memory implementation in #3012 closed unmerged. OpenShell
+`main` has scalar CPU and memory limits on named workload templates, a legacy
+inline resource map, and separate driver request and limit fields. This proposal
+gives #5111 a concrete wire and migration design and uses the sampled budget
+contract proposed in #5119. [RFC 0004](https://github.com/ai-openshell/openshell/blob/659b45f3bed896897de20a8b67289916a3d9fffc/rfc/0004-sandbox-resource-requirements/README.md)
+[Public schema](https://github.com/ai-openshell/openshell/blob/9996a59e93f64576b0cfb67c266a042059f9d766/proto/openshell.proto#L1255)
 [Closed #3012](https://github.com/ai-openshell/openshell/pull/3012)
 [#5111](https://github.com/ai-openshell/openshell/issues/5111)
 [#5119](https://github.com/ai-openshell/openshell/pull/5119)

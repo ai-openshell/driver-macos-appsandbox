@@ -92,7 +92,8 @@ Build a macOS arm64 client that makes its own requests through the managed
 HTTP(S) proxy and trusts its CA bundle. The commands below install one
 executable. Use macOS system libraries or already installed, reviewed
 dependencies at protected paths. Keep any code the client loads out of
-writable locations.
+writable locations. When using Apple's Command Line Tools, follow the
+[native C example](../examples/native/README.md) to use the installed compiler.
 
 Export the artifact from the build sandbox to a private directory on the host.
 The examples in this section use Bash or Zsh.

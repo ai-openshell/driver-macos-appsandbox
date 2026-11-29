@@ -87,6 +87,19 @@ The separate narrow-policy and MCP checks retain their Alpha8 scope. Older
 Codex, toolchain/budget, recovery and host-resource results retain their original
 release scope; none was rerun for Alpha12.
 
+### Generated client on Alpha12
+
+On November 29, 2026, the same Alpha12 installation passed host qualification
+on macOS 26.7.3 (25G342) after three local accounts' primary GIDs were restored
+from their verified leases. A workload compiled an arm64 MCP client with the
+installed Command Line Tools. Its exported binary matched an independent build
+byte for byte and passed signature verification. The operator installed the
+reviewed binary at a root-owned path and added that path to policy. The proxy
+denied the workspace copy with HTTP 403. The approved binary's `read_status`
+call returned HTTP 200. Its `echo` call returned HTTP 403 and never reached the
+fixture. Deletion removed the test account and its processes. The two existing
+sandboxes stayed stopped. [Operator workflow](workloads.md#networked-generated-tools)
+
 ## Historical Alpha8 evidence
 
 | Identity | Alpha8 |

@@ -3756,7 +3756,13 @@ fn qualification_bundle(generation: &str) -> Result<SupervisorAuthBundle, Status
         sandbox_token: placeholder()?,
         sandbox_expires_at: 0,
         ssh_host_private_key: None,
+        traces_otlp_headers: None,
         ocsf_otlp_headers: None,
+        agent_otlp_headers: None,
+        otlp_tls: Vec::new(),
+        traces_otlp_tls: None,
+        ocsf_otlp_tls: None,
+        agent_otlp_tls: None,
     })
 }
 

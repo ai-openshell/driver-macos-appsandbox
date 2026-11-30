@@ -20,7 +20,7 @@ runtime = [
     "dep:openshell-supervisor", "dep:openshell-supervisor-network", "dep:openshell-sandbox-backend",
     "dep:openshell-supervisor-process", "dep:openshell-ocsf",
     "dep:openshell-policy", "dep:miette", "dep:plist", "dep:quick-xml", "dep:rustls",
-    "dep:rustls-pemfile", "dep:tokio-rustls",
+    "dep:tokio-rustls",
     "dep:russh-sftp", "dep:rustix",
 ]
 
@@ -61,7 +61,6 @@ quick-xml = { version = "0.42", optional = true }
 russh-sftp = { version = "3.0", optional = true }
 rustix = { version = "1.1", features = ["fs"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "logging", "tls12", "aws_lc_rs"], optional = true }
-rustls-pemfile = { version = "2", optional = true }
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12", "aws_lc_rs"], optional = true }
 tokio = { version = "1.53.3", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync", "net"] }

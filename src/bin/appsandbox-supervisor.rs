@@ -16,11 +16,12 @@ mod platform {
     use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
     use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _};
     use std::path::{Component, Path};
+    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
-    use std::sync::{Arc, Mutex};
 
     use clap::Parser;
     use miette::{IntoDiagnostic as _, Result, WrapErr as _, miette};
+    use openshell_core::grpc_client::{GatewayCredentials, GatewayEndpoint};
     use openshell_core::isolation_registration::SandboxTransport;
     use openshell_core::sandbox_env;
     use openshell_driver_appsandbox::backend::qualify_host;
@@ -39,12 +40,13 @@ mod platform {
         DedicatedUid, kill_own_uid_peers, verify_current_credentials,
     };
     use openshell_isolation_interface::contract::BackendDescriptor;
-    use openshell_ocsf::{OcsfJsonlLayer, OcsfShorthandLayer};
+    use openshell_ocsf::{OcsfJsonSettings, OcsfJsonlLayer, OcsfShorthandLayer};
     use openshell_sandbox_backend::boundary_protocol::{
         SandboxTlsClientConfig, generate_sandbox_tls_material,
     };
-    use openshell_supervisor::SandboxRunConfig;
     use openshell_supervisor::backend_setup::{BackendRegistration, BackendRegistrations};
+    use openshell_supervisor::{SandboxInstanceBindings, SandboxInstanceConfig};
+    use openshell_supervisor_network::run::{PolicyDnsIpv6Egress, ProxyTlsFiles};
     use openshell_supervisor_network::upstream_proxy::UpstreamProxyArgs;
     use tracing_subscriber::filter::LevelFilter;
     use tracing_subscriber::{
@@ -679,14 +681,14 @@ mod platform {
             inner: setup,
             proxy,
         };
-        let _ = openshell_core::grpc_client::install_supervisor_auth_bundle(&config.auth_bundle)?;
+        let gateway_credentials = GatewayCredentials::from_auth_bundle(&config.auth_bundle)?;
         tokio::spawn(report_gateway_attachment(
             config.health_socket_path.clone(),
             config.cleanup.clone(),
             config.descriptor.clone(),
         ));
         let (tx, _log_push) = openshell_supervisor_process::log_push::spawn_log_push_task(
-            config.endpoint.clone(),
+            GatewayEndpoint::new(config.endpoint.as_str(), gateway_credentials.clone()),
             config.sandbox_id.clone(),
         );
         let push_layer = openshell_supervisor_process::log_push::LogPushLayer::new(
@@ -694,7 +696,6 @@ mod platform {
             tx,
         );
         let ocsf_enabled = Arc::new(AtomicBool::new(config.ocsf_enabled));
-        let ocsf_schema = Arc::new(Mutex::new(config.ocsf_schema));
         let filter = EnvFilter::try_new(&config.log_level)
             .into_diagnostic()
             .wrap_err("invalid supervisor log level")?;
@@ -707,7 +708,6 @@ mod platform {
             .with(
                 OcsfJsonlLayer::new(std::io::stdout())
                     .with_enabled_flag(ocsf_enabled.clone())
-                    .with_target_version(ocsf_schema.clone())
                     .with_filter(LevelFilter::INFO),
             )
             .with(push_layer)
@@ -726,42 +726,57 @@ mod platform {
             config.interactive,
             config.await_main_process_attachment,
         );
+        let instance = SandboxInstanceConfig {
+            app_router: None,
+            command: main.command,
+            workdir: Some(config.workdir),
+            timeout_secs: config.timeout_secs,
+            interactive: main.tty,
+            await_main_process_attachment: main.await_main_process_attachment,
+            sandbox_id: Some(config.sandbox_id),
+            sandbox: Some(config.sandbox_name),
+            container_image: String::new(),
+            container_image_uid: None,
+            openshell_endpoint: Some(config.endpoint),
+            gateway_home: None,
+            policy_rules: path_string(config.policy_rules)?,
+            policy_data: path_string(config.policy_data)?,
+            ssh_socket_path: path_string(config.ssh_socket_path)?,
+            shared_ssh_socket: false,
+            upstream_proxy_args: UpstreamProxyArgs::default(),
+            additional_ca_bundle: None,
+            policy_dns_ipv6_egress: PolicyDnsIpv6Egress::Disabled,
+            nat64_prefixes: Vec::new(),
+            backend_descriptor: BackendDescriptor {
+                backend_name: BACKEND_NAME.to_owned(),
+                payload: boundary.driver_descriptor().to_vec(),
+            },
+            auth_bundle: config.auth_bundle,
+            admitted_isolation_backend: Some(BACKEND_NAME.to_owned()),
+            main_exit_marker: Some(config.main_exit_marker),
+            // Match the upstream dedicated supervisor's startup timeout.
+            attach_request_timeout: std::time::Duration::from_secs(300),
+            trace_context: None,
+            provider_identity: Default::default(),
+            proxy_tls: ProxyTlsFiles::from_environment(),
+            takeover: None,
+            supervisor_recovery_timeout_secs: None,
+            otlp_agent_endpoint: None,
+            otlp_agent_protocol: Default::default(),
+        };
+        let bindings = SandboxInstanceBindings::dedicated(
+            &instance,
+            gateway_credentials,
+            OcsfJsonSettings {
+                enabled: ocsf_enabled,
+            },
+        );
         let run = openshell_supervisor::run_sandbox_with_backend(
             &setup,
-            SandboxRunConfig {
-                command: main.command,
-                workdir: Some(config.workdir),
-                timeout_secs: config.timeout_secs,
-                interactive: main.tty,
-                await_main_process_attachment: main.await_main_process_attachment,
-                sandbox_id: Some(config.sandbox_id),
-                sandbox: Some(config.sandbox_name),
-                openshell_endpoint: Some(config.endpoint),
-                policy_rules: path_string(config.policy_rules)?,
-                policy_data: path_string(config.policy_data)?,
-                ssh_socket_path: path_string(config.ssh_socket_path)?,
-                health_socket_path: Some(config.health_socket_path),
-                health_port: None,
-                ocsf_enabled,
-                ocsf_schema_version: ocsf_schema,
-                upstream_proxy_args: UpstreamProxyArgs {
-                    https_proxy: None,
-                    proxy_dial_ip: None,
-                    no_proxy: None,
-                    proxy_auth_file: None,
-                    proxy_auth_allow_insecure: false,
-                    proxy_connect_by_hostname: false,
-                    proxy_ca_bundle: None,
-                },
-                additional_ca_bundle: None,
-                backend_descriptor: BackendDescriptor {
-                    backend_name: BACKEND_NAME.to_owned(),
-                    payload: boundary.driver_descriptor().to_vec(),
-                },
-                auth_bundle: config.auth_bundle,
-                admitted_isolation_backend: Some(BACKEND_NAME.to_owned()),
-                main_exit_marker: Some(config.main_exit_marker),
-            },
+            instance,
+            bindings,
+            Some(config.health_socket_path),
+            None,
         );
         let result = tokio::select! {
             result = run => result,

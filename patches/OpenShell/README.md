@@ -2,7 +2,7 @@
 
 # OpenShell compatibility patches
 
-The [App Sandbox driver](https://github.com/ai-openshell/driver-macos-appsandbox) applies temporary backports to the exact commit in [UPSTREAM_REVISION](../../UPSTREAM_REVISION), currently `1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97`. Adopt the required OpenShell changes, validate the driver against that source, then advance the pin and remove the covered patches. An open PR does not replace code in the pinned source.
+The [App Sandbox driver](https://github.com/ai-openshell/driver-macos-appsandbox) applies temporary backports to the exact commit in [UPSTREAM_REVISION](../../UPSTREAM_REVISION). Adopt the required OpenShell changes, validate the driver against that source, then advance the pin and remove the covered patches. An open PR does not replace code in the pinned source.
 
 The published release and development sources are distinguished below. [Adoption status](#adoption-status) tracks the newer OpenShell work; [upstream-status.json](upstream-status.json) retains exact source revisions and historical check evidence. Its `source_status` and `current_compatible_source` fields identify the current selection. The driver [roadmap](../../docs/roadmap.md) records priorities.
 
@@ -32,7 +32,7 @@ patches are unchanged. Migrating the workspace and transitive SQLx/Kubernetes
 consumers is separate work; no patched chrono version is available. Alpha9's
 source audit refused this advisory, and that candidate remains unpublished.
 
-Alpha13 and current development keep the pristine pin and apply ten patches.
+Alpha13 used pristine pin `1d880c9a` and ten patches.
 Patch `0009` updates `url` to 2.5.9 and
 `form_urlencoded` to 1.2.3 for [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html).
 Patch `0010` updates `curve25519-dalek` to 5.1.0 for
@@ -41,6 +41,8 @@ The [matching OpenShell snapshot](https://github.com/ai-openshell/openshell/tree
 includes both lockfile updates and retains the audit exception for RUSTSEC-2026-0600.
 The audit bans the affected `kube-client` feature, `openssl-tls`. The
 workspace uses `rustls-tls`.
+
+Development uses OpenShell [ee006bb8](https://github.com/ai-openshell/openshell/commit/ee006bb8015b1451b696021d6bddaa9d725bd306) and four patches. The pin includes the integer converter, the URL fix and the `curve25519-dalek` update. `0002` carries the remaining App Sandbox contracts across the newer gateway and supervisor APIs. It uses the v2 launch-policy capability for the changed Start request field and preserves the persisted launch-policy field. Keep the gateway, CLI and driver from the same build.
 
 The release tag and each bundle's `source-manifest.json` identify its exact
 inputs. Historical Alpha7 retains the six-patch source
@@ -62,7 +64,7 @@ Follow the [installation guide](../../docs/install.md) for host qualification.
 |---|---|---|---|
 | `0001` | Reserved proxy listeners and per-connection executable identity | [#4804](https://github.com/NVIDIA/OpenShell/issues/4804), [PR #4806](https://github.com/NVIDIA/OpenShell/pull/4806) | Preserves the launcher's socket reservation and identifies each proxy connection. |
 | `0002` | Report denied backend Attach | [#4739](https://github.com/NVIDIA/OpenShell/issues/4739), [PR #4791](https://github.com/NVIDIA/OpenShell/pull/4791) | Separates policy refusal from transport failure and protects concurrently authored policy revisions. |
-| `0002` | Integer driver configuration | [#5106](https://github.com/ai-openshell/openshell/issues/5106), [PR #5117](https://github.com/ai-openshell/openshell/pull/5117) | Merged upstream. The pinned source still uses the backport to preserve integers through typed driver decoding. |
+| Upstream | Integer driver configuration | [#5106](https://github.com/ai-openshell/openshell/issues/5106), [PR #5117](https://github.com/ai-openshell/openshell/pull/5117) | The current pin supplies the shared typed converter. |
 | `0002` | Bounded backend startup status | [#5107](https://github.com/NVIDIA/OpenShell/issues/5107), [PR #5118](https://github.com/NVIDIA/OpenShell/pull/5118) | Reports construction, attachment and confirmation failures; follows PR #4791. |
 | `0002` | Backend filesystem prerequisites and policy identity | [#5108](https://github.com/NVIDIA/OpenShell/issues/5108), [PR #5120](https://github.com/NVIDIA/OpenShell/pull/5120) | Uses the same effective policy and provider snapshot for admission, delivery and endpoint evidence. |
 | `0002` | Generation-bound launch policy | [#5109](https://github.com/NVIDIA/OpenShell/issues/5109), [PR #5121](https://github.com/NVIDIA/OpenShell/pull/5121) | Retains admitted input across retries and recovery; follows frozen-policy PR #4735. |
@@ -70,18 +72,8 @@ Follow the [installation guide](../../docs/install.md) for host qualification.
 | `0002` | Resource enforcement and sampled budgets | [#5111](https://github.com/ai-openshell/openshell/issues/5111), [PR #5119](https://github.com/ai-openshell/openshell/pull/5119) | Distinguishes hard limits, scheduler requests and sampled termination. [Typed CPU and memory proposal](../../docs/resource-api-proposal.md) |
 | `0002` | TCP target validation | [#5112](https://github.com/NVIDIA/OpenShell/issues/5112), [PR #5115](https://github.com/NVIDIA/OpenShell/pull/5115) | Rejects invalid targets before gateway lookup or local listener allocation. |
 | `0003` | Git version freshness and archive ownership | [#4186](https://github.com/NVIDIA/OpenShell/issues/4186), [PR #3844](https://github.com/NVIDIA/OpenShell/pull/3844) | Covers source-owned Git metadata and the nested archive guard. |
-| `0004` | Dependency security fixes | [PR #5122](https://github.com/NVIDIA/OpenShell/pull/5122), [PR #5123](https://github.com/NVIDIA/OpenShell/pull/5123), both merged | Updates the SSH and Markdown dependencies while retaining the current driver contracts. Still needed on the older pristine pin. |
-| `0005` | Dependency advisory remediation | [PR #4924](https://github.com/NVIDIA/OpenShell/pull/4924), [PR #5026](https://github.com/NVIDIA/OpenShell/pull/5026), [PR #5030](https://github.com/NVIDIA/OpenShell/pull/5030) | Backports SPIFFE/crypto, Tokio and Z3/compression updates. The driver's TLS lockfile update is separate. |
-| `0006` | Stop retained compute after Completed or failed main | Already fixed on main by [#4873](https://github.com/NVIDIA/OpenShell/pull/4873), commit `37712756de4daf09262ed80abcad69340a9f6f70` | Minimal compatible backport: only confirmed Stopped is settled; successful cleanup, failure recovery and explicit fresh Start have regression coverage. No duplicate upstream issue. |
 
-`0008` updates hickory-proto to 0.26.2, rustix to 1.1.6 and bundled SQLite to
-3.54.1 through libsqlite3-sys 0.39.1. SQLx 0.9.0's SQLite binding ceiling needs a
-local copy with only its normalized manifest adjusted; original Rust source and
-licenses are retained. Remove that copy when [SQLx #4516](https://github.com/transact-rs/sqlx/issues/4516)
-has a compatible released fix. No advisory exception is added.
-
-`0007` adopts the merged shared gateway stopped-state fix. Kubernetes PR #5196
-applies only to that backend. The current pin still requires the earlier patches.
+`0008` keeps the bundled SQLite update to 3.54.1 through `libsqlite3-sys` 0.39.1. The pinned SQLx 0.9.1 accepts this binding. The matched audit policy permits the driver's existing SHA-256 implementation for native launch and executable integrity checks.
 
 `0002` combines separately scoped changes and their integration resolutions. Use the existing PRs; do not publish the backport as one combined OpenShell PR.
 
@@ -102,9 +94,7 @@ closed without merging. #5119 targets `main` and treats the typed migration as
 separate work. The [resource API proposal](../../docs/resource-api-proposal.md)
 describes a migration for review.
 
-Dependency PRs `#5122`, `#5123`, `#4924`, `#5026` and `#5030`, the Completed-stop
-fix `#4873`, and stopped-watch fix `#5204` are merged. The driver still needs a
-compatible upstream source before advancing the pin.
+The development pin includes dependency fixes #5122, #5123, #4924, #5026, #5030 and #6078, the Completed-stop fix #4873 and stopped-watch fix #5204.
 
 The separately reviewed future-contract integration was recorded on 2026-11-03
 at [0cd51131](https://github.com/NVIDIA/OpenShell/commit/0cd511316bc023db2aba0f24175d07a87b04d0bd),

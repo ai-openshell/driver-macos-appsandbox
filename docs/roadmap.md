@@ -2,7 +2,7 @@
 
 # Roadmap
 
-Updated November 29, 2026. AppSandbox changes land on this repository's
+Updated November 30, 2026. AppSandbox changes land on this repository's
 `v1alpha1` branch. Alpha13 is published and installed. The exact tagged bundle
 passed qualification and acceptance without a reboot.
 
@@ -20,13 +20,14 @@ passed qualification and acceptance without a reboot.
 | Root-snapshot qualification | Shipped in Alpha12 at `1190ca26`. Same-descriptor kernel queries and explicit authenticated-root protection verify the booted root. Exact-bundle qualification and acceptance passed without rebooting; no security setting or qualification result was overridden. |
 | Release preparation | Alpha9, Alpha10 and Alpha11 remain unpublished candidates. Alpha12 includes the reviewed fixes, matched source and qualified Z3 pin; source CI, tagged build and artifact verification passed. |
 | Matched OpenShell | Alpha13 uses ten patches, including the `url` and `curve25519-dalek` advisory fixes. The pristine pin is unchanged. [Patch inventory](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md#published-and-development-sources) |
-| Gateway connection diagnostics | [OpenShell PR #5640](https://github.com/ai-openshell/openshell/pull/5640) passed required checks after its rebase and awaits assigned reviewers. Alpha13 uses the earlier CLI diagnostic. |
+| Gateway connection diagnostics | [OpenShell PR #5640](https://github.com/ai-openshell/openshell/pull/5640) is in review. Its required checks passed after the rebase. Alpha13 uses the earlier CLI diagnostic. |
 | Networked generated tools | A client built in a sandbox used the managed proxy from an approved installation path on Alpha12. The proxy denied the workspace copy and the disallowed MCP call. [Installed check](release-readiness.md#generated-client-on-alpha12) |
 
 ## Work in progress
 
 | Area | Current work | Next |
 |---|---|---|
+| OpenShell pin | The candidate uses `ee006bb8` and four compatibility patches. It adopts the upstream integer converter and dependency fixes. | Run the matched bundle through installed lifecycle and policy acceptance before promoting the pin. |
 | Account lifetime | Alpha13 skips slot allocation for Inspect, Stop and Delete of unknown sandboxes. The qualification Mac showed no current users, groups or processes in 63000–63999. | Verify prior assignments on a newly provisioned Mac before reserving a second single-use range. [Account capacity proposal](account-capacity.md) |
 
 ## Next work, in order
@@ -52,7 +53,6 @@ passed qualification and acceptance without a reboot.
 | Developer ID and Full Disk Access | Use an approved signing environment to notarize two builds and check whether the Full Disk Access grant survives the upgrade. The experimental MDM profile checks the helper identifier, team and Developer ID certificate class. [Signing workflow](development.md#releases) |
 | Typed CPU and memory | The proposed OpenShell API gives scheduler requests, hard limits and sampled budgets distinct fields. Review the wire and migration design independently of gateway diagnostics and the AppSandbox release path. [Resource API proposal](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/docs/resource-api-proposal.md) |
 | Independent security review | Review the root/FDA helper and isolation boundaries before expanding the product's trust claims. Internal change reviews are not an independent product security assessment. |
-| SQLite compatibility copy | Remove the local SQLx manifest adjustment when a compatible released binding update is available; [SQLx #4516](https://github.com/transact-rs/sqlx/issues/4516) remains open as of this update. |
 
 ## Deferred scope
 

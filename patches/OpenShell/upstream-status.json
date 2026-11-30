@@ -2,7 +2,7 @@
   "format_version": 1,
   "checked_at": "2026-11-02T19:29:17.765601+00:00",
   "repository": "NVIDIA/OpenShell",
-  "driver_pin": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
+  "driver_pin": "ee006bb8015b1451b696021d6bddaa9d725bd306",
   "inspected_upstream_main": "00528d24a6c361349a3e5d4926c22a5aa4b8a978",
   "template_revision": "42671c2dd2c02b744850e0bda72b99d5509969c1",
   "templates": {
@@ -622,7 +622,7 @@
   "patches": [
     {
       "file": "0001-native-proxy-listeners.patch",
-      "sha256": "ccf952899b66148a8db9327d10d47b49efa21cfb721f7476ebd510e2fa74b2e4",
+      "sha256": "9b0a70906a94157c688687fe6f40d80a5dd1fa6ba443ea68e6f76369fd4bb26e",
       "sources": [
         "pr:4806"
       ],
@@ -630,7 +630,7 @@
     },
     {
       "file": "0002-shared-compute-contracts.patch",
-      "sha256": "f8261d963127782fd29af0da0d003b1756116cb1147b404f0c34b1e2d4df2a59",
+      "sha256": "4796984de1c8ab1c3451bfd95cbecf923547c62e8f4cedac83bd8f2a1084b55e",
       "sources": [
         "pr:4791",
         "pr:5116",
@@ -655,36 +655,23 @@
     },
     {
       "file": "0003-source-version-metadata.patch",
-      "sha256": "6f8f31139130a92000790021d1861e63fe2fd3957f936f10ac450214f2e07430",
+      "sha256": "30ad4bb1a346a2a6707271b5575b3acdb8839103653e4dfc3c3b52afec7bcf01",
       "sources": [
         "pr:3844"
       ],
       "remove_when": "The pin includes the source-root ownership guard and preserves regular/linked-worktree metadata and source-archive package-version fallback."
     },
     {
-      "file": "0004-security-dependencies.patch",
-      "sha256": "17d94391fe4fb8f5b91dfdb55bd7545bf25e0d5a69c249b499448830db02390e",
+      "file": "0008-security-dependency-refresh.patch",
+      "sha256": "bfb8eb1b447ebfd1ca898fbc669c3cde73c7715aa2371dbf539b325ca6e74728",
       "sources": [
-        "pr:5122",
-        "pr:5123"
+        "https://github.com/transact-rs/sqlx"
       ],
-      "remove_when": "The pin includes the patched SSH/Markdown dependencies and matching verified-key Handler API, with the locked driver and paired tools validated together."
-    },
-    {
-      "file": "0005-dependency-advisories.patch",
-      "sha256": "ce01a811cd1b0fd07588a301aedfe1cb9ff9d72f6b7e9b32c001d4d328fe571f",
-      "sources": [
-        "commit:95351a9c153c66936d3d0877b90151e3bca1776d",
-        "pr:4924",
-        "pr:5026",
-        "pr:5030"
-      ],
-      "scope": "Selected production dependency ownership/API adaptations and lockfile changes; complete-source audit policy and nested workspace locks remain outside the binary archive.",
-      "remove_when": "The pin contains the fixed dependency owners and compatible API adaptations, and the locked driver, paired tools, configured audit and native Z3 ABI are validated together."
+      "remove_when": "Upstream locks libsqlite3-sys to 0.39.1 or a compatible patched version."
     }
   ],
   "runtime_changed": true,
-  "pin_advanced": false,
+  "pin_advanced": true,
   "publication_note": "The 2026-11-02 scoped PR and combined-integration snapshot remains unchanged: dd1a55bf is qualified with upstream main be5, with the recorded exact-head Branch Checks/Core E2E results and historical contexts retained. Alpha4 targets compatible source 95351a9c and the same five tracked production patches. The base pin and patch files are preserved. Alpha1, Alpha2 and Alpha3 tags and assets remain historical and immutable; Alpha3 was published and its GitHub binaries were installed and qualified on the recorded macOS26.7.1 host. The Alpha4 target tag and attested source manifest identify its eventual binary source; no Alpha4 publication or hosted result is predicted. No agent-created PR is involved.",
   "parent_issue": {
     "number": 5114,
@@ -1108,20 +1095,20 @@
   "publication_verified_at": "2026-11-02T17:44:16.261246+00:00",
   "current_compatible_source": {
     "repository": "NVIDIA/OpenShell",
-    "branch": "integration/appsandbox-dalek-5.1.0/shiju-nv",
-    "head": "1e391128f29f71a216b64e1641bc29538aaed462",
-    "tree": "d7fbb67966705582bdb89a97f824cd23e16d6509",
-    "url": "https://github.com/ai-openshell/openshell/commit/1e391128f29f71a216b64e1641bc29538aaed462",
-    "base_commit": "1d880c9acdf0bbd5b5cedeba26c9ee37bb0a5c97",
-    "selected_archive_inventory_sha256": "5102b5d2af32bf541c959fdc8c9d1a07ac37152f4efef0c2a04afb72e959c955",
+    "branch": "integration/appsandbox-ee006bb8/shiju-nv",
+    "head": "4007fb9bcbfcb288dc60631775fcbb8848b0beb8",
+    "tree": "a9d399ee396fc53a024d9e7128efe476f4274eeb",
+    "url": "https://github.com/ai-openshell/openshell/commit/4007fb9bcbfcb288dc60631775fcbb8848b0beb8",
+    "base_commit": "ee006bb8015b1451b696021d6bddaa9d725bd306",
+    "selected_archive_inventory_sha256": "866a26607690152839719ecba640c618950e039f03d4012d1ed60c4f29da7287",
     "signature_verified": true,
     "remote_exact_head_verified": true,
-    "driver_pin_advanced": false,
+    "driver_pin_advanced": true,
     "future_c92_contract_integration_drop_in_compatible": false,
     "contains_all_tracked_patches": true,
     "dco_verified": true,
-    "previous_head": "b13f457776e66f02c6c6c41b8f2808dc2a9d3546",
-    "patch_count": 10,
+    "previous_head": "1e391128f29f71a216b64e1641bc29538aaed462",
+    "patch_count": 4,
     "selected_archive_paths": [
       "Cargo.toml",
       "Cargo.lock",
@@ -1129,21 +1116,14 @@
       "LICENSE",
       "crates",
       "proto",
-      "scripts"
+      "scripts",
+      "tests/policy-conformance"
     ],
     "complete_source_ancillary_changes": [
-      "deny.toml",
-      "e2e/rust/Cargo.lock",
-      "examples/governance-interceptor/Cargo.lock",
-      "examples/isolation-backend-v8/Cargo.lock",
-      "examples/supervisor-middleware-content-guard/Cargo.lock",
-      "tests/suites/conformance/Cargo.lock",
-      "tests/suites/drivers/Cargo.lock",
-      "tests/suites/features/Cargo.lock",
-      "tests/tmachine/Cargo.lock"
+      "deny.toml"
     ],
-    "ancillary_scope_note": "The root lockfile updates address RUSTSEC-2026-0592 and RUSTSEC-2026-0620. The audit policy exempts RUSTSEC-2026-0600 and denies the affected kube-client openssl-tls feature.",
-    "source_selection_and_pristine_digest_changed": false
+    "ancillary_scope_note": "The audit permits the external App Sandbox driver’s existing SHA-256 dependency for native launch and executable integrity digests.",
+    "source_selection_and_pristine_digest_changed": true
   },
   "shared_lifecycle_fix": {
     "repository": "NVIDIA/OpenShell",
@@ -1521,9 +1501,9 @@
     "published_release": "v0.1.0-alpha.13",
     "published_compatibility_commit": "1e391128f29f71a216b64e1641bc29538aaed462",
     "development_version": "0.1.0-alpha.13",
-    "development_compatibility_commit": "1e391128f29f71a216b64e1641bc29538aaed462",
+    "development_compatibility_commit": "4007fb9bcbfcb288dc60631775fcbb8848b0beb8",
     "development_compatibility_published": true,
-    "development_patch_count": 10,
+    "development_patch_count": 4,
     "additional_upstream_backport": {
       "pr": 5204,
       "commit": "bfa68b208b3e8bf816f983326a4f19466dba0572",

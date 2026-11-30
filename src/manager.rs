@@ -1796,17 +1796,17 @@ fn native_runtime_options(
 ) -> Result<crate::profile::NativeRuntimeOptions, Status> {
     let options = match template.driver_config.as_ref() {
         None => crate::profile::NativeRuntimeOptions::default(),
-        Some(value) => {
-            let json =
-                openshell_core::proto_struct::struct_to_typed_json_value(value).map_err(|_| {
+        Some(value) => openshell_core::proto_struct::from_struct(value).map_err(|error| {
+            use openshell_core::proto_struct::StructDecodeError;
+            match error {
+                StructDecodeError::NonFiniteNumber => {
                     Status::invalid_argument("native driver config contains non-finite numbers")
-                })?;
-            serde_json::from_value(json).map_err(|_| {
-                Status::invalid_argument(
+                }
+                StructDecodeError::Deserialize(_) => Status::invalid_argument(
                     "native driver config has unsupported fields or invalid types",
-                )
-            })?
-        }
+                ),
+            }
+        })?,
     };
     options
         .validate()
@@ -2745,6 +2745,7 @@ mod tests {
                     endpoint: None,
                 },
             ),
+            ..Default::default()
         })
     }
 

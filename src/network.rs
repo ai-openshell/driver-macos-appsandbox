@@ -190,6 +190,7 @@ impl ProxyPeerIdentityResolver for NativePeerResolver {
             executable,
             ancestors,
             cmdline_paths: Vec::new(),
+            process: None,
         })
     }
 }
@@ -416,8 +417,9 @@ impl PreparedBackend for NativePrepared {
     async fn discover_policy(
         &self,
         bearer: openshell_core::jwt::SessionBearerTokenSlot,
+        timeout: std::time::Duration,
     ) -> Result<(Option<String>, bool), BackendError> {
-        self.inner.discover_policy(bearer).await
+        self.inner.discover_policy(bearer, timeout).await
     }
     fn build(self: Box<Self>, services: BackendServices) -> Result<BuiltBackend, BackendError> {
         let mut built = self.inner.build(services)?;
@@ -454,6 +456,7 @@ pub fn proxy_config(
                     },
                     ancestors: Vec::new(),
                     cmdline_paths: Vec::new(),
+                    process: None,
                 },
                 identity_resolver: Some(Arc::new(NativePeerResolver { uid })),
                 listener: Some(listener),

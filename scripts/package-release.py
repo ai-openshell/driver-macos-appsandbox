@@ -285,6 +285,7 @@ def source_manifest(source_repo, compatibility_commit):
         "crates",
         "proto",
         "scripts",
+        "tests/policy-conformance",
     )
     archive = subprocess.check_output(
         [

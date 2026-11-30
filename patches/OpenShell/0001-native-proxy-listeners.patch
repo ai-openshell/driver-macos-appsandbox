@@ -1,23 +1,23 @@
 diff --git a/crates/openshell-supervisor-network/README.md b/crates/openshell-supervisor-network/README.md
-index 30f404752..bc003422a 100644
+index c50383d55..45135cc60 100644
 --- a/crates/openshell-supervisor-network/README.md
 +++ b/crates/openshell-supervisor-network/README.md
-@@ -14,3 +14,10 @@ allocator implementation belongs to the VM crate. The VM dependency disables
- default features, so this instrumentation does not
- require the compute runtime or Unix-only sandbox library. It is a development
- dependency only.
+@@ -150,3 +150,10 @@ into production networking code.
+ 
+ Cross-backend conformance scenarios live in `tests/policy-conformance`.
+ Its engine-neutral networking probes are exposed only by `test-support`.
 +
 +## Direct proxy support
 +
 +Isolation backends can reuse the supervisor's explicit proxy with a reserved
-+listener and per-connection executable identity. This keeps network policy
-+enforcement in the supervisor while the backend's launcher retains its socket
-+reservation through sandbox cleanup. Attribution failures deny the request.
++listener and per-connection executable identity. The supervisor enforces
++network policy while the backend's launcher retains its socket reservation
++through sandbox cleanup. Attribution failures deny the request.
 diff --git a/crates/openshell-supervisor-network/src/host.rs b/crates/openshell-supervisor-network/src/host.rs
-index b07bc0f53..1c7893d4d 100644
+index 153f1554b..8110a45c7 100644
 --- a/crates/openshell-supervisor-network/src/host.rs
 +++ b/crates/openshell-supervisor-network/src/host.rs
-@@ -221,8 +221,13 @@ pub async fn start_host_proxy(config: HostProxyConfig) -> Result<HostProxyHandle
+@@ -224,8 +224,13 @@ pub async fn start_host_proxy(config: HostProxyConfig) -> Result<HostProxyHandle
          None,
          None,
          None,
@@ -30,14 +30,14 @@ index b07bc0f53..1c7893d4d 100644
 +            listener: None,
 +            identity_resolver: None,
 +        }),
+         None,
      )
      .await?;
- 
 diff --git a/crates/openshell-supervisor-network/src/proxy.rs b/crates/openshell-supervisor-network/src/proxy.rs
-index ffdb4674d..2f0d2e9b0 100644
+index 5226f66d2..18adceb6b 100644
 --- a/crates/openshell-supervisor-network/src/proxy.rs
 +++ b/crates/openshell-supervisor-network/src/proxy.rs
-@@ -161,6 +161,31 @@ fn build_proxy_connection_error_event(
+@@ -217,6 +217,31 @@ fn build_proxy_connection_error_event(
          .build()
  }
  
@@ -69,7 +69,7 @@ index ffdb4674d..2f0d2e9b0 100644
  fn build_mediation_lane_failure_event(message: String) -> openshell_ocsf::OcsfEvent {
      BaseEventBuilder::new(openshell_ocsf::ctx::ctx())
          .activity_name("Network mediation source failure")
-@@ -226,6 +251,38 @@ const CLOUD_METADATA_IPS: &[IpAddr] = &[
+@@ -293,6 +318,38 @@ const CLOUD_METADATA_IPS: &[IpAddr] = &[
      IpAddr::V4(std::net::Ipv4Addr::new(169, 254, 169, 254)),
  ];
  
@@ -108,16 +108,17 @@ index ffdb4674d..2f0d2e9b0 100644
  pub struct ProxyHandle {
      #[allow(dead_code)]
      http_addr: Option<SocketAddr>,
-@@ -256,14 +313,17 @@ impl ProxyHandle {
+@@ -323,8 +380,7 @@ impl ProxyHandle {
          backend_host_gateway: Option<IpAddr>,
          network_mediation_source: Option<Arc<NetworkMediationSource>>,
-         policy_dns_store: Option<Arc<ResolvedEndpointStore>>,
+         policy_dns: Option<Arc<PolicyDnsService>>,
 -        direct_listener_identity: Option<ContractBinaryIdentity>,
 -        required_proxy_authorization: Option<Arc<str>>,
 +        direct_listener: Option<crate::run::ProxyListenerConfig>,
+         reserved_destination: Option<ReservedDestination>,
      ) -> Result<Self> {
-         // Use override bind_addr, fall back to policy http_addr, then default
-         // to loopback:3128.  The default allows the proxy to function when no
+         crate::l7::correlation::init_request_correlation()?;
+@@ -334,6 +390,10 @@ impl ProxyHandle {
          // network namespace is available (e.g. missing CAP_NET_ADMIN) and the
          // policy doesn't specify an explicit address.
          let default_addr: SocketAddr = ([127, 0, 0, 1], 3128).into();
@@ -128,7 +129,7 @@ index ffdb4674d..2f0d2e9b0 100644
          let http_addr = bind_addr.or(policy.http_addr).unwrap_or(default_addr);
  
          // Only enforce loopback restriction when not using network namespace override
-@@ -274,15 +334,25 @@ impl ProxyHandle {
+@@ -344,15 +404,25 @@ impl ProxyHandle {
          }
  
          let source_backed = network_mediation_source.is_some();
@@ -157,7 +158,7 @@ index ffdb4674d..2f0d2e9b0 100644
          };
          let local_addr = match listener.as_ref() {
              Some(listener) => listener.local_addr().into_diagnostic()?,
-@@ -454,22 +524,21 @@ impl ProxyHandle {
+@@ -526,22 +596,21 @@ impl ProxyHandle {
                      let listener = listener
                          .as_ref()
                          .expect("listener exists without a mediation source");
@@ -187,7 +188,7 @@ index ffdb4674d..2f0d2e9b0 100644
                  };
                  match accepted {
                      Ok((stream, supplied_identity, socket_addrs, transparent_destination)) => {
-@@ -497,6 +566,7 @@ impl ProxyHandle {
+@@ -569,6 +638,7 @@ impl ProxyHandle {
                          let atx = activity_tx.clone();
                          let endpoint_observations = endpoint_observation_tx.clone();
                          let required_authorization = required_proxy_authorization.clone();
@@ -195,7 +196,7 @@ index ffdb4674d..2f0d2e9b0 100644
                          tokio::spawn(async move {
                              #[allow(clippy::large_futures)]
                              if let Err(err) = handle_mediated_connection(
-@@ -520,6 +590,7 @@ impl ProxyHandle {
+@@ -592,6 +662,7 @@ impl ProxyHandle {
                                  atx,
                                  endpoint_observations,
                                  required_authorization,
@@ -203,7 +204,7 @@ index ffdb4674d..2f0d2e9b0 100644
                              )
                              .await
                              {
-@@ -2367,6 +2438,7 @@ async fn handle_tcp_connection(
+@@ -2764,6 +2835,7 @@ async fn handle_tcp_connection(
          activity_tx,
          endpoint_observation_tx,
          None,
@@ -211,7 +212,7 @@ index ffdb4674d..2f0d2e9b0 100644
      ))
      .await
  }
-@@ -2432,6 +2504,7 @@ async fn handle_mediated_connection(
+@@ -2836,6 +2908,7 @@ async fn handle_mediated_connection(
      activity_tx: Option<ActivitySender>,
      endpoint_observation_tx: Option<EndpointObservationSender>,
      required_proxy_authorization: Option<Arc<str>>,
@@ -219,7 +220,7 @@ index ffdb4674d..2f0d2e9b0 100644
  ) -> Result<()> {
      // Bind observations to the policy/provider inventory active when this
      // connection was accepted, even if configuration changes while it runs.
-@@ -2548,6 +2621,35 @@ async fn handle_mediated_connection(
+@@ -2957,6 +3030,35 @@ async fn handle_mediated_connection(
          .await?;
          return Ok(());
      }
@@ -235,7 +236,7 @@ index ffdb4674d..2f0d2e9b0 100644
 +                Some(Ok(identity))
 +            }
 +            _ => {
-+                ocsf_emit!(build_peer_identity_denial_event(socket_addrs));
++                egress_emit!(build_peer_identity_denial_event(socket_addrs));
 +                respond(
 +                    &mut client,
 +                    &build_json_error_response(
@@ -255,7 +256,7 @@ index ffdb4674d..2f0d2e9b0 100644
      let mut lines = request.split("\r\n");
      let request_line = lines.next().unwrap_or("");
      let mut parts = request_line.split_whitespace();
-@@ -7120,6 +7222,372 @@ mod tests {
+@@ -7907,6 +8009,374 @@ mod tests {
      use tokio::io::{AsyncReadExt, AsyncWriteExt};
      use tokio::net::{TcpListener, TcpStream};
  
@@ -284,6 +285,7 @@ index ffdb4674d..2f0d2e9b0 100644
 +            },
 +            ancestors: Vec::new(),
 +            cmdline_paths: Vec::new(),
++            process: None,
 +        }
 +    }
 +
@@ -326,7 +328,7 @@ index ffdb4674d..2f0d2e9b0 100644
 +        ProxyHandle::start_with_bind_addr(
 +            &ProxyPolicy { http_addr: None },
 +            None,
-+            engine,
++            PolicyEngine::from(engine),
 +            Arc::new(BinaryIdentityCache::new()),
 +            Arc::new(AtomicU32::new(0)),
 +            None,
@@ -341,6 +343,7 @@ index ffdb4674d..2f0d2e9b0 100644
 +            source,
 +            None,
 +            Some(config),
++            None,
 +        )
 +        .await
 +    }
@@ -628,7 +631,7 @@ index ffdb4674d..2f0d2e9b0 100644
      // These contract tests use host-native absolute identities and matching
      // policy declarations. Relative-path rejection remains independently tested.
      fn native_identity_engine(rego: &str, source: &str) -> Result<OpaEngine> {
-@@ -7720,6 +8188,7 @@ process: { run_as_user: sandbox, run_as_group: sandbox }
+@@ -8603,6 +9073,7 @@ process: { run_as_user: sandbox, run_as_group: sandbox }
                  None,
                  None,
                  None,
@@ -636,7 +639,15 @@ index ffdb4674d..2f0d2e9b0 100644
              ))
              .await
              .unwrap();
-@@ -8142,6 +8611,7 @@ process: { run_as_user: sandbox, run_as_group: sandbox }
+@@ -8858,6 +9329,7 @@ process: { run_as_user: sandbox, run_as_group: sandbox }
+             None,
+             None,
+             None,
++            None,
+         ));
+         let server = async {
+             let mut upstream = tokio::select! {
+@@ -10228,6 +10700,7 @@ process: { run_as_user: sandbox, run_as_group: sandbox }
              None,
              None,
              None,
@@ -644,16 +655,16 @@ index ffdb4674d..2f0d2e9b0 100644
          ));
          workload
              .write_all(b"GET /v1/policy/current HTTP/1.1\r\nHost: policy.local\r\nConnection: close\r\n\r\n")
-@@ -8272,6 +8742,7 @@ network_policies:
+@@ -10369,6 +10842,7 @@ network_policies:
              None,
              None,
              None,
 +            None,
          ));
-         let request = tokio::time::timeout(std::time::Duration::from_secs(5), request_rx)
-             .await
-@@ -8885,7 +9356,6 @@ network_policies: {}
-             Some(rpc_test::network(Arc::new(FailedMediationSource))),
+         let request = tokio::select! {
+             result = tokio::time::timeout(std::time::Duration::from_secs(5), request_rx) =>
+@@ -11932,7 +12406,6 @@ network_policies: {}
+             None,
              None,
              None,
 -            None,
@@ -661,12 +672,12 @@ index ffdb4674d..2f0d2e9b0 100644
          .await
          .expect("proxy starts before source accept");
 diff --git a/crates/openshell-supervisor-network/src/run.rs b/crates/openshell-supervisor-network/src/run.rs
-index a7647d39a..735441722 100644
+index b6b8b7cf5..062138287 100644
 --- a/crates/openshell-supervisor-network/src/run.rs
 +++ b/crates/openshell-supervisor-network/src/run.rs
-@@ -40,13 +40,43 @@ use crate::policy_local::PolicyLocalContext;
- use crate::proxy::ProxyHandle;
+@@ -43,13 +43,43 @@ use crate::token_grant::{GatewayTokenGrantResolver, SpiffeTokenGrantResolver};
  use openshell_core::endpoint_status::EndpointObservationSender;
+ use openshell_core::grpc_client::GatewayEndpoint;
  
 +/// Authoritative peer attribution supplied by trusted supervisor composition.
 +///
@@ -709,7 +720,7 @@ index a7647d39a..735441722 100644
  }
  
  impl std::fmt::Debug for ProxyListenerConfig {
-@@ -55,6 +85,8 @@ impl std::fmt::Debug for ProxyListenerConfig {
+@@ -58,6 +88,8 @@ impl std::fmt::Debug for ProxyListenerConfig {
              .field("bind_addr", &self.bind_addr)
              .field("authorization", &"<redacted>")
              .field("binary_identity", &self.binary_identity)
@@ -718,10 +729,10 @@ index a7647d39a..735441722 100644
              .finish()
      }
  }
-@@ -555,12 +587,7 @@ pub async fn run_networking(
+@@ -635,12 +667,7 @@ pub async fn run_networking(
              mediated_policy_dns
                  .as_ref()
-                 .map(|runtime| runtime.store.clone()),
+                 .map(|runtime| runtime.service.clone()),
 -            proxy_listener
 -                .as_ref()
 -                .map(|proxy| proxy.binary_identity.clone()),
@@ -729,6 +740,6 @@ index a7647d39a..735441722 100644
 -                .as_ref()
 -                .map(|proxy| proxy.authorization.clone()),
 +            proxy_listener,
+             reserved_destination,
          )
          .await?;
-         Some(proxy_handle)

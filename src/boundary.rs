@@ -53,6 +53,7 @@ use openshell_sandbox_backend::sandbox_auth::{
 };
 use openshell_sandbox_backend::stream_adapter::{MAX_MESSAGE_BYTES, Mode, ProtocolFrame};
 use openshell_sandbox_backend::{isolation_protocol, protobuf};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::sync::{Mutex, watch};
 use tokio_stream::wrappers::ReceiverStream;
@@ -221,7 +222,11 @@ impl AppSandboxBoundary {
             auth.auth_epoch,
         );
         Ok(Arc::new(Self {
-            registry: SandboxConnectionRegistry::new(auth.session_id, auth.session_rotation),
+            registry: SandboxConnectionRegistry::new(
+                auth.session_id,
+                auth.session_rotation,
+                auth.auth_epoch,
+            ),
             descriptor,
             workload_environment,
             managed_environment,
@@ -388,9 +393,16 @@ impl AppSandboxBoundary {
         connection: SandboxConnectionId,
         request: &RpcRequest<T>,
     ) -> Result<SandboxProtocolPrincipal, Status> {
-        self.authenticator
+        // Native boundaries keep their launch epoch for the entire generation.
+        match self
+            .authenticator
             .authenticate(connection, request.metadata())
-            .map_err(|_| Status::unauthenticated("invalid sandbox launch credential"))
+        {
+            Ok(principal) if principal.session().auth_epoch == self.registry.accepted_epoch() => {
+                Ok(principal)
+            }
+            _ => Err(Status::unauthenticated("invalid sandbox launch credential")),
+        }
     }
 
     /// Serve one Exchange stream: a request, its reply, then process I/O.
@@ -568,10 +580,16 @@ impl AppSandboxBoundary {
             Request::DiscoverPolicy => return self.discover_policy(),
             Request::Attach {
                 supervisor_instance_id,
+                supervisor_takeover,
                 ..
             } => {
+                if supervisor_takeover.is_some() {
+                    return Err(BackendError::Denied(
+                        "native App Sandbox does not support supervisor takeover".to_owned(),
+                    ));
+                }
                 self.registry
-                    .attach(principal, *supervisor_instance_id)
+                    .attach(principal, *supervisor_instance_id, None)
                     .map_err(denied)?;
             }
             Request::Confirm => self.registry.require_attached(principal).map_err(denied)?,
@@ -792,6 +810,8 @@ impl AppSandboxBoundary {
             snapshot: SessionSnapshotWire {
                 generation: self.descriptor.generation.to_string(),
                 processes,
+                // Only a replacement supervisor consumes the bound policy.
+                bound_policy: None,
             },
         })
     }
@@ -899,7 +919,7 @@ impl AppSandboxBoundary {
             })?;
             if bundle.len() > 512 * 1024
                 || bundle.contains("PRIVATE KEY")
-                || rustls_pemfile::certs(&mut bundle.as_bytes())
+                || CertificateDer::pem_reader_iter(bundle.as_bytes())
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|_| BackendError::Denied("invalid native proxy CA bundle".into()))?
                     .is_empty()
@@ -1265,10 +1285,12 @@ async fn read_some(
 fn tls_acceptor(tls: &SandboxTlsMaterial) -> Result<tokio_rustls::TlsAcceptor, BackendError> {
     let invalid = |error: String| BackendError::Descriptor(format!("backend TLS: {error}"));
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let certificates = rustls_pemfile::certs(&mut tls.certificate_chain_pem.as_bytes())
+    let certificates = CertificateDer::pem_reader_iter(tls.certificate_chain_pem.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| invalid(error.to_string()))?;
-    let key = rustls_pemfile::private_key(&mut tls.private_key_pem.as_bytes())
+    let key = PrivateKeyDer::pem_reader_iter(tls.private_key_pem.as_bytes())
+        .next()
+        .transpose()
         .map_err(|error| invalid(error.to_string()))?
         .ok_or_else(|| invalid("missing private key".to_owned()))?;
     let mut config =
@@ -1614,6 +1636,7 @@ mod tests {
     struct Served {
         boundary: Arc<AppSandboxBoundary>,
         runtime: SandboxRuntimeDescriptor,
+        gateway: Gateway,
         bundle: SupervisorAuthBundle,
         server: tokio::task::JoinHandle<()>,
         _directory: tempfile::TempDir,
@@ -1628,30 +1651,37 @@ mod tests {
     fn bundle_for(
         gateway: &Gateway,
         descriptor: &NativeDescriptor,
+        auth_epoch: CredentialEpoch,
     ) -> Result<SupervisorAuthBundle, Box<dyn std::error::Error>> {
         let minted = gateway.issuer.mint_pair(&SandboxRuntimeIdentity {
             sandbox_id: SandboxId::parse(descriptor.sandbox_id.clone())?,
             runtime_generation: descriptor.generation.clone(),
-            auth_epoch: CredentialEpoch::new(1)?,
+            auth_epoch,
         })?;
         Ok(SupervisorAuthBundle {
             session_id: descriptor.session_id,
             runtime_generation: descriptor.generation.clone(),
             session_rotation: SessionRotation::new(1)?,
-            auth_epoch: CredentialEpoch::new(1)?,
+            auth_epoch,
             gateway_token: minted.gateway.token,
             gateway_expires_at: minted.gateway.expires_at,
             sandbox_token: minted.sandbox.token,
             sandbox_expires_at: minted.sandbox.expires_at,
             ssh_host_private_key: None,
+            traces_otlp_headers: None,
             ocsf_otlp_headers: None,
+            agent_otlp_headers: None,
+            otlp_tls: Vec::new(),
+            traces_otlp_tls: None,
+            ocsf_otlp_tls: None,
+            agent_otlp_tls: None,
         })
     }
 
     fn serve() -> Result<Served, Box<dyn std::error::Error>> {
         let descriptor = test_descriptor()?;
         let gateway = gateway()?;
-        let bundle = bundle_for(&gateway, &descriptor)?;
+        let bundle = bundle_for(&gateway, &descriptor, CredentialEpoch::new(1)?)?;
         let tls = generate_sandbox_tls_material(descriptor.session_id)?;
         let boundary = AppSandboxBoundary::bind(BoundaryInputs {
             launch_proof: AuthenticatedNativeLaunchProof::test_fixture(
@@ -1666,7 +1696,7 @@ mod tests {
             auth: bundle.clone(),
             gateway: GatewayVerification {
                 gateway_id: "test-gateway".to_owned(),
-                verification_keys: vec![gateway.key],
+                verification_keys: vec![gateway.key.clone()],
             },
         })?;
         let directory = tempfile::tempdir()?;
@@ -1683,6 +1713,7 @@ mod tests {
         Ok(Served {
             boundary,
             runtime,
+            gateway,
             bundle,
             server,
             _directory: directory,
@@ -1708,6 +1739,7 @@ mod tests {
             served.runtime.clone(),
             served.boundary.driver_descriptor().to_vec(),
             bearer,
+            Duration::from_secs(10),
         )
         .await
     }
@@ -1733,7 +1765,7 @@ mod tests {
     async fn a_bearer_from_another_gateway_is_rejected() -> TestResult {
         let served = serve()?;
         let descriptor = served.boundary.descriptor.clone();
-        let foreign = bundle_for(&gateway()?, &descriptor)?;
+        let foreign = bundle_for(&gateway()?, &descriptor, served.bundle.auth_epoch)?;
         let error = tokio::time::timeout(
             Duration::from_secs(60),
             discover(&served, bearer(&foreign)?),
@@ -1742,6 +1774,29 @@ mod tests {
         .err()
         .ok_or("a foreign bearer was accepted")?;
         assert!(!error.to_string().contains("native asset"), "{error}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_bearer_for_a_later_epoch_is_rejected() -> TestResult {
+        let served = serve()?;
+        let later = bundle_for(
+            &served.gateway,
+            &served.boundary.descriptor,
+            CredentialEpoch::new(2)?,
+        )?;
+        let mut request = RpcRequest::new(());
+        request.metadata_mut().insert(
+            "authorization",
+            format!("Bearer {}", later.sandbox_token.expose_secret()).parse()?,
+        );
+
+        let error = served
+            .boundary
+            .authenticate(SandboxConnectionId::new(), &request)
+            .err()
+            .ok_or("a bearer for a later epoch was accepted")?;
+        assert_eq!(error.code(), tonic::Code::Unauthenticated);
         Ok(())
     }
 
@@ -1784,6 +1839,7 @@ mod tests {
                 workdir: None,
                 timeout_secs: 0,
                 interactive: false,
+                otlp_relay_active: false,
             },
             identity: served.boundary.identity.clone(),
         };

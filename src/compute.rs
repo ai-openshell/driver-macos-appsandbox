@@ -23,8 +23,9 @@ use openshell_core::{
         GetCapabilitiesRequest, GetCapabilitiesResponse, GetSandboxRequest, GetSandboxResponse,
         IsolationBackendRegistration, ListSandboxesRequest, ListSandboxesResponse,
         StartSandboxRequest, StartSandboxResponse, StopSandboxRequest, StopSandboxResponse,
-        ValidateSandboxCreateRequest, ValidateSandboxCreateResponse, WatchSandboxesEvent,
-        WatchSandboxesRequest, compute_driver_server::ComputeDriver, watch_sandboxes_event,
+        SuspendSandboxRequest, SuspendSandboxResponse, ValidateSandboxCreateRequest,
+        ValidateSandboxCreateResponse, WatchSandboxesEvent, WatchSandboxesRequest,
+        compute_driver_server::ComputeDriver, watch_sandboxes_event,
     },
     resource_admission::{
         CONFIG_USED_LABEL, DriverAdmissionConfig, check_config_provenance,
@@ -331,6 +332,11 @@ impl<R: RuntimeControl> ComputeDriver for AppSandboxComputeDriver<R> {
         request: Request<StartSandboxRequest>,
     ) -> Result<Response<StartSandboxResponse>, Status> {
         let request = request.into_inner();
+        if request.resume || request.restart_if_restore_fails {
+            return Err(Status::unimplemented(
+                "appsandbox does not resume saved memory",
+            ));
+        }
         require_identifier(&request.sandbox_id, &request.name)?;
         require_isolation_backend(request.isolation_backend.as_ref())?;
         self.validate_start_provenance(&request).await?;
@@ -348,6 +354,13 @@ impl<R: RuntimeControl> ComputeDriver for AppSandboxComputeDriver<R> {
         require_identifier(&request.sandbox_id, &request.name)?;
         self.runtime.stop(request).await?;
         Ok(Response::new(StopSandboxResponse {}))
+    }
+
+    async fn suspend_sandbox(
+        &self,
+        _request: Request<SuspendSandboxRequest>,
+    ) -> Result<Response<SuspendSandboxResponse>, Status> {
+        Err(Status::unimplemented("appsandbox does not suspend memory"))
     }
 
     async fn delete_sandbox(
@@ -928,6 +941,24 @@ mod tests {
         assert_eq!(
             result.err().map(|error| error.code()),
             Some(Code::FailedPrecondition)
+        );
+        assert!(FakeRuntime::lock(&runtime.starts)?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn start_rejects_memory_resume_before_launch() -> Result<(), Status> {
+        let runtime = Arc::new(FakeRuntime::new());
+        let driver = service(Arc::clone(&runtime))?;
+        let request = StartSandboxRequest {
+            sandbox_id: "sandbox-one".into(),
+            resume: true,
+            ..Default::default()
+        };
+        let result = driver.start_sandbox(Request::new(request)).await;
+        assert_eq!(
+            result.err().map(|error| error.code()),
+            Some(Code::Unimplemented)
         );
         assert!(FakeRuntime::lock(&runtime.starts)?.is_empty());
         Ok(())

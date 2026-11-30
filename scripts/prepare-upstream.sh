@@ -104,7 +104,7 @@ mkdir "$expected" || exit 1
 # commit object, so unrelated source-checkout edits cannot enter the snapshot.
 git --no-replace-objects -c tar.umask=0002 -C "$local_repo" archive --format=tar \
     --output="$upstream_stage/upstream.tar" "$revision" \
-    Cargo.toml Cargo.lock rust-toolchain.toml LICENSE crates proto scripts || exit 1
+    Cargo.toml Cargo.lock rust-toolchain.toml LICENSE crates proto scripts tests/policy-conformance || exit 1
 tar -xf "$upstream_stage/upstream.tar" -C "$expected" || exit 1
 printf 'source_commit=%s\n' "$revision"
 printf 'source_tree=%s\n' "$(git --no-replace-objects -C "$local_repo" rev-parse "$revision^{tree}")"
@@ -161,7 +161,7 @@ if len(sys.argv) == 3:
 # Updating the pin also requires reviewing this digest. It pins the extracted
 # files and modes, not tar header bytes, which vary between Git versions, and
 # still detects local Git attribute or filter rules that alter file contents.
-expected_source_sha256=df540188a0967f12295983e9c0a525d95c77a9f1609259412daf58b3095b2f74
+expected_source_sha256=3946bafaf72373e2daf70193b23c97556ec2fc5e123f2ea57cb505f572662f39
 source_inventory=$(uv --no-cache run --no-project --no-config --no-python-downloads --offline \
     --python /usr/bin/python3 python -c "$compare_program" "$expected") || exit 1
 source_sha256=$(printf '%s\n' "$source_inventory" | sed -n 's/^snapshot_sha256=//p')

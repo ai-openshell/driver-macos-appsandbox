@@ -3,14 +3,15 @@
 # Roadmap
 
 Updated November 30, 2026. AppSandbox changes land on this repository's
-`v1alpha1` branch. Alpha13 is published and installed. The exact tagged bundle
-passed qualification and acceptance without a reboot.
+`v1alpha1` branch. Alpha13 is the newest published prerelease. The matched
+development bundle at OpenShell `ee006bb8` passed installed acceptance.
 
 ## Current state
 
 | Work | Status |
 |---|---|
 | Alpha13 | Published November 29, 2026. The matched driver and gateway passed all 54 installed checks on macOS 26.7.3 (25G342). [Release readiness](release-readiness.md#published-alpha13-evidence) |
+| Development OpenShell pin | OpenShell `ee006bb8` supplies the typed integer converter and the URL and `curve25519-dalek` fixes. The matched bundle applies four patches and passed all 54 installed checks. [Pin qualification](release-readiness.md#development-pin-qualification) |
 | Alpha12 | Published November 17, 2026 and installed on macOS 26.7.2 (25G332). Exact tagged-bundle qualification, lifecycle/terminal/network parity and cleanup passed without rebooting; see [release readiness](release-readiness.md). |
 | Pi and native C examples | Shipped in Alpha8. Pi uses one provider-generated explicit REST rule; [policy inspection](../examples/pi/README.md#inspect-the-policy-and-reconnect) explains the IP and application rules. |
 | Read-only operator status | Shipped in Alpha8; reads service identity, recorded qualification, sandbox inventory and account capacity. |
@@ -27,7 +28,6 @@ passed qualification and acceptance without a reboot.
 
 | Area | Current work | Next |
 |---|---|---|
-| OpenShell pin | The candidate uses `ee006bb8` and four compatibility patches. It adopts the upstream integer converter and dependency fixes. | Run the matched bundle through installed lifecycle and policy acceptance before promoting the pin. |
 | Account lifetime | Alpha13 skips slot allocation for Inspect, Stop and Delete of unknown sandboxes. The qualification Mac showed no current users, groups or processes in 63000–63999. | Verify prior assignments on a newly provisioned Mac before reserving a second single-use range. [Account capacity proposal](account-capacity.md) |
 
 ## Next work, in order
@@ -40,11 +40,10 @@ passed qualification and acceptance without a reboot.
    After upstream review and merge, adopt it in a compatible CLI and gateway. The current
    [operator checks](operations.md#gateway-connection-failures) remain usable.
 2. **Reduce the OpenShell backports.** Coordinate the existing
-   contract PRs. The merge of #5117 covers integer driver configuration on
-   upstream `main`, and nine of the original contract PRs remain open. Adapt
-   the driver to a compatible source before advancing the pin or removing
-   covered hunks. Check lifecycle and effective-policy behavior against that
-   source. [Adoption status](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md#adoption-status)
+   contract PRs. The development pin includes #5117 for integer driver
+   configuration. Nine of the original contract PRs remain open. Check
+   lifecycle and effective-policy behavior when adopting more upstream
+   changes. [Adoption status](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md#adoption-status)
 
 ## Later work
 

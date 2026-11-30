@@ -30,6 +30,16 @@ terminal Stop/Start after successful and failed main, retained UID and data,
 transfers, network parity and test-account cleanup. Both pre-existing sandboxes
 stayed stopped. [Installed acceptance receipt](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.13/installed-acceptance-v0.1.0-alpha.13.json)
 
+## Development pin qualification
+
+On November 30, 2026, the matched review bundle from driver `3b8054d7`
+and OpenShell `4007fb9b` passed qualification and all 54 installed checks on
+macOS 26.7.3 (25G342). The OpenShell source uses upstream `ee006bb8` plus four
+patches. The hosted bundle passed checksum, provenance and package verification.
+The upgrade preserved the gateway database and both retained sandboxes. The
+installed checks covered lifecycle, terminal Stop/Start, transfer, network
+policy and test-account cleanup. [Verified review build](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/46430949410)
+
 ## Published Alpha12 evidence
 
 | Identity | Alpha12 |

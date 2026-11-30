@@ -28,7 +28,6 @@ passed qualification and acceptance without a reboot.
 | Area | Current work | Next |
 |---|---|---|
 | Account lifetime | Alpha13 skips slot allocation for Inspect, Stop and Delete of unknown sandboxes. The qualification Mac showed no current users, groups or processes in 63000–63999. | Verify prior assignments on a newly provisioned Mac before reserving a second single-use range. [Account capacity proposal](account-capacity.md) |
-| Signing and Full Disk Access | The signing script assigns a stable Developer ID helper identifier. The [experimental MDM profile](install.md#full-disk-access) checks that identifier, the expected team and the Developer ID certificate class. | Sign and notarize a candidate, qualify it and check Full Disk Access across two signed builds. |
 
 ## Next work, in order
 
@@ -50,6 +49,7 @@ passed qualification and acceptance without a reboot.
 
 | Area | Remaining decision or work |
 |---|---|
+| Developer ID and Full Disk Access | Use an approved signing environment to notarize two builds and check whether the Full Disk Access grant survives the upgrade. The experimental MDM profile checks the helper identifier, team and Developer ID certificate class. [Signing workflow](development.md#releases) |
 | Typed CPU and memory | The proposed OpenShell API gives scheduler requests, hard limits and sampled budgets distinct fields. Review the wire and migration design independently of gateway diagnostics and the AppSandbox release path. [Resource API proposal](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/docs/resource-api-proposal.md) |
 | Independent security review | Review the root/FDA helper and isolation boundaries before expanding the product's trust claims. Internal change reviews are not an independent product security assessment. |
 | SQLite compatibility copy | Remove the local SQLx manifest adjustment when a compatible released binding update is available; [SQLx #4516](https://github.com/transact-rs/sqlx/issues/4516) remains open as of this update. |

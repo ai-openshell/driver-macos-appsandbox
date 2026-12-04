@@ -77,6 +77,9 @@ int native_socket_owner(uint32_t uid, uint16_t local_port, uint16_t remote_port,
         for (;;) {
             errno = 0;
             bytes = proc_pidinfo(pids[i], PROC_PIDLISTFDS, 0, fds, fd_capacity * (int)sizeof(*fds));
+            // The process exited after its record was read. It holds no
+            // socket any more, as for the vanished processes skipped above.
+            if (bytes == 0 && errno == ESRCH) break;
             if (bytes < 0 || (bytes == 0 && errno != 0)) {result=-4;goto done;}
             if (bytes < fd_capacity * (int)sizeof(*fds)) break;
             // A full buffer is not a complete inventory. Grow to a bounded
@@ -108,7 +111,12 @@ int native_socket_owner(uint32_t uid, uint16_t local_port, uint16_t remote_port,
             if (proc_pidinfo(pids[i], PROC_PIDTBSDINFO, 0, &after, sizeof(after)) != sizeof(after) ||
                 after.pbi_start_tvsec != before.pbi_start_tvsec || after.pbi_start_tvusec != before.pbi_start_tvusec ||
                 after.pbi_uid != uid || after.pbi_ruid != uid || after.pbi_svuid != uid) goto done;
-            if (found && (out->pid != pids[i] || out->socket_id != sock.psi.soi_so)) {result=-6;goto done;}
+            // A connected socket with a second holder is an ambiguous peer.
+            // A listening socket that forked workers inherited has several
+            // holders, all of this UID, and stays one service; only a second,
+            // different listening socket is ambiguous. Report its first holder.
+            if (found && (out->socket_id != sock.psi.soi_so || (!mode && out->pid != pids[i]))) {result=-6;goto done;}
+            if (found && out->pid != pids[i]) continue;
             out->pid = pids[i]; out->fd = (int)fds[j].proc_fd;
             out->birth_sec = before.pbi_start_tvsec; out->birth_usec = before.pbi_start_tvusec;
             out->socket_id = sock.psi.soi_so;

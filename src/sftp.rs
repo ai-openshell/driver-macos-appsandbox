@@ -441,12 +441,18 @@ impl russh_sftp::server::Handler for SftpHandler {
             if name.to_bytes() == b"." || name.to_bytes() == b".." {
                 continue;
             }
-            let stat = statat(
+            let stat = match statat(
                 directory.fd().map_err(status_code)?,
                 name,
                 AtFlags::SYMLINK_NOFOLLOW,
-            )
-            .map_err(status_code)?;
+            ) {
+                Ok(stat) => stat,
+                // The entry was removed after it was read. Failing here would
+                // lose the whole batch, and a workload that churns files could
+                // make every listing of its directory fail.
+                Err(rustix::io::Errno::NOENT) => continue,
+                Err(error) => return Err(status_code(error)),
+            };
             files.push(File::new(name.to_string_lossy(), attributes(&stat)));
         }
         if files.is_empty() {

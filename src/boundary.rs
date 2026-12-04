@@ -66,7 +66,7 @@ use crate::descriptor::{BACKEND_NAME, NativeDescriptor, validate_offline_policy}
 use crate::helper::GatewayVerification;
 use crate::launch_proof::AuthenticatedNativeLaunchProof;
 use crate::process::{NativeExecutor, NativeLaunchConfig, NativeProcess, ProcessAttachment};
-use crate::uid::{self, CallerHandling, DedicatedUid};
+use crate::uid::{self, DedicatedUid};
 
 /// Replies the server remembers for retried mutations.
 const LEDGER_CAPACITY: usize = 1024;
@@ -77,6 +77,10 @@ const FINISHED_EXEC_CAPACITY: usize = 256;
 const EXEC_DEADLINE_SKEW: Duration = Duration::from_secs(5);
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const BINDING_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a forwarded connection waits for the service to accept it. The
+/// connected socket has no holder until then, so a service that is busy with
+/// another request needs more than a few polls.
+const SERVICE_ACCEPT_WAIT: Duration = Duration::from_secs(5);
 const OUTPUT_BUFFER_BYTES: usize = 16 * 1024;
 
 /// Authenticated inputs from the protected launch document.
@@ -736,8 +740,12 @@ impl AppSandboxBoundary {
             .local_addr()
             .map_err(|_| BackendError::Denied("native forwarding socket address".into()))?
             .port();
-        let mut verified = false;
-        for _ in 0..20 {
+        // The kernel completes the handshake before the service calls accept,
+        // and only an accepted socket has a holder to attribute. Poll until the
+        // deadline, less often once the service has shown it is slow.
+        let deadline = tokio::time::Instant::now() + SERVICE_ACCEPT_WAIT;
+        let mut pause = Duration::from_millis(25);
+        loop {
             if tokio::task::spawn_blocking(move || {
                 crate::network::verify_service_connection(uid, port, client_port)
             })
@@ -745,17 +753,16 @@ impl AppSandboxBoundary {
             .map_err(|_| BackendError::Denied("native service attribution failed".into()))?
             .is_ok()
             {
-                verified = true;
-                break;
+                return Ok(stream);
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            if tokio::time::Instant::now() >= deadline {
+                return Err(BackendError::Denied(
+                    "native forwarding could not verify the connected service owner".into(),
+                ));
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(Duration::from_millis(200));
         }
-        if !verified {
-            return Err(BackendError::Denied(
-                "native forwarding could not verify the connected service owner".into(),
-            ));
-        }
-        Ok(stream)
     }
 
     /// The fixed native policy stands in for an image policy.
@@ -1094,23 +1101,12 @@ impl AppSandboxBoundary {
 }
 
 fn sweep_account(uid: DedicatedUid) -> Result<(), BackendError> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        uid::kill_own_uid_peers(uid)
-            .map_err(|error| BackendError::Terminated(error.to_string()))?;
-        let remaining =
-            uid::inspect_uid_processes_with_caller(uid, CallerHandling::ExcludeVerifiedCaller)
-                .map_err(|error| BackendError::Terminated(error.to_string()))?;
-        if remaining.is_empty() {
-            return Ok(());
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(BackendError::Terminated(
-                "dedicated account still has workload processes; helper must quarantine it"
-                    .to_owned(),
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    match uid::sweep_own_uid_peers(uid, Duration::from_secs(10)) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(BackendError::Terminated(
+            "dedicated account still has workload processes; helper must quarantine it".to_owned(),
+        )),
+        Err(error) => Err(BackendError::Terminated(error.to_string())),
     }
 }
 

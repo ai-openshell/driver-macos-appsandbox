@@ -155,6 +155,8 @@ jobs:
       - name: Qualify the host again
         if: steps.profile.outputs.sip == 'true'
         run: |
+          # The default shell has no pipefail, and tee would hide a failed qualification.
+          set -o pipefail
           started=$SECONDS
           "$HELPER" qualify | tee "$RUNNER_TEMP/evidence/qualify.txt"
           echo "appsandbox-helper qualify: $((SECONDS - started)) s" >> "$GITHUB_STEP_SUMMARY"

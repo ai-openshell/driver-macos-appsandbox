@@ -30,6 +30,7 @@ umask 077
 
 label=com.nvidia.openshell.appsandbox
 installation=/Library/PrivilegedHelperTools/$label
+staging=/Library/PrivilegedHelperTools/.$label-staging
 configuration='/Library/Application Support/OpenShellAppSandbox'
 runtime_root=/private/var/lib/os-asb
 homes_root=/private/var/lib/openshell-appsandbox
@@ -367,8 +368,13 @@ appsandbox_active_leases() {
     printf '%s\n' "$active"
 }
 
+# Prints how many accounts hold a UID in the reserved range. Fails when
+# Directory Services cannot list accounts, so an empty listing from a failed
+# query is never read as "no accounts".
 appsandbox_dedicated_accounts() {
-    dscl . -list /Users UniqueID | awk '$2 >= 62000 && $2 <= 62999 { n++ } END { print n + 0 }'
+    local users
+    users=$(dscl . -list /Users UniqueID) || return 1
+    printf '%s\n' "$users" | awk '$2 >= 62000 && $2 <= 62999 { n++ } END { print n + 0 }'
 }
 
 appsandbox_running() {
@@ -490,25 +496,54 @@ verify_candidate() {
     appsandbox_check_install_parents || exit 1
 }
 
-# Keep copied source bytes inaccessible until the root-owned copies have been
-# checked. A copy-time source swap cannot expose unverified bytes or reach the
-# privileged configure invocation; failure leaves private files for inspection.
+# Copy into a private staging directory and move it to the live path only
+# after the root-owned copies match the reviewed manifest. The live path, which
+# the LaunchDaemon and uninstall execute as root, therefore holds a verified
+# tree or nothing, even when a source file changes during the copy or the copy
+# is interrupted. A failure leaves the private staging directory for
+# inspection; the next run and uninstall remove it.
 install_tree() {
     local name
-    install -d -o root -g wheel -m 0700 "$installation" || exit 1
+    if [ -e "$installation" ] || [ -L "$installation" ]; then
+        die "Destination already exists: $installation"
+    fi
+    rm -rf "$staging" || exit 1
+    install -d -o root -g wheel -m 0700 "$staging" || exit 1
     for name in appsandbox-helper appsandbox-supervisor appsandbox-preflight-control assurance-probe assurance-ls assurance-capabilities openshell-driver-appsandbox; do
-        install -o root -g wheel -m 0755 "$1/$name" "$installation/$name" || exit 1
+        install -o root -g wheel -m 0755 "$1/$name" "$staging/$name" || exit 1
     done
-    install -o root -g wheel -m 0644 "$1/artifacts-sha256.txt" "$installation/artifacts-sha256.txt" || exit 1
+    install -o root -g wheel -m 0644 "$1/artifacts-sha256.txt" "$staging/artifacts-sha256.txt" || exit 1
     for name in AppSandboxRunner.app AssuranceHandler.app; do
-        ditto --noacl --norsrc --noextattr "$1/$name" "$installation/$name" || exit 1
-        appsandbox_require_bundle "$installation/$name" || exit 1
-        chown -RP root:wheel "$installation/$name" || exit 1
-        appsandbox_public_bundle_modes apply "$installation/$name" || exit 1
-        codesign --verify --deep --strict "$installation/$name" || exit 1
+        ditto --noacl --norsrc --noextattr "$1/$name" "$staging/$name" || exit 1
+        appsandbox_require_bundle "$staging/$name" || exit 1
+        chown -RP root:wheel "$staging/$name" || exit 1
+        appsandbox_public_bundle_modes apply "$staging/$name" || exit 1
+        codesign --verify --deep --strict "$staging/$name" || exit 1
     done
-    appsandbox_verify_artifact_manifest "$installation" "$2" || exit 1
-    chmod 0755 "$installation" || exit 1
+    appsandbox_verify_artifact_manifest "$staging" "$2" || exit 1
+    chmod 0755 "$staging" || exit 1
+    mv "$staging" "$installation" || exit 1
+}
+
+# The operator owns the credential directory and can replace a file while this
+# runs. Refuse a link at the source, then copy without following one: cp -RP
+# copies a symbolic link or a special file as itself and never opens it, so a
+# replacement arrives in the root-only directory as a non-regular file and is
+# refused before root has read its target.
+install_credentials() {
+    local name source destination
+    for name in ca.crt client.crt client.key; do
+        source=$1/$name
+        destination=$configuration/tls/$name
+        if [ ! -f "$source" ] || [ -L "$source" ] || [ "$(stat -f '%l' "$source")" != 1 ]; then
+            die "Credential must be a regular file with one link: $source"
+        fi
+        cp -RPX "$source" "$destination" || exit 1
+        if [ ! -f "$destination" ] || [ -L "$destination" ]; then
+            die "Credential changed while it was copied: $source"
+        fi
+        chown root:wheel "$destination" && chmod 0600 "$destination" || exit 1
+    done
 }
 
 # The definition lives only in this root-run script, never in an operator file.
@@ -616,8 +651,8 @@ cmd_install() {
     done
     verify_candidate "$artifacts" "$sha"
     for name in ca.crt client.crt client.key; do
-        if [ ! -f "$credentials/$name" ] || [ -L "$credentials/$name" ]; then
-            die "Missing regular credential: $credentials/$name"
+        if [ ! -f "$credentials/$name" ] || [ -L "$credentials/$name" ] || [ "$(stat -f '%l' "$credentials/$name")" != 1 ]; then
+            die "Missing regular credential with one link: $credentials/$name"
         fi
     done
 
@@ -626,9 +661,7 @@ cmd_install() {
     install -d -o root -g wheel -m 0711 "$configuration/state" "$configuration/state/leases" "$runtime_root" "$runtime_root/run" "$runtime_root/run/leases" "$homes_root" "$homes_root/homes" || exit 1
     install -d -o root -g wheel -m 0700 "$configuration/tls" || exit 1
     install_tree "$artifacts" "$sha"
-    for name in ca.crt client.crt client.key; do
-        install -o root -g wheel -m 0600 "$credentials/$name" "$configuration/tls/$name" || exit 1
-    done
+    install_credentials "$credentials"
     "$installation/appsandbox-helper" configure --operator-uid "$uid" --gateway-endpoint "$endpoint" || exit 1
     write_service_definition
     if [ "$bootstrap" = 1 ]; then
@@ -662,6 +695,11 @@ cmd_upgrade() {
     fi
     verify_candidate "$artifacts" "$sha"
     stop_service
+    # launchd starts whatever is at the live path at the next boot. Remove the
+    # job definition before the tree changes, so an upgrade that fails or is
+    # interrupted leaves no job; start_service installs it again once the new
+    # tree is verified and configured.
+    rm -f "$active_service" || exit 1
 
     # Archive, never delete, the previous installation and its configuration.
     # Either may be missing after an interrupted upgrade.
@@ -681,7 +719,7 @@ cmd_upgrade() {
 }
 
 cmd_uninstall() {
-    local force remove_state leases supervisors
+    local force remove_state leases supervisors accounts
     force=0
     remove_state=0
     while [ $# -gt 0 ]; do
@@ -707,11 +745,15 @@ cmd_uninstall() {
     fi
     # Leases are the only record of dedicated accounts. Never drop them while
     # an account in the reserved range exists, even with --force.
-    if [ "$remove_state" = 1 ] && [ "$(appsandbox_dedicated_accounts)" != 0 ]; then
-        die 'Accounts in UID 62000..62999 still exist; removing state would orphan them.'
+    if [ "$remove_state" = 1 ]; then
+        accounts=$(appsandbox_dedicated_accounts) ||
+            die 'Could not list accounts through Directory Services; nothing was removed.'
+        if [ "$accounts" != 0 ]; then
+            die 'Accounts in UID 62000..62999 still exist; removing state would orphan them.'
+        fi
     fi
     rm -f "$active_service" "$prepared_service" || exit 1
-    rm -rf "$installation" || exit 1
+    rm -rf "$installation" "$staging" || exit 1
     if [ "$remove_state" = 1 ]; then
         rm -rf "$configuration" "$runtime_root" "$homes_root" || exit 1
         printf '%s\n' 'Removed the helper, its service, configuration, leases, credentials and homes.'

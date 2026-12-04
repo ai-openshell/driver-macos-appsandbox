@@ -226,4 +226,56 @@ $(ps_row 73410 62000 62000 1 "$canary" 'Thu Oct 15 19:40:00 2026')" ||
     fail 'reaper rejected a snapshot of only orphaned canaries'
 [ ! -s "$stop_fixture/kills" ] || fail 'reaper signalled a reused PID'
 
-printf '%s\n' 'helper-admin.sh source, location, argument, lease, service and stop checks passed.'
+# A Directory Services failure is an error, never a count of zero, so
+# uninstall --remove-state cannot drop leases while accounts may exist.
+accounts_stubs=$admin_fixture/accounts-stubs.sh
+/bin/cat >"$accounts_stubs" <<'STUBS'
+dscl() {
+    [ "$dscl_status" = 0 ] || return "$dscl_status"
+    printf '%s\n' 'root 0' '_osasb_a 62000' 'operator 501' '_osasb_b 62999' 'other 63000'
+}
+STUBS
+count_accounts() {
+    # shellcheck disable=SC2016 # The positional parameters expand in the inner shell.
+    /usr/bin/env APPSANDBOX_HELPER_ADMIN_LIBRARY=1 dscl_status="$1" /bin/sh -c \
+        '. "$0" && . "$1" && appsandbox_dedicated_accounts' "$helper_admin" "$accounts_stubs"
+}
+[ "$(count_accounts 0)" = 2 ] || fail 'did not count the accounts in the reserved range'
+if count_accounts 1 >/dev/null; then
+    fail 'a failed account listing was read as no accounts'
+fi
+
+# Credentials are copied without following a link. A symbolic link and a file
+# with a second link are refused before anything is copied.
+credential_fixture=$admin_fixture/credentials
+/bin/mkdir -p "$credential_fixture/source" "$credential_fixture/configuration/tls" || exit 1
+for name in ca.crt client.crt client.key; do
+    printf 'inert %s\n' "$name" >"$credential_fixture/source/$name"
+done
+copy_credentials() {
+    # shellcheck disable=SC2016 # The positional parameters expand in the inner shell.
+    /usr/bin/env APPSANDBOX_HELPER_ADMIN_LIBRARY=1 /bin/sh -c \
+        '. "$0" && chown() { :; } && configuration=$1 && install_credentials "$2"' \
+        "$helper_admin" "$credential_fixture/configuration" "$credential_fixture/source" 2>/dev/null
+}
+copy_credentials || fail 'regular credentials were refused'
+for name in ca.crt client.crt client.key; do
+    copy=$credential_fixture/configuration/tls/$name
+    { /usr/bin/cmp -s "$credential_fixture/source/$name" "$copy" && [ "$(/usr/bin/stat -f '%Lp' "$copy")" = 600 ]; } ||
+        fail "credential was not copied privately: $name"
+done
+/bin/rm "$credential_fixture/configuration/tls/client.key" || exit 1
+printf '%s\n' 'not a credential' >"$credential_fixture/outside"
+/bin/rm "$credential_fixture/source/client.key" || exit 1
+/bin/ln -s "$credential_fixture/outside" "$credential_fixture/source/client.key" || exit 1
+if copy_credentials; then
+    fail 'a symbolic link was accepted as a credential'
+fi
+/bin/rm "$credential_fixture/source/client.key" || exit 1
+/bin/ln "$credential_fixture/outside" "$credential_fixture/source/client.key" || exit 1
+if copy_credentials; then
+    fail 'a file with a second link was accepted as a credential'
+fi
+[ ! -e "$credential_fixture/configuration/tls/client.key" ] || fail 'a refused credential was copied'
+
+printf '%s\n' 'helper-admin.sh source, location, argument, lease, service, stop, account and credential checks passed.'

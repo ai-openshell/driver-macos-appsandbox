@@ -21,6 +21,8 @@ setting with the results. CI runs the normal parallel suite on its clean host.
 
 `prepare-upstream.sh` verifies the pristine `.upstream/OpenShell` snapshot, then applies `patches/OpenShell` to `.upstream/OpenShell-native`. Both inventories are checked; unexpected edits are never overwritten. The [patch inventory](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md) records the upstream sources and removal condition. Patching runs outside parent repository discovery so Git cannot silently skip a nested staging tree.
 
+A `cargo` command without `--locked`, such as an editor's background check, resolves against whatever `.upstream` holds. If that snapshot belongs to an earlier `UPSTREAM_REVISION`, the command rewrites `Cargo.lock` and reports type errors in code that is correct. Restore `Cargo.lock`, run `prepare-upstream.sh` again and never commit a lockfile change you didn't make on purpose.
+
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for commit and sign-off rules.
 
 ## Installed validation

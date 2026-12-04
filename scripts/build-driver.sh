@@ -96,6 +96,13 @@ if [ -z "$build_target" ] || [ "$build_target" = / ] || [ "$build_target" = "$re
     exit 1
 fi
 mkdir -p "$build_target" || exit 1
+# The default sits in the shared /private/tmp under a name anyone can compute.
+# Another local account that created it first would own every binary built
+# there, so use it only when it is a real directory this account owns.
+if [ -z "${target_dir+set}" ] && { [ -L "$build_target" ] || [ ! -O "$build_target" ]; }; then
+    printf 'The default build target is not a directory you own: %s\nPass --target-dir with a directory of your own.\n' "$build_target" >&2
+    exit 1
+fi
 disk_line=$(df -Pk "$build_target" | tail -n 1) || true
 read -r -a disk_fields <<<"$disk_line"
 if [ "${#disk_fields[@]}" -lt 4 ] || ! [[ ${disk_fields[3]} =~ ^[0-9]+$ ]]; then

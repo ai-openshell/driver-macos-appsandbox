@@ -4,9 +4,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Exercise the exact pre-execution manifest gate with inert file contents. No
-# installer, executable fixture, codesign, or root operation is invoked. The
-# root-run helper-admin.sh and the assembly-side artifact-guard.sh each carry
-# the gate; every case below must get the same verdict from both.
+# executable fixture, codesign, or root operation is invoked. The root-run
+# helper-admin.sh and the assembly-side artifact-guard.sh each carry the gate;
+# every case below must get the same verdict from both. The last cases run
+# helper-admin.sh's install_tree as an ordinary user, with ownership changes
+# and the signature check replaced by stubs.
 set -euo pipefail
 scripts=$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=SCRIPTDIR/artifact-guard.sh
@@ -135,4 +137,57 @@ if verify_both "$source" "$reviewed" 2>/dev/null; then
 fi
 /bin/rm "$source/unlisted" || exit 1
 verify_both "$source" "$reviewed" || exit 1
-printf '%s\n' 'Manifest binding, source/copy mutation and canonical file-set checks passed.'
+
+# install_tree copies into a private staging directory and moves it to the
+# live path only after the copies match the manifest. A source that changed
+# after it was verified must leave nothing at the live path.
+tree_stubs=$appsandbox_manifest_fixture/tree-stubs.sh
+/bin/cat >"$tree_stubs" <<'STUBS'
+# install -d -o root -g wheel -m MODE DIRECTORY, or
+# install -o root -g wheel -m MODE SOURCE DESTINATION.
+install() {
+    if [ "$1" = -d ]; then
+        /bin/mkdir -m "$7" "$8"
+    else
+        /bin/cp "$7" "$8" && /bin/chmod "$6" "$8"
+    fi
+}
+chown() { :; }
+codesign() { :; }
+STUBS
+live=$appsandbox_manifest_fixture/live
+staged=$appsandbox_manifest_fixture/.staging
+install_tree() {
+    # shellcheck disable=SC2016 # The positional parameters expand in the inner shell.
+    /usr/bin/env APPSANDBOX_HELPER_ADMIN_LIBRARY=1 /bin/sh -c \
+        '. "$0" && . "$1" && installation=$2 && staging=$3 && install_tree "$4" "$5"' \
+        "$helper_admin" "$tree_stubs" "$live" "$staged" "$source" "$reviewed" 2>"$appsandbox_manifest_fixture/install-tree.err"
+}
+# The refusal must come from the named check, not from a stub or a setup error.
+refused_for() {
+    /usr/bin/grep -q "$1" "$appsandbox_manifest_fixture/install-tree.err"
+}
+printf '%s\n' 'different regular helper bytes' >"$source/appsandbox-helper"
+if install_tree || ! refused_for 'Artifact differs from the reviewed manifest: appsandbox-helper'; then
+    printf '%s\n' 'install_tree accepted a source that changed after verification.' >&2
+    exit 1
+fi
+if [ -e "$live" ] || [ "$(/usr/bin/stat -f '%Lp' "$staged")" != 700 ]; then
+    printf '%s\n' 'A failed install_tree reached the live path or left a public staging directory.' >&2
+    exit 1
+fi
+printf '%s\n' "$helper_bytes" >"$source/appsandbox-helper"
+install_tree || {
+    printf '%s\n' 'install_tree refused a verified source.' >&2
+    exit 1
+}
+if [ -e "$staged" ] || [ "$(/usr/bin/stat -f '%Lp' "$live")" != 755 ] || ! verify_both "$live" "$reviewed"; then
+    printf '%s\n' 'install_tree did not move the verified tree to the live path.' >&2
+    exit 1
+fi
+# The live path is never copied over; upgrade archives it first.
+if install_tree || ! refused_for 'Destination already exists'; then
+    printf '%s\n' 'install_tree wrote into an existing live path.' >&2
+    exit 1
+fi
+printf '%s\n' 'Manifest binding, source/copy mutation, canonical file-set and staged install checks passed.'

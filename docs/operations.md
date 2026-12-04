@@ -134,6 +134,8 @@ Download the new complete bundle as in [Get the published bundle](install.md#get
    ```
 
    It archives the previous installed tree and `helper.json`, installs the new candidate and restarts the helper. Configuration, credentials, leases and sandbox data remain.
+
+   If `upgrade` fails after it stopped the helper, the helper stays stopped and its LaunchDaemon definition is gone, so nothing starts at the next boot. The previous tree is kept as `/Library/PrivilegedHelperTools/.com.nvidia.openshell.appsandbox-archive-<time>`. Fix the cause and run `upgrade` again, with the new bundle or with the previous one to go back.
 4. Ensure the new helper has [Full Disk Access](install.md#full-disk-access), then wait for qualification:
 
    ```bash

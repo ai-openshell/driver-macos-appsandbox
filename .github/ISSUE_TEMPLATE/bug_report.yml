@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Bug Report
+description: Report unexpected behavior in the App Sandbox driver with a clear user story and expected outcome.
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Bug Reports
+
+        Describe who hit the bug, the problem it creates, why it matters, and the observable criteria for a fix. Check the newest published release and search existing issues for duplicates before filing.
+
+        Do not report security vulnerabilities here; follow [SECURITY.md](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/SECURITY.md) instead.
+
+  - type: textarea
+    id: user-story
+    attributes:
+      label: User Story
+      description: Attest that you personally use the App Sandbox driver. Describe the specific use case and the behavior you directly encountered.
+      placeholder: |
+        I use the App Sandbox driver for <specific use case>.
+        I directly encountered <specific behavior>.
+        This affects <outcome>.
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: Summarize what is broken or missing in the current behavior. Describe the consequences and workarounds under Impact / Why This Matters.
+      placeholder: Describe the gap or failure in the driver's current behavior and when it occurs.
+    validations:
+      required: true
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact / Why This Matters
+      description: Explain how the bug affects you and what you do to work around it today. Include evidence where you have it, but do not diagnose the cause or prescribe the fix.
+      placeholder: |
+        When this happens, I must...
+        This results in...
+        This matters because...
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance Criteria
+      description: List the specific, observable outcomes that would show the bug is fixed.
+      placeholder: |
+        - [ ] <observable outcome>
+        - [ ] <observable outcome>
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction Steps
+      description: Give minimal steps on an installed release. Include the sandbox policy and the exact `openshell` commands.
+      placeholder: |
+        1. Run `openshell --gateway appsandbox sandbox create ...`
+        2. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the release, the macOS build and the host qualification result.
+      placeholder: |
+        - Driver release: v0.1.0-alpha.N, or the commit for a source build
+        - macOS: version and build from `sw_vers`
+        - Host qualification: result of `appsandbox-helper qualify`
+        - New installation or upgrade, and from which release
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Include the smallest relevant excerpt from the helper, driver or gateway log, or the error message.
+        Redact credentials, API keys, tokens, and query parameters before pasting.
+      render: shell
+    validations:
+      required: false

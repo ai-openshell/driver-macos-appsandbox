@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+
+blank_issues_enabled: false
+contact_links:
+  - name: Have a question?
+    url: https://github.com/ai-openshell/openshell/discussions
+    about: >
+      Ask in OpenShell Discussions. Issues in this repository are for bugs and
+      feature proposals in the App Sandbox driver.
+  - name: Security vulnerability?
+    url: https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/SECURITY.md
+    about: >
+      Do not report security vulnerabilities through GitHub issues. Follow
+      the disclosure process in SECURITY.md and use the private reporting form.
+  - name: Problem in OpenShell itself?
+    url: https://github.com/ai-openshell/openshell/issues
+    about: >
+      Report a gateway, CLI or policy problem that also happens with another
+      compute driver in ai-openshell/openshell.

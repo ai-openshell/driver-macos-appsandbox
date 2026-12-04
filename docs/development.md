@@ -99,7 +99,7 @@ exact release and host; every warmup and measured create consumes a UID.
 
 ## CI
 
-`ci.yml` runs on pushes to `main` and `v1alpha1` and on pull requests, on `macos-15`. It runs formatting, Clippy, `test.sh` and a release build with ad hoc signing.
+`ci.yml` runs on pushes to `main` and `v1alpha1` and on pull requests. Its `macos-15` job runs formatting, Clippy, `test.sh` and a release build with ad hoc signing. A second job checks that source files carry the SPDX license header and that a pull request doesn't remove a copyright notice.
 
 `installed-release.yml` is a separate installed-binary acceptance workflow.
 It downloads and attests a published bundle and requires that exact helper and

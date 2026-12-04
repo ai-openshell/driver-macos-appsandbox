@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+
+version: 2
+updates:
+  # Cargo is left out. Cargo.toml depends on the OpenShell tree that
+  # scripts/prepare-upstream.sh generates under .upstream/, which is not in
+  # the repository, so Dependabot cannot resolve the manifest. CI audits the
+  # driver and matched OpenShell lockfiles with cargo-deny.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "daily"
+    cooldown:
+      default-days: 7

@@ -214,4 +214,15 @@ would require separate work under the operator's UID.
 - [Security model](docs/security-model.md): who controls what, what each launch checks, and the accepted limitations.
 - [Development](docs/development.md): tests, CI, macOS compatibility, and releases.
 
-Report vulnerabilities as described in [SECURITY.md](SECURITY.md), not in public issues. See [CONTRIBUTING.md](CONTRIBUTING.md) for commit and sign-off rules. Licensed under [Apache-2.0](LICENSE).
+## Community
+
+This repository follows the governance of the [OpenShell](https://github.com/ai-openshell/openshell) project, a CNCF Sandbox project: its [GOVERNANCE.md](https://github.com/ai-openshell/openshell/blob/main/GOVERNANCE.md), its [maintainers](https://github.com/ai-openshell/openshell/blob/main/MAINTAINERS.md) and the [CNCF Code of Conduct](https://github.com/cncf/foundation/blob/main/code-of-conduct.md).
+
+- **Questions and discussion:** [OpenShell Discussions](https://github.com/ai-openshell/openshell/discussions), or `#openshell-dev` on [CNCF Slack](https://slack.cncf.io/).
+- **Driver bugs and feature requests:** [issues in this repository](https://github.com/ai-openshell/driver-macos-appsandbox/issues), using the issue templates.
+- **Security vulnerabilities:** follow [SECURITY.md](SECURITY.md). Do not open a public issue.
+- **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) covers the build, the tests, the commit format and the DCO sign-off.
+
+## License
+
+Licensed under [Apache-2.0](LICENSE).

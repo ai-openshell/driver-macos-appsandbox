@@ -13,6 +13,25 @@ permissions:
   contents: read
 
 jobs:
+  license-headers:
+    name: License headers
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The check reads the pull request's base commit to find a removed
+          # copyright notice.
+          fetch-depth: 0
+
+      - name: Check license headers
+        uses: ai-openshell/workflows/spdx-check@8f4d5a0f393e5c30ad4d09810357a062031c4fc4
+        with:
+          include: >-
+            *.rs *.c *.h *.m *.sh *.py *.toml *.yml *.yaml
+          base: ${{ github.event.pull_request.base.sha }}
+
   macos:
     runs-on: macos-15
     timeout-minutes: 90

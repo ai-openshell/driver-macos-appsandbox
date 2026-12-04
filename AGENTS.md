@@ -1,3 +1,5 @@
+<!-- rumdl-disable MD013 -->
+
 # Working with OpenShell App Sandbox
 
 For installation, upgrades, everyday use and live validation, follow the
@@ -17,3 +19,9 @@ authentication and Full Disk Access use the Mac's normal authorization flow.
 For development, follow [CONTRIBUTING.md](CONTRIBUTING.md) and
 [the development guide](docs/development.md). Distinguish packaging checks,
 unit tests and a live installed lifecycle run when reporting validation.
+
+## Commits and source files
+
+- Use Conventional Commits and sign off every commit (`git commit --signoff`).
+- Start a new source file with only `SPDX-License-Identifier: Apache-2.0`. Never add a copyright line to a new file, and never remove one from an existing file.
+- Never mention Claude or any AI agent in commits, pull request descriptions or issues: no author attribution, no `Co-Authored-By` and no "Generated with" footers.

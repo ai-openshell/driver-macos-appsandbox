@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Feature Request
+description: Propose a driver feature with a user story and design. Not a "please build this" request.
+type: Feature
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## Design-First Feature Proposals
+
+        A feature request needs a user story and a workflow-level design. Describe who needs the feature, the problem it solves, why the current gap matters, the workflow you want, and the observable criteria for success. Leave implementation choices to the people building it.
+
+        Check the [roadmap](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/docs/roadmap.md) and the [backend comparison](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/docs/parity.md) first. A capability that every OpenShell compute driver would need belongs in [ai-openshell/openshell](https://github.com/ai-openshell/openshell/issues).
+
+  - type: textarea
+    id: user-story
+    attributes:
+      label: User Story
+      description: Attest that you personally use the App Sandbox driver. Describe the specific use case and the behavior you need.
+      placeholder: |
+        I use the App Sandbox driver for <specific use case>.
+        I need <specific behavior>.
+        This affects <outcome>.
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: Summarize the capability or behavior the driver lacks today. Describe the consequences and workarounds under Impact / Why This Matters.
+    validations:
+      required: true
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact / Why This Matters
+      description: Explain what you do today and why that is not enough. Include evidence where you have it, but do not prescribe the solution.
+      placeholder: |
+        Without this feature, I must...
+        This results in...
+        This matters because...
+    validations:
+      required: true
+
+  - type: textarea
+    id: design
+    attributes:
+      label: Proposed Design
+      description: Describe the workflow and the behavior a user would see. For a configuration, CLI or policy change, include an example. Avoid prescribing internal components unless they are essential constraints.
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance Criteria
+      description: List specific, observable outcomes that would make this feature complete.
+      placeholder: |
+        - [ ] <observable outcome>
+        - [ ] <observable outcome>
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Say whether an existing policy, provider or another OpenShell compute driver covers the use case, and why the proposal serves it better.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I've reviewed existing issues, the roadmap and the documentation
+          required: true
+        - label: This is a design proposal, not a "please build this" request
+          required: true

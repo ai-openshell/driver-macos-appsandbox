@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# The macos team owns the driver; OpenShell maintainers review as a fallback.
+* @ai-openshell/macos @ai-openshell/maintainers
+
+# CI and the release workflow need an infra review.
+/.github/ @ai-openshell/infra

@@ -43,6 +43,8 @@ trusted manual workflows; retain the absence of a PR trigger. Registration on
 the existing qualification Mac provides CI integration for that host. Wider
 macOS coverage requires another qualified host.
 
+Once this repository is public, the missing PR trigger in `installed-release.yml` no longer protects a registered runner by itself. A pull request from a fork runs the workflow files in the fork, so it can add a workflow that asks for the `openshell-appsandbox-qualified` label. GitHub advises against [self-hosted runners on public repositories](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners) for this reason. Register the runner only for the one job with `--ephemeral`, as above, and set the repository to require approval before workflows from outside contributors run. A runner that stays registered belongs in an organization runner group that is limited to this workflow.
+
 At investigation time the repository runner inventory was empty. Organization
 runner-pool availability remains unknown: the organization inventory endpoints
 returned HTTP 403 and requested organization-runner permissions. An organization

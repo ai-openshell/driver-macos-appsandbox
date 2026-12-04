@@ -348,7 +348,7 @@ def source_manifest(source_repo, compatibility_commit):
                 "rev-parse",
                 f"{compatibility_commit}^{{tree}}",
             ),
-            "compatibility_url": f"https://github.com/NVIDIA/OpenShell/commit/{compatibility_commit}",
+            "compatibility_url": f"https://github.com/ai-openshell/openshell/commit/{compatibility_commit}",
             "patches": patches,
             "patchset_sha256": prepare.digest(patches),
             "derived_inventory_sha256": prepare.digest(inventory),

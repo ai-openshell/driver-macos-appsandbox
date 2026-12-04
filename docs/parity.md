@@ -33,7 +33,7 @@ separate kernel.
 |---|---|---|
 | Native App Sandbox | Run Apple silicon Mach-O commands or build against the host macOS SDK with the installed Command Line Tools. | Runs on the Mac's kernel with App Sandbox and a dedicated account. The host's OS and admitted tools determine what the workload can run. See [Apple toolchains](workloads.md#apple-toolchains). |
 | Docker Desktop or Podman on macOS | Use Linux packages, share OCI images with CI or reproduce a Linux deployment environment. | Local containers run in a Linux VM and share its kernel. See [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-permission-requirements/) and [Podman machine](https://docs.podman.io/en/latest/markdown/podman-machine.1.html). |
-| OpenShell microVM | Run a Linux workload that requires a separate guest kernel for each sandbox. | The VM driver provisions a Linux guest with its own virtual CPUs, memory and guest filesystem. See the [matched VM driver guide](https://github.com/NVIDIA/OpenShell/blob/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9/crates/openshell-driver-vm/README.md). |
+| OpenShell microVM | Run a Linux workload that requires a separate guest kernel for each sandbox. | The VM driver provisions a Linux guest with its own virtual CPUs, memory and guest filesystem. See the [matched VM driver guide](https://github.com/ai-openshell/openshell/blob/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9/crates/openshell-driver-vm/README.md). |
 | macOS VM | Run macOS tools with a separate guest kernel or test a different supported macOS release. | Install and maintain macOS and its toolchain inside the guest. See [Apple's macOS VM guide](https://developer.apple.com/documentation/virtualization/running-macos-in-a-virtual-machine-on-apple-silicon). |
 
 Native execution skips guest provisioning, boot and disk images. Startup still
@@ -65,8 +65,8 @@ This comparison uses Alpha8's compatible source
 `a5809e004891d5dc2ef09d5d43e1dfcb0725adf9`; historical Alpha5 uses
 `95351a9c153c66936d3d0877b90151e3bca1776d`. It is not a benchmark or a claim that
 all three backends passed the same installed suite. See the matched
-[VM driver guide](https://github.com/NVIDIA/OpenShell/blob/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9/crates/openshell-driver-vm/README.md)
-and [Docker driver guide](https://github.com/NVIDIA/OpenShell/blob/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9/crates/openshell-driver-docker/README.md)
+[VM driver guide](https://github.com/ai-openshell/openshell/blob/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9/crates/openshell-driver-vm/README.md)
+and [Docker driver guide](https://github.com/ai-openshell/openshell/blob/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9/crates/openshell-driver-docker/README.md)
 for their own configuration and limitations. Native lifecycle and CLI familiarity
 do not establish Linux, networking, isolation or resource-guarantee parity.
 

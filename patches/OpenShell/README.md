@@ -9,12 +9,12 @@ The published release and development sources are distinguished below. [Adoption
 ## Published and development sources
 
 Alpha8's eight release patches are included in the complete compatible source at
-[a5809e00](https://github.com/NVIDIA/OpenShell/commit/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9),
-published on [integration/appsandbox-alpha8/shiju-nv](https://github.com/NVIDIA/OpenShell/tree/integration/appsandbox-alpha8/shiju-nv).
+[a5809e00](https://github.com/ai-openshell/openshell/commit/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9),
+published on [integration/appsandbox-alpha8/shiju-nv](https://github.com/ai-openshell/openshell/tree/integration/appsandbox-alpha8/shiju-nv).
 Its selected build files, modes and symlinks match this driver's dependency
 snapshot. The complete source also includes the dependency-audit policy,
 example/test workspace lockfiles and CLI guidance outside the binary selection.
-Patch `0007` backports [OpenShell #5204](https://github.com/NVIDIA/OpenShell/pull/5204)
+Patch `0007` backports [OpenShell #5204](https://github.com/ai-openshell/openshell/pull/5204)
 from `bfa68b208b3e8bf816f983326a4f19466dba0572`, retaining the matched source's
 async boxing and the upstream regression tests.
 Patch `0008` updates Hickory/rustix and keeps SQLx 0.9.0 Rust source unchanged
@@ -24,7 +24,7 @@ The post-Alpha8 driver changes through `165d915a` use the same matched source
 and eight patches. The supervisor path-authentication change is driver-local;
 it does not advance the OpenShell pin or remove a backport.
 
-Alpha12 selects [02c286ce](https://github.com/NVIDIA/OpenShell/commit/02c286ce55240a35b4f0ba389d8461abb3655ee6)
+Alpha12 selects [02c286ce](https://github.com/ai-openshell/openshell/commit/02c286ce55240a35b4f0ba389d8461abb3655ee6)
 on `integration/appsandbox-alpha10/shiju-nv`. Its only change from Alpha8's
 complete source is a reasoned exception for the informational unmaintained-chrono
 advisory RUSTSEC-2026-0543. The selected binary source, lockfiles and all eight
@@ -46,32 +46,32 @@ Development uses OpenShell [ee006bb8](https://github.com/ai-openshell/openshell/
 
 The release tag and each bundle's `source-manifest.json` identify its exact
 inputs. Historical Alpha7 retains the six-patch source
-[39d52ab7](https://github.com/NVIDIA/OpenShell/commit/39d52ab7804be50652f84e833fe311e1fe21ab54)
+[39d52ab7](https://github.com/ai-openshell/openshell/commit/39d52ab7804be50652f84e833fe311e1fe21ab54)
 on `integration/appsandbox-alpha6/shiju-nv`. Alpha5 retains
-[95351a9c](https://github.com/NVIDIA/OpenShell/commit/95351a9c153c66936d3d0877b90151e3bca1776d).
-Alpha.1 retains [27809392](https://github.com/NVIDIA/OpenShell/commit/278093921ccd2103baa8cc3d7feab501507aa2a0);
+[95351a9c](https://github.com/ai-openshell/openshell/commit/95351a9c153c66936d3d0877b90151e3bca1776d).
+Alpha.1 retains [27809392](https://github.com/ai-openshell/openshell/commit/278093921ccd2103baa8cc3d7feab501507aa2a0);
 [Alpha.2](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.2)
-retains [9ebca89b](https://github.com/NVIDIA/OpenShell/commit/9ebca89ba854c85fb22e927387d703d464bbd6d3).
+retains [9ebca89b](https://github.com/ai-openshell/openshell/commit/9ebca89ba854c85fb22e927387d703d464bbd6d3).
 Follow the [installation guide](../../docs/install.md) for host qualification.
 
 `UPSTREAM_REVISION` remains the unpatched base commit so preparation can apply the patches once. The newer contract integration below tracks future upstream adoption; it is not a drop-in replacement for the currently compatible source.
 
 ## Upstream coverage
 
-[OpenShell #5114](https://github.com/NVIDIA/OpenShell/issues/5114) tracks admission, lifecycle and workload compatibility. The ten original contracts have implementation PRs. Filesystem status [#5041](https://github.com/NVIDIA/OpenShell/issues/5041), entrypoint failures [#3519](https://github.com/NVIDIA/OpenShell/issues/3519) and workload compatibility [#5201](https://github.com/NVIDIA/OpenShell/issues/5201) extend that coverage. Restart reliability is tracked in [#4932](https://github.com/NVIDIA/OpenShell/issues/4932) and [#4981](https://github.com/NVIDIA/OpenShell/issues/4981).
+[OpenShell #5114](https://github.com/ai-openshell/openshell/issues/5114) tracks admission, lifecycle and workload compatibility. The ten original contracts have implementation PRs. Filesystem status [#5041](https://github.com/ai-openshell/openshell/issues/5041), entrypoint failures [#3519](https://github.com/ai-openshell/openshell/issues/3519) and workload compatibility [#5201](https://github.com/ai-openshell/openshell/issues/5201) extend that coverage. Restart reliability is tracked in [#4932](https://github.com/ai-openshell/openshell/issues/4932) and [#4981](https://github.com/ai-openshell/openshell/issues/4981).
 
 | Backport | Contract | OpenShell tracking | Adoption coverage |
 |---|---|---|---|
-| `0001` | Reserved proxy listeners and per-connection executable identity | [#4804](https://github.com/NVIDIA/OpenShell/issues/4804), [PR #4806](https://github.com/NVIDIA/OpenShell/pull/4806) | Preserves the launcher's socket reservation and identifies each proxy connection. |
-| `0002` | Report denied backend Attach | [#4739](https://github.com/NVIDIA/OpenShell/issues/4739), [PR #4791](https://github.com/NVIDIA/OpenShell/pull/4791) | Separates policy refusal from transport failure and protects concurrently authored policy revisions. |
+| `0001` | Reserved proxy listeners and per-connection executable identity | [#4804](https://github.com/ai-openshell/openshell/issues/4804), [PR #4806](https://github.com/ai-openshell/openshell/pull/4806) | Preserves the launcher's socket reservation and identifies each proxy connection. |
+| `0002` | Report denied backend Attach | [#4739](https://github.com/ai-openshell/openshell/issues/4739), [PR #4791](https://github.com/ai-openshell/openshell/pull/4791) | Separates policy refusal from transport failure and protects concurrently authored policy revisions. |
 | Upstream | Integer driver configuration | [#5106](https://github.com/ai-openshell/openshell/issues/5106), [PR #5117](https://github.com/ai-openshell/openshell/pull/5117) | The current pin supplies the shared typed converter. |
-| `0002` | Bounded backend startup status | [#5107](https://github.com/NVIDIA/OpenShell/issues/5107), [PR #5118](https://github.com/NVIDIA/OpenShell/pull/5118) | Reports construction, attachment and confirmation failures; follows PR #4791. |
-| `0002` | Backend filesystem prerequisites and policy identity | [#5108](https://github.com/NVIDIA/OpenShell/issues/5108), [PR #5120](https://github.com/NVIDIA/OpenShell/pull/5120) | Uses the same effective policy and provider snapshot for admission, delivery and endpoint evidence. |
-| `0002` | Generation-bound launch policy | [#5109](https://github.com/NVIDIA/OpenShell/issues/5109), [PR #5121](https://github.com/NVIDIA/OpenShell/pull/5121) | Retains admitted input across retries and recovery; follows frozen-policy PR #4735. |
-| `0002` | Service-port admission | [#5110](https://github.com/NVIDIA/OpenShell/issues/5110), [PR #5116](https://github.com/NVIDIA/OpenShell/pull/5116) | Checks service exposure and forwarding before provisioning or opening client listeners. Coordinate with [#4310](https://github.com/NVIDIA/OpenShell/issues/4310); [RFC #4267](https://github.com/NVIDIA/OpenShell/pull/4267) provides design context. |
+| `0002` | Bounded backend startup status | [#5107](https://github.com/ai-openshell/openshell/issues/5107), [PR #5118](https://github.com/ai-openshell/openshell/pull/5118) | Reports construction, attachment and confirmation failures; follows PR #4791. |
+| `0002` | Backend filesystem prerequisites and policy identity | [#5108](https://github.com/ai-openshell/openshell/issues/5108), [PR #5120](https://github.com/ai-openshell/openshell/pull/5120) | Uses the same effective policy and provider snapshot for admission, delivery and endpoint evidence. |
+| `0002` | Generation-bound launch policy | [#5109](https://github.com/ai-openshell/openshell/issues/5109), [PR #5121](https://github.com/ai-openshell/openshell/pull/5121) | Retains admitted input across retries and recovery; follows frozen-policy PR #4735. |
+| `0002` | Service-port admission | [#5110](https://github.com/ai-openshell/openshell/issues/5110), [PR #5116](https://github.com/ai-openshell/openshell/pull/5116) | Checks service exposure and forwarding before provisioning or opening client listeners. Coordinate with [#4310](https://github.com/ai-openshell/openshell/issues/4310); [RFC #4267](https://github.com/ai-openshell/openshell/pull/4267) provides design context. |
 | `0002` | Resource enforcement and sampled budgets | [#5111](https://github.com/ai-openshell/openshell/issues/5111), [PR #5119](https://github.com/ai-openshell/openshell/pull/5119) | Distinguishes hard limits, scheduler requests and sampled termination. [Typed CPU and memory proposal](../../docs/resource-api-proposal.md) |
-| `0002` | TCP target validation | [#5112](https://github.com/NVIDIA/OpenShell/issues/5112), [PR #5115](https://github.com/NVIDIA/OpenShell/pull/5115) | Rejects invalid targets before gateway lookup or local listener allocation. |
-| `0003` | Git version freshness and archive ownership | [#4186](https://github.com/NVIDIA/OpenShell/issues/4186), [PR #3844](https://github.com/NVIDIA/OpenShell/pull/3844) | Covers source-owned Git metadata and the nested archive guard. |
+| `0002` | TCP target validation | [#5112](https://github.com/ai-openshell/openshell/issues/5112), [PR #5115](https://github.com/ai-openshell/openshell/pull/5115) | Rejects invalid targets before gateway lookup or local listener allocation. |
+| `0003` | Git version freshness and archive ownership | [#4186](https://github.com/ai-openshell/openshell/issues/4186), [PR #3844](https://github.com/ai-openshell/openshell/pull/3844) | Covers source-owned Git metadata and the nested archive guard. |
 
 `0008` keeps the bundled SQLite update to 3.54.1 through `libsqlite3-sys` 0.39.1. The pinned SQLx 0.9.1 accepts this binding. The matched audit policy permits the driver's existing SHA-256 implementation for native launch and executable integrity checks.
 
@@ -97,15 +97,15 @@ describes a migration for review.
 The development pin includes dependency fixes #5122, #5123, #4924, #5026, #5030 and #6078, the Completed-stop fix #4873 and stopped-watch fix #5204.
 
 The separately reviewed future-contract integration was recorded on 2026-11-03
-at [0cd51131](https://github.com/NVIDIA/OpenShell/commit/0cd511316bc023db2aba0f24175d07a87b04d0bd),
+at [0cd51131](https://github.com/ai-openshell/openshell/commit/0cd511316bc023db2aba0f24175d07a87b04d0bd),
 on `integration/native-contracts-20261103/shiju-nv`. It combines the scoped
-changes with main [255e1683](https://github.com/NVIDIA/OpenShell/commit/255e1683ebef94ea131493af7ca57c7c31a37f97),
+changes with main [255e1683](https://github.com/ai-openshell/openshell/commit/255e1683ebef94ea131493af7ca57c7c31a37f97),
 including the additional workflow implementations above. This is a dated
 integration snapshot, not the installed Alpha8 source or current upstream main.
 
-The PR-head records in the JSON retain that dated snapshot. Use #5114 and its linked PRs for live adoption status. PR #5118 follows #4791, PR #5121 follows [#4735](https://github.com/NVIDIA/OpenShell/pull/4735), and PR #5116 and #5120 share the stopped-sandbox lifecycle fix. Other scoped PRs target OpenShell `main`; AppSandbox changes land on this repository's `v1alpha1`. The separate #4145/#4359 stack is historical context and needs a fresh state check before adoption.
+The PR-head records in the JSON retain that dated snapshot. Use #5114 and its linked PRs for live adoption status. PR #5118 follows #4791, PR #5121 follows [#4735](https://github.com/ai-openshell/openshell/pull/4735), and PR #5116 and #5120 share the stopped-sandbox lifecycle fix. Other scoped PRs target OpenShell `main`; AppSandbox changes land on this repository's `v1alpha1`. The separate #4145/#4359 stack is historical context and needs a fresh state check before adoption.
 
-The matching [qualification revision c31e56ee](https://github.com/NVIDIA/OpenShell/commit/c31e56eee01c0037dce1b47aa76fb68436e958c8) passed [Branch Checks](https://github.com/NVIDIA/OpenShell/actions/runs/41648227509) and [Core E2E](https://github.com/NVIDIA/OpenShell/actions/runs/41648236130). Driver adoption still requires adaptation and installed lifecycle qualification. Earlier check results apply to their recorded revisions. The published Alpha12 bundle has its own [installed evidence](../../docs/release-readiness.md#published-alpha12-evidence).
+The matching [qualification revision c31e56ee](https://github.com/ai-openshell/openshell/commit/c31e56eee01c0037dce1b47aa76fb68436e958c8) passed [Branch Checks](https://github.com/ai-openshell/openshell/actions/runs/41648227509) and [Core E2E](https://github.com/ai-openshell/openshell/actions/runs/41648236130). Driver adoption still requires adaptation and installed lifecycle qualification. Earlier check results apply to their recorded revisions. The published Alpha12 bundle has its own [installed evidence](../../docs/release-readiness.md#published-alpha12-evidence).
 
 The public API additions target the next minor OpenShell release. Maintainers must qualify that release; do not backport these additions into the active `0.1.x` patch series.
 

@@ -2,7 +2,7 @@
 
 # OpenShell App Sandbox driver for macOS
 
-An out-of-tree [OpenShell](https://github.com/NVIDIA/OpenShell) compute driver for
+An out-of-tree [OpenShell](https://github.com/ai-openshell/openshell) compute driver for
 macOS command-line workloads on Apple silicon. Each sandbox runs under a
 dedicated macOS account, and a signed App Sandbox runner restricts workload access.
 The release includes the driver, `openshell` CLI and `openshell-gateway` as a

@@ -73,8 +73,8 @@ jobs:
       - name: Fetch pinned and compatible OpenShell source
         run: |
           git init -q "$RUNNER_TEMP/OpenShell"
-          git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/NVIDIA/OpenShell "$(cat UPSTREAM_REVISION)"
-          git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/NVIDIA/OpenShell \
+          git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/ai-openshell/openshell "$(cat UPSTREAM_REVISION)"
+          git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/ai-openshell/openshell \
             "$OPENSHELL_COMPATIBILITY_COMMIT"
           test "$(git -C "$RUNNER_TEMP/OpenShell" rev-parse FETCH_HEAD)" = "$OPENSHELL_COMPATIBILITY_COMMIT"
 

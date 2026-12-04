@@ -95,7 +95,7 @@ jobs:
       - name: Fetch the pinned OpenShell commit
         run: |
           git init -q "$RUNNER_TEMP/OpenShell"
-          git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/NVIDIA/OpenShell "$(cat UPSTREAM_REVISION)"
+          git -C "$RUNNER_TEMP/OpenShell" fetch -q --depth 1 https://github.com/ai-openshell/openshell "$(cat UPSTREAM_REVISION)"
 
       - name: Build the release installation with ad hoc signing
         run: |

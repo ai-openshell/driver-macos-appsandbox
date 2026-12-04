@@ -131,7 +131,7 @@ Releases have no macOS-major allowlist. A compatible Apple silicon host can atte
 Release users do not need a compiler or source checkout. For development, install Command Line Tools, uv and Rust 1.95.0 through rustup. Use the official Apple silicon Z3 5.3.3 archive pinned by URL and SHA-256 in the [Release workflow](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/.github/workflows/release.yml). Its Z3 preparation step verifies the archive and stages the dylib with an absolute install name. Set `z3` to that prepared archive directory below. Keep its headers and library together; a current Homebrew Z3 may use a newer ABI. Use a dedicated build directory with enough free space.
 
 ```bash
-git clone https://github.com/NVIDIA/OpenShell ../OpenShell
+git clone https://github.com/ai-openshell/openshell ../OpenShell
 ./scripts/build-driver.sh --local-repo ../OpenShell --target-dir "$PWD/target" --release
 ./build-runner.sh --runtime-dir "$PWD/target/release" --output-dir "$PWD/build/candidate"
 PATH="$z3/bin:$PATH" Z3_NO_PKG_CONFIG=1 \

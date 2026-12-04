@@ -1,0 +1,49 @@
+{
+  "format_version": 1,
+  "base_commit": "ee006bb8015b1451b696021d6bddaa9d725bd306",
+  "base_snapshot_sha256": "3946bafaf72373e2daf70193b23c97556ec2fc5e123f2ea57cb505f572662f39",
+  "native_snapshot_sha256": "866a26607690152839719ecba640c618950e039f03d4012d1ed60c4f29da7287",
+  "compatibility_commit": "4007fb9bcbfcb288dc60631775fcbb8848b0beb8",
+  "patches": [
+    {
+      "file": "0001-native-proxy-listeners.patch",
+      "sha256": "78c62ca3507e68ed6e619b668b65bcf5b7dc1b3b6f66de238485e0e64eb87699",
+      "purpose": "Lets a backend give the network proxy a listener it bound earlier and resolve the calling executable for each connection. App Sandbox reserves the proxy port before the workload account can run. macOS has no procfs, so the driver finds the process that owns each loopback connection itself.",
+      "upstream": [
+        "https://github.com/ai-openshell/openshell/pull/4806"
+      ],
+      "remove_when": "The pin contains the reserved listener and the per-connection identity resolver, and the driver passes installed qualification against it."
+    },
+    {
+      "file": "0002-shared-compute-contracts.patch",
+      "sha256": "fcf06221b8a5642f458da55a82dcc47dbec9da9ee84b2a0f15afb0aeceab503f",
+      "purpose": "Carries the compute-driver contracts that the pin lacks: backend Attach refusal reporting, bounded startup status, the proxy filesystem baseline, the generation-bound launch policy, service-port admission, sampled resource budgets and TCP target validation. It also holds the resolutions needed to combine them on this pin.",
+      "upstream": [
+        "https://github.com/ai-openshell/openshell/pull/4791",
+        "https://github.com/ai-openshell/openshell/pull/5118",
+        "https://github.com/ai-openshell/openshell/pull/5120",
+        "https://github.com/ai-openshell/openshell/pull/5121",
+        "https://github.com/ai-openshell/openshell/pull/5116",
+        "https://github.com/ai-openshell/openshell/pull/5119",
+        "https://github.com/ai-openshell/openshell/pull/5115"
+      ],
+      "remove_when": "Every contract in it is in the pin, the combined schema identity is regenerated, and the gateway, CLI and driver from that source pass installed qualification. Remove one contract at a time as its change lands."
+    },
+    {
+      "file": "0003-source-version-metadata.patch",
+      "sha256": "3affcfb701f1ca0e0c2139bfe6f8cccf0a78aac570ac97fe3a8773face861623",
+      "purpose": "Stops the OpenShell build script from reading the Git metadata of an enclosing repository. The pinned source is extracted inside this repository's checkout, so the unpatched script would stamp OpenShell with a version taken from the driver's history.",
+      "upstream": [
+        "https://github.com/ai-openshell/openshell/pull/3844"
+      ],
+      "remove_when": "The pin has the source-root ownership guard and keeps the package-version fallback for a source archive."
+    },
+    {
+      "file": "0008-security-dependency-refresh.patch",
+      "sha256": "bfb8eb1b447ebfd1ca898fbc669c3cde73c7715aa2371dbf539b325ca6e74728",
+      "purpose": "Moves libsqlite3-sys from 0.39.0 to 0.39.1 in the OpenShell lockfile so the gateway bundles SQLite 3.54.1.",
+      "upstream": [],
+      "remove_when": "The pin locks libsqlite3-sys 0.39.1 or a later patched release."
+    }
+  ]
+}

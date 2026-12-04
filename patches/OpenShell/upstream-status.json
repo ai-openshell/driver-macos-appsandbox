@@ -619,57 +619,7 @@
       }
     }
   ],
-  "patches": [
-    {
-      "file": "0001-native-proxy-listeners.patch",
-      "sha256": "9b0a70906a94157c688687fe6f40d80a5dd1fa6ba443ea68e6f76369fd4bb26e",
-      "sources": [
-        "pr:4806"
-      ],
-      "remove_when": "The pin contains and validates the reserved listener and per-connection identity implementation."
-    },
-    {
-      "file": "0002-shared-compute-contracts.patch",
-      "sha256": "4796984de1c8ab1c3451bfd95cbecf923547c62e8f4cedac83bd8f2a1084b55e",
-      "sources": [
-        "pr:4791",
-        "pr:5116",
-        "pr:5119",
-        "pr:5120",
-        "pr:5121",
-        "pr:5118",
-        "pr:5117",
-        "pr:5115"
-      ],
-      "remove_when": "Every included contract and composition correction is in the pin, with combined schema identity, client/gateway compatibility and installed qualification validated.",
-      "related_issues": [
-        4739,
-        5110,
-        5111,
-        5108,
-        5109,
-        5107,
-        5106,
-        5112
-      ]
-    },
-    {
-      "file": "0003-source-version-metadata.patch",
-      "sha256": "30ad4bb1a346a2a6707271b5575b3acdb8839103653e4dfc3c3b52afec7bcf01",
-      "sources": [
-        "pr:3844"
-      ],
-      "remove_when": "The pin includes the source-root ownership guard and preserves regular/linked-worktree metadata and source-archive package-version fallback."
-    },
-    {
-      "file": "0008-security-dependency-refresh.patch",
-      "sha256": "bfb8eb1b447ebfd1ca898fbc669c3cde73c7715aa2371dbf539b325ca6e74728",
-      "sources": [
-        "https://github.com/transact-rs/sqlx"
-      ],
-      "remove_when": "Upstream locks libsqlite3-sys to 0.39.1 or a compatible patched version."
-    }
-  ],
+  "patch_record": "patchset.json",
   "runtime_changed": true,
   "pin_advanced": true,
   "publication_note": "The 2026-11-02 scoped PR and combined-integration snapshot remains unchanged: dd1a55bf is qualified with upstream main be5, with the recorded exact-head Branch Checks/Core E2E results and historical contexts retained. Alpha4 targets compatible source 95351a9c and the same five tracked production patches. The base pin and patch files are preserved. Alpha1, Alpha2 and Alpha3 tags and assets remain historical and immutable; Alpha3 was published and its GitHub binaries were installed and qualified on the recorded macOS26.7.1 host. The Alpha4 target tag and attested source manifest identify its eventual binary source; no Alpha4 publication or hosted result is predicted. No agent-created PR is involved.",

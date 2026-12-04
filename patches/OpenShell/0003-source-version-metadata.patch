@@ -1,16 +1,8 @@
 diff --git a/crates/openshell-core/build.rs b/crates/openshell-core/build.rs
-index 2779e78fb..285599054 100644
+index 5c929d2a8..285599054 100644
 --- a/crates/openshell-core/build.rs
 +++ b/crates/openshell-core/build.rs
-@@ -52,6 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
-     let mut proto_config = tonic_prost_build::Config::new();
-     // Keep optional grant evidence off sandbox lifecycle futures' stacks.
-     proto_config.boxed(".openshell.v1.SandboxStatus.last_token_grant_failure");
-+    proto_config.boxed(".openshell.v1.SandboxStatus.launch_policy");
-     let proto_include = if use_vendored_protoc {
-         proto_config.protoc_executable(protoc_bin_vendored::protoc_bin_path()?);
-         Some(protoc_bin_vendored::include_path()?)
-@@ -167,11 +168,6 @@ fn git_version() -> Option<String> {
+@@ -168,11 +168,6 @@ fn git_version() -> Option<String> {
  }
  
  fn git_output(args: &[&str]) -> Option<String> {

@@ -727,6 +727,18 @@ index 7e5a2c879..664810275 100644
          }))
      }
  
+diff --git a/crates/openshell-core/build.rs b/crates/openshell-core/build.rs
+index 2779e78fb..5c929d2a8 100644
+--- a/crates/openshell-core/build.rs
++++ b/crates/openshell-core/build.rs
+@@ -52,6 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+     let mut proto_config = tonic_prost_build::Config::new();
+     // Keep optional grant evidence off sandbox lifecycle futures' stacks.
+     proto_config.boxed(".openshell.v1.SandboxStatus.last_token_grant_failure");
++    proto_config.boxed(".openshell.v1.SandboxStatus.launch_policy");
+     let proto_include = if use_vendored_protoc {
+         proto_config.protoc_executable(protoc_bin_vendored::protoc_bin_path()?);
+         Some(protoc_bin_vendored::include_path()?)
 diff --git a/crates/openshell-core/src/backend_startup.rs b/crates/openshell-core/src/backend_startup.rs
 new file mode 100644
 index 000000000..5c1769b39
@@ -6145,53 +6157,6 @@ index 71e3c6b0e..1b67e5639 100644
          }))
      }
  
-diff --git a/crates/openshell-supervisor-network/src/proxy/tests/request_trace.rs b/crates/openshell-supervisor-network/src/proxy/tests/request_trace.rs
-index 8b9213a78..6da64d022 100644
---- a/crates/openshell-supervisor-network/src/proxy/tests/request_trace.rs
-+++ b/crates/openshell-supervisor-network/src/proxy/tests/request_trace.rs
-@@ -128,9 +128,10 @@ network_policies:
-     )
-     .unwrap();
-     let (ready_tx, ready_rx) = tokio::sync::watch::channel(false);
-+    let bind_addr = ([127, 0, 0, 1], 0).into();
-     let proxy = ProxyHandle::start_with_bind_addr(
-         &ProxyPolicy { http_addr: None },
--        Some(([127, 0, 0, 1], 0).into()),
-+        Some(bind_addr),
-         engine.into(),
-         Arc::new(BinaryIdentityCache::new()),
-         Arc::new(AtomicU32::new(0)),
-@@ -145,17 +146,22 @@ network_policies:
-         None,
-         None,
-         None,
--        Some(ContractBinaryIdentity {
--            executable: ContractExecutableIdentity {
--                path: executable_path("/usr/bin/python3"),
--                digest: Some("00".repeat(32).parse().unwrap()),
-+        Some(crate::run::ProxyListenerConfig {
-+            bind_addr,
-+            authorization: None,
-+            binary_identity: ContractBinaryIdentity {
-+                executable: ContractExecutableIdentity {
-+                    path: executable_path("/usr/bin/python3"),
-+                    digest: Some("00".repeat(32).parse().unwrap()),
-+                },
-+                ancestors: Vec::new(),
-+                cmdline_paths: Vec::new(),
-+                process: None,
-             },
--            ancestors: Vec::new(),
--            cmdline_paths: Vec::new(),
--            process: None,
-+            listener: None,
-+            identity_resolver: None,
-         }),
-         None,
--        None,
-     )
-     .await
-     .unwrap();
 diff --git a/crates/openshell-supervisor/src/backend_setup.rs b/crates/openshell-supervisor/src/backend_setup.rs
 index eacec3296..b600e9d6a 100644
 --- a/crates/openshell-supervisor/src/backend_setup.rs

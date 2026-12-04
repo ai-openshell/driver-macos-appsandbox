@@ -6,10 +6,7 @@ For installation, upgrades, everyday use and live validation, follow the
 [OpenShell App Sandbox Agent Skill](.agents/skills/openshell-appsandbox/SKILL.md).
 The [README quick start](README.md#quick-start) is the corresponding human guide.
 
-Install the published macOS bundle. It includes the matching `openshell` CLI,
-`openshell-gateway`, driver and Z3 library. Source builds and the OpenShell
-patches are for development; an installation does not need a compiler or a
-source checkout. Keep all tools from the same release together.
+Install the published macOS bundle with [`scripts/install.sh`](scripts/install.sh). The bundle includes the matching `openshell` CLI, `openshell-gateway`, driver and Z3 library. Source builds and the OpenShell patches are for development; an installation does not need a compiler or a source checkout. Keep all tools from the same release together.
 
 Inspect an existing installation before changing it. Preserve its credentials,
 leases and user workloads; use the [upgrade procedure](docs/operations.md#upgrade)

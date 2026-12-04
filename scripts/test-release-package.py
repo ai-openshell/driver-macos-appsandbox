@@ -49,6 +49,7 @@ with tempfile.TemporaryDirectory(prefix="appsandbox-release-contract-") as tempo
     )
     required = [
         *(f"bin/{name}" for name in package.TOOLS),
+        "scripts/install.sh",
         "scripts/setup-operator.sh",
         "scripts/operator-status.py",
         "scripts/helper-admin.sh",

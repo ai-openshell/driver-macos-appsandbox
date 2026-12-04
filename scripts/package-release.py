@@ -104,6 +104,7 @@ def copy_public_docs(source, destination):
 def check_layout(root):
     required = [
         *(f"bin/{name}" for name in TOOLS),
+        "scripts/install.sh",
         "scripts/setup-operator.sh",
         "scripts/operator-status.py",
         "scripts/helper-admin.sh",
@@ -434,7 +435,7 @@ def build(args):
         ):
             raise ValueError(f"Missing matched OpenShell tool: {name}")
         shutil.copy2(source, output / "bin" / name)
-    for name in ("setup-operator.sh", "operator-status.py", "helper-admin.sh", "e2e-lifecycle.sh", "e2e-parity.py", "accept-installed-release.py", "e2e-codex.py", "e2e-recovery.py", "e2e-host-resources.py"):
+    for name in ("install.sh", "setup-operator.sh", "operator-status.py", "helper-admin.sh", "e2e-lifecycle.sh", "e2e-parity.py", "accept-installed-release.py", "e2e-codex.py", "e2e-recovery.py", "e2e-host-resources.py"):
         shutil.copy2(ROOT / "scripts" / name, output / "scripts" / name)
     for name in EXAMPLES:
         source = ROOT / "examples" / name

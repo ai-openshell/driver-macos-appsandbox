@@ -2,7 +2,7 @@
 
 # Operations
 
-The commands here use `$stage` as set in [quick start step 3](../README.md#3-install-the-root-helper).
+The commands here use `$stage` as set in [Install the helper](install.md#install-the-helper).
 
 ## Logs and state
 
@@ -112,7 +112,7 @@ The compatibility offline policy remains `deploy/native-policy.yaml`. Native pol
 
 Before you start, on a managed fleet, deploy the new build's [Full Disk Access profile](install.md#full-disk-access) so step 4 needs no manual grant.
 
-Download the new complete bundle as in [quick start step 1](../README.md#1-download-the-complete-release), then work from its extracted directory. Keep the previous bundle until the upgrade and qualification succeed.
+Download the new complete bundle as in [Get the published bundle](install.md#get-the-published-bundle), then work from its extracted directory. `install.sh` is for a new installation and refuses an existing one. Keep the previous bundle until the upgrade and qualification succeed.
 
 1. Stop every sandbox using the currently installed CLI. `upgrade` refuses while supervisors run. Keep the sandboxes and their stored data; there is no need to delete them.
 2. Stop the operator services before replacing their tools:
@@ -123,7 +123,7 @@ Download the new complete bundle as in [quick start step 1](../README.md#1-downl
    launchctl bootout "gui/$operator_uid/com.nvidia.openshell.appsandbox.driver"
    ```
 
-3. Stage the new `helper-admin.sh` with the first three commands in [quick start step 3](../README.md#3-install-the-root-helper). Run `upgrade` in place of that step's `install` command:
+3. Stage the new `helper-admin.sh` with the first three commands in [Install the helper](install.md#install-the-helper). Run `upgrade` in place of that step's `install` command:
 
    ```bash
    sudo /bin/sh "$stage/helper-admin.sh" upgrade \

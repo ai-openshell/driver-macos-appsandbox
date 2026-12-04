@@ -36,97 +36,29 @@ launch fails. See the [account lifetime limit](docs/operations.md#account-lifeti
 
 ## Quick start
 
-Install the newest [published macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
+`install.sh` installs the newest [published macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases) on a Mac that doesn't have the driver yet. The release includes the matching OpenShell CLI and gateway, so you don't build OpenShell or apply patches. You need an Apple silicon Mac with SIP fully enabled, and an administrator who can use `sudo` and grant Full Disk Access; see the [prerequisites](docs/install.md#prerequisites).
 
-For an agent-assisted installation, point your agent to [AGENTS.md](AGENTS.md) and the [OpenShell App Sandbox Agent Skill](.agents/skills/openshell-appsandbox/SKILL.md). Ask it to download the release, install or upgrade this Mac, qualify the host and run a sandbox lifecycle check. You handle administrator authentication and the Full Disk Access grant locally.
-
-Already installed? Follow [Upgrade](docs/operations.md#upgrade) to preserve your configuration and credentials. The steps below are for a new installation.
-
-### Prerequisites
-
-- An Apple silicon Mac with full SIP and Authenticated Root enabled, and a sealed read-only APFS root snapshot. The release manifest records the binaries’ minimum macOS requirement; host qualification checks whether this Mac can run the sandbox.
-- An administrator with `sudo` who can grant the helper [Full Disk Access](docs/install.md#full-disk-access) in System Settings, or an MDM privacy profile that grants it. Without it, no sandbox account can be deleted.
-- The complete release bundle from step 1. It includes the matching OpenShell CLI, gateway and Z3 library; Rust, uv, Homebrew and a source checkout are not required.
-- The Directory Services names `_osasb*` and UIDs and GIDs 62000..62999, reserved for the helper. No administrator, MDM or other root program may change them while the helper or its leases exist. A collision fails without repair.
-
-Qualification checks full SIP, Authenticated Root, the mounted root snapshot and Full Disk Access. Run each step as the operator from the extracted release directory, unless it uses `sudo`. Keep that directory at a stable path while the gateway runs.
-
-### 1. Download the complete release
-
-Download the newest release archive with `curl`, which avoids browser quarantine and needs no GitHub account, then extract it. To install a specific version, set `release` to its tag from the [releases page](https://github.com/ai-openshell/driver-macos-appsandbox/releases) in place of the lookup.
+Run it in Terminal as the operator, not as root:
 
 ```bash
-repo=ai-openshell/driver-macos-appsandbox
-release=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=1" |
-  grep -o '"tag_name": *"[^"]*"' | head -n 1 | cut -d '"' -f 4)
-: "${release:?No published App Sandbox release found}"
-release_name="openshell-driver-appsandbox-$release-macos-arm64"
-mkdir -p "$HOME/Applications/OpenShellAppSandbox/$release"
-cd "$HOME/Applications/OpenShellAppSandbox/$release"
-curl -fLO "https://github.com/$repo/releases/download/$release/$release_name.tar.gz"
-tar -xzf "$release_name.tar.gz"
-cd "$release_name"
-export PATH="$PWD/bin:$PATH"
+curl -fsSLO https://raw.githubusercontent.com/ai-openshell/driver-macos-appsandbox/v1alpha1/scripts/install.sh
+bash install.sh
 ```
 
-Verifying the download is optional. If you want to, run these from the extracted directory before step 2. The two checksum commands catch a damaged or incomplete download. `gh attestation verify` needs the GitHub CLI (`gh`) signed in to GitHub, and confirms that this repository's release workflow built the archive from that tag.
+The [script](scripts/install.sh) downloads the release into `~/Applications/OpenShellAppSandbox` and prepares your operator configuration. It asks for your administrator password to install the root helper, waits while you grant the helper [Full Disk Access](docs/install.md#full-disk-access), then qualifies the host and starts the services. Run `bash install.sh --dry-run` first to see every command it would run.
+
+**With an agent:** point your agent to [AGENTS.md](AGENTS.md) and the [OpenShell App Sandbox Agent Skill](.agents/skills/openshell-appsandbox/SKILL.md). Ask it to install or upgrade this Mac, qualify the host and run a sandbox lifecycle check. It uses the same script, and you still enter the administrator password and grant Full Disk Access yourself.
+
+Already installed? Follow [Upgrade](docs/operations.md#upgrade), which keeps your configuration and credentials. To run each step by hand or verify the download first, see [Installation details](docs/install.md).
+
+### Create a sandbox
+
+The installer ends by printing an `export PATH=...` line for this release's CLI. Run it, then:
 
 ```bash
-(cd .. && curl -fsSL "https://github.com/$repo/releases/download/$release/$release_name.tar.gz.sha256" |
-  shasum -a 256 -c)
-shasum -a 256 -c --quiet release-files-sha256.txt
-gh attestation verify "../$release_name.tar.gz" --repo "$repo" \
-  --source-ref "refs/tags/$release" \
-  --signer-workflow "$repo/.github/workflows/release.yml"
-```
-
-The bundle contains `bin/openshell`, `bin/openshell-gateway`, their Z3 library, setup scripts, deploy templates, the Agent Skill and the installed e2e checks. `source-manifest.json` records the minimum macOS deployment target measured from the compiled binaries. `installation/` contains the signed helper, driver, supervisor and runner. The binaries are ad hoc signed and are not notarized.
-
-Use this release's matched tools for installation. `source-manifest.json` records the driver commit, the compatible OpenShell commit and every patch used in the bundle. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
-
-### 2. Prepare the operator configuration
-
-```bash
-./scripts/setup-operator.sh prepare \
-  --cli-bin "$PWD/bin/openshell" --gateway-bin "$PWD/bin/openshell-gateway"
-```
-
-This creates the gateway TLS, the helper's client certificate, the gateway configuration and the LaunchAgent definitions under `~/Library/Application Support/OpenShellAppSandbox`. It registers the gateway `appsandbox` at `https://localhost:18780` with the CLI, then prints a template for the step 3 commands. See [installation details](docs/install.md#prepare) for its options.
-
-### 3. Install the root helper
-
-The administrator runs a root-owned copy of `scripts/helper-admin.sh` from a root-owned directory. `install` requires the SHA-256 of the installation manifest, and this command computes it from the bundle you extracted.
-
-```bash
-stage=/private/var/root/openshell-appsandbox
-sudo /usr/bin/install -d -o root -g wheel -m 0700 "$stage"
-sudo /usr/bin/install -o root -g wheel -m 0500 scripts/helper-admin.sh "$stage/"
-sudo /bin/sh "$stage/helper-admin.sh" install \
-    --artifacts-dir "$PWD/installation" \
-    --expected-manifest-sha256 "$(shasum -a 256 installation/artifacts-sha256.txt | cut -c 1-64)" \
-    --credentials-dir "$HOME/Library/Application Support/OpenShellAppSandbox/helper-credentials" \
-    --operator-uid "$(id -u)" \
-    --gateway-endpoint https://localhost:18780 \
-    --bootstrap
-```
-
-`install` checks every candidate file against that manifest and verifies the signatures before it writes anything, and `--bootstrap` starts the LaunchDaemon. Because the hash comes from the same download, it ties the install to that bundle and is not an independent check. To pin the install to the published build, pass the installation manifest SHA-256 from the release notes instead.
-
-Then grant Full Disk Access. In System Settings > Privacy & Security > Full Disk Access, add `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper` and turn it on. Press Cmd-Shift-G in the file dialog to type the path. The grant names this exact build, so you grant it again after every [upgrade](docs/operations.md#upgrade).
-
-### 4. Qualify the host and start the services
-
-```bash
-./scripts/setup-operator.sh start
-```
-
-This runs `appsandbox-helper qualify`, then loads the driver and gateway LaunchAgents. If qualification fails, it names the failed stage. Fix it and run `start` again.
-
-### 5. Create a sandbox
-
-```bash
+policy="$HOME/Library/Application Support/OpenShellAppSandbox/native-policy.yaml"
 openshell --gateway appsandbox sandbox create --name demo \
-    --from appsandbox:offline --policy deploy/native-policy.yaml \
+    --from appsandbox:offline --policy "$policy" \
     --detach --no-tty --no-auto-providers \
     -- /bin/sleep 3600
 openshell --gateway appsandbox sandbox exec demo --no-tty --no-login-shell -- /usr/bin/id
@@ -140,8 +72,6 @@ openshell --gateway appsandbox sandbox start demo
 openshell --gateway appsandbox sandbox exec demo --no-tty --no-login-shell -- /usr/bin/id
 openshell --gateway appsandbox sandbox delete demo
 ```
-
-Labels are optional. The `required_labels` table in `gateway.toml` admits external resources, such as the volumes that the Docker and Podman drivers attach, not sandboxes, and this example attaches none. Keep it equal to the driver's `--resource-admission-config`, because the gateway refuses a driver whose admission policy differs.
 
 ## How it works
 
@@ -202,7 +132,7 @@ would require separate work under the operator's UID.
 
 - [Roadmap](docs/roadmap.md): released work, the next prerelease and deferred scope.
 - [Release readiness](docs/release-readiness.md) records the installed checks for each tested release.
-- [Installation details](docs/install.md): what each quick start step does and checks.
+- [Installation details](docs/install.md): prerequisites, what the installer does, and the same steps by hand.
 - [Admitted request profile](docs/request-profile.md): the one request shape the driver accepts.
 - [Running workloads](docs/workloads.md): files, toolchains, ports and other differences from a Linux sandbox.
 - [Backend comparison and validation](docs/parity.md): trade-offs, supported features and tested release scope.

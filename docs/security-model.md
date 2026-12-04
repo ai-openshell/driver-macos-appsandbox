@@ -121,7 +121,7 @@ Each supervisor gets a copy of the helper's client certificate and key, which ar
 
 ## Root install
 
-`helper-admin.sh` runs under `/bin/sh` from a root-owned copy. It installs only a candidate that matches the manifest SHA-256 passed to it. The quick start computes that value from the downloaded bundle, so by default the check ties the install to that download and is not an independent review. An administrator who needs one passes the installation manifest SHA-256 from the release notes and compares the staged `helper-admin.sh` with its published hash.
+`helper-admin.sh` runs under `/bin/sh` from a root-owned copy. It installs only a candidate that matches the manifest SHA-256 passed to it. `install.sh` and the manual steps compute that value from the downloaded bundle, so by default the check ties the install to that download and is not an independent review. An administrator who needs one passes the installation manifest SHA-256 from the release notes and compares the staged `helper-admin.sh` with its published hash.
 
 ## Accepted limitations
 

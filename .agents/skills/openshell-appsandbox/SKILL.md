@@ -14,12 +14,7 @@ Use the published binary bundle for installation. Read the
 Use the release named by that guide; prereleases may not appear in GitHub's
 `latest` endpoint. No Rust, uv, Homebrew or OpenShell source build is needed.
 
-The quick start selects published Alpha12. Its exact bundle passed installed
-qualification and acceptance on the recorded Mac without rebooting, including
-the supervisor read-grant removal and root-snapshot correction. Read
-[release readiness](../../../docs/release-readiness.md) for the exact scope.
-Consult the [roadmap](../../../docs/roadmap.md) and follow its deferred scope
-when selecting further validation.
+The installer selects the newest published release. Read [release readiness](../../../docs/release-readiness.md) for the exact scope of its installed qualification and acceptance. Consult the [roadmap](../../../docs/roadmap.md) and follow its deferred scope when selecting further validation.
 
 ## Choose the installation path
 
@@ -33,25 +28,17 @@ bundle’s compiled minimum macOS requirement from `source-manifest.json`; there
 is no macOS-major allowlist. Other versions may attempt qualification. Record
 the OS build and failed check when reporting a compatibility problem.
 
-For a new setup, follow the quick start. For an existing setup, inspect its
-sandboxes and use the upgrade procedure. Retain credentials, data and leases.
-If another workload must stop before an upgrade and the user's request does
-not cover interrupting it, explain which workload needs attention and wait.
+For a new setup, run the installer as described below. For an existing setup, inspect its sandboxes and use the upgrade procedure. Retain credentials, data and leases. If another workload must stop before an upgrade and the user's request does not cover interrupting it, explain which workload needs attention and wait.
 
 ## Download and install
 
-Download the release archive from `ai-openshell/driver-macos-appsandbox` into a new, stable directory with the README's quick start commands. The download uses `curl` and needs no GitHub sign-in. Check the archive against its published `.sha256` file before you run anything from it. Provenance verification with `gh attestation verify` is optional because it needs a signed-in GitHub CLI. Run it when the user asks for it, and bind it to the chosen release tag and this repository's release workflow.
+For a new setup, run [`scripts/install.sh`](../../../scripts/install.sh) as the logged-in user, never as root. Fetch it from the default branch of `ai-openshell/driver-macos-appsandbox`, or use the copy inside an extracted bundle, which installs that bundle. Run it with `--dry-run` first and read the commands it prints. The script downloads the newest release with `curl`, which needs no GitHub sign-in, checks the archive against its published `.sha256` file, prepares the operator configuration, installs the root helper and starts the services. Pass `--release TAG` for a specific release. Pass `--verify-provenance` when the user asks for GitHub provenance verification; it runs `gh attestation verify` and needs a signed-in GitHub CLI.
 
-Use `bin/openshell` and `bin/openshell-gateway` from that extracted bundle.
-Keep its bundled Z3 library beside them. Use explicit paths while setting up;
-a CLI elsewhere on PATH can speak a different protocol. The source manifest
-identifies the exact paired OpenShell revision.
+The installer needs a person twice: for the administrator password and for the Full Disk Access grant. In a session without a terminal it goes as far as it can, prints the commands that remain and exits with status 3. Give the user those commands to run in Terminal, wait until they are done, then continue from the printed `setup-operator.sh start` command. An exit status of 1 is a failure; report the message and do not delete state to make a second attempt succeed.
 
-Run operator setup as the logged-in user. Compute the installation manifest
-hash from the extracted bundle as the README shows, then follow the documented
-root-owned staging and helper installation commands. A root helper upgrade
-also needs the matching downloaded CLI and gateway: update the operator's
-gateway LaunchAgent path and restart both services as described in Operations.
+Use `bin/openshell` and `bin/openshell-gateway` from the extracted bundle. Keep its bundled Z3 library beside them. Use explicit paths while setting up; a CLI elsewhere on PATH can speak a different protocol. The source manifest identifies the exact paired OpenShell revision.
+
+The installer refuses an existing installation. For an upgrade, follow Operations: run the operator steps as the logged-in user, compute the installation manifest hash from the new bundle as that procedure shows, and use the documented root-owned staging and `upgrade` command. A root helper upgrade also needs the matching downloaded CLI and gateway: update the operator's gateway LaunchAgent path and restart both services as described in Operations.
 
 The user's request to install authorizes the necessary installation steps.
 When the Mac requires administrator authentication, let the user authenticate

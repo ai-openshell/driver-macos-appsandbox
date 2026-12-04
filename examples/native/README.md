@@ -18,6 +18,6 @@ cli=/absolute/path/to/bundle/bin/openshell
 Expected output: `HELLO_APPSANDBOX`. The generated Mach-O executable inherits
 App Sandbox. This compile/run sequence passed on Alpha7 with macOS 26.7.2.
 See [Pi](../pi/README.md) for a retained interactive coding-agent sandbox, or
-the [quick start](../../README.md#5-create-a-sandbox) for an offline lifecycle.
+the [quick start](../../README.md#create-a-sandbox) for an offline lifecycle.
 For a generated client that needs the managed proxy, follow
 [Networked generated tools](../../docs/workloads.md#networked-generated-tools).

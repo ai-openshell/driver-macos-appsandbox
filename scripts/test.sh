@@ -73,7 +73,7 @@ cflags=(-O2 -Wall -Wextra -Werror)
     "$build/runner_terminal_source"; } || exit 1
 printf '%s\n' 'C and Objective-C source tests passed.'
 
-for name in test-install-admin test-install-artifacts test-install-bundle-modes test-install-deploy test-install-manifest test-install-parent-guard; do
+for name in test-install-admin test-install-artifacts test-install-bundle-modes test-install-deploy test-install-manifest test-install-parent-guard test-install-script; do
     /bin/bash "$root/scripts/$name.sh" || exit 1
 done
 printf '%s\n' 'Installer tests passed.'

@@ -262,9 +262,9 @@ processes were removed. These checks do not establish hard quotas.
 
 The release includes a
 [portable acceptance receipt](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.5/installed-acceptance-v0.1.0-alpha.5.json).
-The same Mac passed
-[installed-release CI](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41788804225)
-from the immutable tag; the ephemeral runner unregistered after its one job.
+The same Mac passed installed-release CI from the immutable tag, recorded in a
+[second receipt](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.5/installed-ci-acceptance-v0.1.0-alpha.5.json);
+the ephemeral runner unregistered after its one job.
 That adds repeatability on the existing host, not another host's coverage.
 
 Alpha5's CLI stop on Completed can leave the retained supervisor running and

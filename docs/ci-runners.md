@@ -53,7 +53,7 @@ administrator can identify and share an appropriate managed Mac with this repo.
 ## Completed one-job installed acceptance
 
 With the owner's explicit authorization, the existing physical qualification
-Mac ran [installed acceptance 41788804225](https://github.com/ai-openshell/driver-macos-appsandbox/actions/runs/41788804225)
+Mac ran installed acceptance as workflow run 41788804225
 on 2026-11-04, using immutable tag `v0.1.0-alpha.5`
 (`7172c4ffe25ce48abde8ce7545e70ca502e24be2`). The official arm64 runner 2.338.2
 was checksum-verified and configured at repository scope with `--ephemeral`
@@ -63,7 +63,7 @@ The job downloaded and attested the published bundle, verified the installed
 artifacts and running gateway, qualified macOS 26.7.1 (25G241), and passed two
 lifecycle repetitions plus network/toolchain/sampled-budget parity. All test
 accounts and processes were removed, and the existing sandbox was preserved.
-The receipt and logs are attached to the workflow run.
+The [receipt](https://github.com/ai-openshell/driver-macos-appsandbox/releases/download/v0.1.0-alpha.5/installed-ci-acceptance-v0.1.0-alpha.5.json) is attached to the Alpha5 release. The workflow run, its logs and its uploaded artifact were deleted before this repository became public, so the run page no longer resolves.
 
 After that single job succeeded, the runner removed its registration and
 credential configuration and exited. The repository API returned zero runners;

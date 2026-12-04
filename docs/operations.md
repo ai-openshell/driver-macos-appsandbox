@@ -112,7 +112,7 @@ The compatibility offline policy remains `deploy/native-policy.yaml`. Native pol
 
 Before you start, on a managed fleet, deploy the new build's [Full Disk Access profile](install.md#full-disk-access) so step 4 needs no manual grant.
 
-Download and verify the new complete bundle as in [quick start step 1](../README.md#1-download-the-complete-release), then work from its extracted directory. Keep the previous bundle until the upgrade and qualification succeed.
+Download the new complete bundle as in [quick start step 1](../README.md#1-download-the-complete-release), then work from its extracted directory. Keep the previous bundle until the upgrade and qualification succeed.
 
 1. Stop every sandbox using the currently installed CLI. `upgrade` refuses while supervisors run. Keep the sandboxes and their stored data; there is no need to delete them.
 2. Stop the operator services before replacing their tools:
@@ -123,12 +123,12 @@ Download and verify the new complete bundle as in [quick start step 1](../README
    launchctl bootout "gui/$operator_uid/com.nvidia.openshell.appsandbox.driver"
    ```
 
-3. Stage and hash-check the new `helper-admin.sh` and read the new manifest hash, using the commands in [quick start step 3](../README.md#3-install-the-root-helper). Run `upgrade` in place of that step's `install` command:
+3. Stage the new `helper-admin.sh` with the first three commands in [quick start step 3](../README.md#3-install-the-root-helper). Run `upgrade` in place of that step's `install` command:
 
    ```bash
    sudo /bin/sh "$stage/helper-admin.sh" upgrade \
        --artifacts-dir "$PWD/installation" \
-       --expected-manifest-sha256 "$manifest_sha256" \
+       --expected-manifest-sha256 "$(shasum -a 256 installation/artifacts-sha256.txt | cut -c 1-64)" \
        --operator-uid "$operator_uid" \
        --gateway-endpoint https://localhost:18780
    ```

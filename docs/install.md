@@ -11,7 +11,9 @@ Development builds have their own [build and validation workflow](development.md
 
 A complete release includes the driver installation under `installation/`, the matched OpenShell CLI and gateway under `bin/`, a bundled Z3 library, setup scripts and deploy templates. No Rust, uv, Homebrew or source checkout is needed to install it. Keep the extracted directory at a stable path because the gateway LaunchAgent records its executable path.
 
-Verify the archive against its `.sha256` file, then use `gh attestation verify` to verify that this repository's release workflow produced it. After extraction, `shasum -a 256 -c release-files-sha256.txt` checks the complete outer bundle. The separate `installation/artifacts-sha256.txt` is the fixed-format manifest used by the root installer. Its reviewed SHA-256 is listed in the release notes; pass `installation/` as `--artifacts-dir`.
+The quick start downloads the archive with `curl`, which needs no GitHub account. Verifying it is optional. The archive's `.sha256` file and `shasum -a 256 -c release-files-sha256.txt` in the extracted directory catch a damaged download; the second covers the complete outer bundle. `gh attestation verify` needs the GitHub CLI signed in to GitHub, and confirms that this repository's release workflow produced the archive.
+
+The separate `installation/artifacts-sha256.txt` is the fixed-format manifest used by the root installer; pass `installation/` as `--artifacts-dir`. `install` and `upgrade` require that manifest's SHA-256 as `--expected-manifest-sha256`. The quick start computes it from the extracted bundle, which ties the install to that download. Each release's notes also list it, for an administrator who wants to pin the install to the published build.
 
 The binaries are ad hoc signed, without Developer ID signing or notarization. The release's `source-manifest.json` identifies the driver commit, immutable compatible OpenShell commit, base pin, every patch digest and the complete derived source inventory. Keep the bundled CLI and gateway paired with the driver; an upstream release or rolling development build can use a different protocol.
 

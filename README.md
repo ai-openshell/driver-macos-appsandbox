@@ -38,7 +38,7 @@ launch fails. See the [account lifetime limit](docs/operations.md#account-lifeti
 
 Install the newest [published macOS release](https://github.com/ai-openshell/driver-macos-appsandbox/releases). It includes the matching OpenShell CLI and gateway, driver, helper, app bundles and Z3. You do not need to build OpenShell or apply patches.
 
-For an agent-assisted installation, point your agent to [AGENTS.md](AGENTS.md) and the [OpenShell App Sandbox Agent Skill](.agents/skills/openshell-appsandbox/SKILL.md). Ask it to download and verify the release, install or upgrade this Mac, qualify the host and run a sandbox lifecycle check. You handle administrator authentication and the Full Disk Access grant locally.
+For an agent-assisted installation, point your agent to [AGENTS.md](AGENTS.md) and the [OpenShell App Sandbox Agent Skill](.agents/skills/openshell-appsandbox/SKILL.md). Ask it to download the release, install or upgrade this Mac, qualify the host and run a sandbox lifecycle check. You handle administrator authentication and the Full Disk Access grant locally.
 
 Already installed? Follow [Upgrade](docs/operations.md#upgrade) to preserve your configuration and credentials. The steps below are for a new installation.
 
@@ -46,7 +46,6 @@ Already installed? Follow [Upgrade](docs/operations.md#upgrade) to preserve your
 
 - An Apple silicon Mac with full SIP and Authenticated Root enabled, and a sealed read-only APFS root snapshot. The release manifest records the binaries’ minimum macOS requirement; host qualification checks whether this Mac can run the sandbox.
 - An administrator with `sudo` who can grant the helper [Full Disk Access](docs/install.md#full-disk-access) in System Settings, or an MDM privacy profile that grants it. Without it, no sandbox account can be deleted.
-- The GitHub CLI (`gh`), authenticated for this repository, to download and verify the release assets.
 - The complete release bundle from step 1. It includes the matching OpenShell CLI, gateway and Z3 library; Rust, uv, Homebrew and a source checkout are not required.
 - The Directory Services names `_osasb*` and UIDs and GIDs 62000..62999, reserved for the helper. No administrator, MDM or other root program may change them while the helper or its leases exist. A collision fails without repair.
 
@@ -54,34 +53,34 @@ Qualification checks full SIP, Authenticated Root, the mounted root snapshot and
 
 ### 1. Download the complete release
 
-Use `gh` to find the newest published release and download it without browser quarantine. To install a specific version, set `release` to its published tag. Verify the archive checksum and build provenance before extraction.
+Download the newest release archive with `curl`, which avoids browser quarantine and needs no GitHub account, then extract it. To install a specific version, set `release` to its tag from the [releases page](https://github.com/ai-openshell/driver-macos-appsandbox/releases) in place of the lookup.
 
 ```bash
-release=$(gh release list --repo ai-openshell/driver-macos-appsandbox \
-  --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // empty')
+repo=ai-openshell/driver-macos-appsandbox
+release=$(curl -fsSL "https://api.github.com/repos/$repo/releases?per_page=1" |
+  grep -o '"tag_name": *"[^"]*"' | head -n 1 | cut -d '"' -f 4)
 : "${release:?No published App Sandbox release found}"
 release_name="openshell-driver-appsandbox-$release-macos-arm64"
-release_dir="$HOME/Applications/OpenShellAppSandbox/$release"
-mkdir -p "$release_dir"
-cd "$release_dir"
-gh release download "$release" --repo ai-openshell/driver-macos-appsandbox \
-  --pattern '*.tar.gz' --pattern '*.tar.gz.sha256' \
-  --pattern '*.manifest-sha256' --pattern 'helper-admin.sh*'
-shasum -a 256 -c "$release_name.tar.gz.sha256"
-gh attestation verify "$release_name.tar.gz" \
-  --repo ai-openshell/driver-macos-appsandbox \
-  --source-ref "refs/tags/$release" \
-  --signer-workflow ai-openshell/driver-macos-appsandbox/.github/workflows/release.yml
-gh attestation verify helper-admin.sh --repo ai-openshell/driver-macos-appsandbox \
-  --source-ref "refs/tags/$release" \
-  --signer-workflow ai-openshell/driver-macos-appsandbox/.github/workflows/release.yml
+mkdir -p "$HOME/Applications/OpenShellAppSandbox/$release"
+cd "$HOME/Applications/OpenShellAppSandbox/$release"
+curl -fLO "https://github.com/$repo/releases/download/$release/$release_name.tar.gz"
 tar -xzf "$release_name.tar.gz"
 cd "$release_name"
-shasum -a 256 -c release-files-sha256.txt
 export PATH="$PWD/bin:$PATH"
 ```
 
-The bundle contains `bin/openshell`, `bin/openshell-gateway`, their Z3 library, setup scripts, deploy templates, the Agent Skill and the installed e2e checks. `source-manifest.json` records the minimum macOS deployment target measured from the compiled binaries. `installation/` contains the signed helper, driver, supervisor and runner. The release notes list the installation manifest SHA-256 and helper-admin SHA-256 for step 3. The binaries are ad hoc signed and are not notarized.
+Verifying the download is optional. If you want to, run these from the extracted directory before step 2. The two checksum commands catch a damaged or incomplete download. `gh attestation verify` needs the GitHub CLI (`gh`) signed in to GitHub, and confirms that this repository's release workflow built the archive from that tag.
+
+```bash
+(cd .. && curl -fsSL "https://github.com/$repo/releases/download/$release/$release_name.tar.gz.sha256" |
+  shasum -a 256 -c)
+shasum -a 256 -c --quiet release-files-sha256.txt
+gh attestation verify "../$release_name.tar.gz" --repo "$repo" \
+  --source-ref "refs/tags/$release" \
+  --signer-workflow "$repo/.github/workflows/release.yml"
+```
+
+The bundle contains `bin/openshell`, `bin/openshell-gateway`, their Z3 library, setup scripts, deploy templates, the Agent Skill and the installed e2e checks. `source-manifest.json` records the minimum macOS deployment target measured from the compiled binaries. `installation/` contains the signed helper, driver, supervisor and runner. The binaries are ad hoc signed and are not notarized.
 
 Use this release's matched tools for installation. `source-manifest.json` records the driver commit, the compatible OpenShell commit and every patch used in the bundle. For optional source builds, see [Build from Source](docs/development.md#build-from-source).
 
@@ -92,29 +91,26 @@ Use this release's matched tools for installation. `source-manifest.json` record
   --cli-bin "$PWD/bin/openshell" --gateway-bin "$PWD/bin/openshell-gateway"
 ```
 
-This creates the gateway TLS, the helper's client certificate, the gateway configuration and the LaunchAgent definitions under `~/Library/Application Support/OpenShellAppSandbox`. It registers the gateway `appsandbox` at `https://localhost:18780` with the CLI, then prints the step 3 commands with your paths filled in. See [installation details](docs/install.md#prepare) for its options.
+This creates the gateway TLS, the helper's client certificate, the gateway configuration and the LaunchAgent definitions under `~/Library/Application Support/OpenShellAppSandbox`. It registers the gateway `appsandbox` at `https://localhost:18780` with the CLI, then prints a template for the step 3 commands. See [installation details](docs/install.md#prepare) for its options.
 
 ### 3. Install the root helper
 
-The administrator runs a root-owned copy of `scripts/helper-admin.sh` from a root-owned directory. Compare its SHA-256 with the release notes, or, for a source build, with the hash of the copy you reviewed.
+The administrator runs a root-owned copy of `scripts/helper-admin.sh` from a root-owned directory. `install` requires the SHA-256 of the installation manifest, and this command computes it from the bundle you extracted.
 
 ```bash
-helper_admin_sha256=$(cat ../helper-admin.sh.sha256)
-manifest_sha256=$(cat "../$release_name.manifest-sha256")
 stage=/private/var/root/openshell-appsandbox
 sudo /usr/bin/install -d -o root -g wheel -m 0700 "$stage"
 sudo /usr/bin/install -o root -g wheel -m 0500 scripts/helper-admin.sh "$stage/"
-printf '%s  %s\n' "$helper_admin_sha256" "$stage/helper-admin.sh" | sudo /usr/bin/shasum -a 256 -c
 sudo /bin/sh "$stage/helper-admin.sh" install \
     --artifacts-dir "$PWD/installation" \
-    --expected-manifest-sha256 "$manifest_sha256" \
+    --expected-manifest-sha256 "$(shasum -a 256 installation/artifacts-sha256.txt | cut -c 1-64)" \
     --credentials-dir "$HOME/Library/Application Support/OpenShellAppSandbox/helper-credentials" \
     --operator-uid "$(id -u)" \
     --gateway-endpoint https://localhost:18780 \
     --bootstrap
 ```
 
-`install` verifies the candidate before it writes anything, and `--bootstrap` starts the LaunchDaemon.
+`install` checks every candidate file against that manifest and verifies the signatures before it writes anything, and `--bootstrap` starts the LaunchDaemon. Because the hash comes from the same download, it ties the install to that bundle and is not an independent check. To pin the install to the published build, pass the installation manifest SHA-256 from the release notes instead.
 
 Then grant Full Disk Access. In System Settings > Privacy & Security > Full Disk Access, add `/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox/appsandbox-helper` and turn it on. Press Cmd-Shift-G in the file dialog to type the path. The grant names this exact build, so you grant it again after every [upgrade](docs/operations.md#upgrade).
 

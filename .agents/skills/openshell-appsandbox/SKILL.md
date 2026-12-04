@@ -3,6 +3,8 @@ name: openshell-appsandbox
 description: Install, upgrade and use the released OpenShell App Sandbox driver and matched OpenShell tools on an Apple silicon Mac, and verify the installed sandbox lifecycle.
 ---
 
+<!-- rumdl-disable MD013 -->
+
 # OpenShell App Sandbox
 
 Use the published binary bundle for installation. Read the
@@ -38,19 +40,15 @@ not cover interrupting it, explain which workload needs attention and wait.
 
 ## Download and install
 
-Download the release assets from `ai-openshell/driver-macos-appsandbox` into a
-new, stable directory. The repository currently requires authenticated GitHub
-access. Verify checksums and GitHub provenance for the archive and
-`helper-admin.sh` before extraction or execution. Bind verification to the
-chosen release tag and this repository's release workflow.
+Download the release archive from `ai-openshell/driver-macos-appsandbox` into a new, stable directory with the README's quick start commands. The download uses `curl` and needs no GitHub sign-in. Check the archive against its published `.sha256` file before you run anything from it. Provenance verification with `gh attestation verify` is optional because it needs a signed-in GitHub CLI. Run it when the user asks for it, and bind it to the chosen release tag and this repository's release workflow.
 
 Use `bin/openshell` and `bin/openshell-gateway` from that extracted bundle.
 Keep its bundled Z3 library beside them. Use explicit paths while setting up;
 a CLI elsewhere on PATH can speak a different protocol. The source manifest
 identifies the exact paired OpenShell revision.
 
-Run operator setup as the logged-in user. Obtain the installer and installation
-manifest hashes from the verified release assets, then follow the documented
+Run operator setup as the logged-in user. Compute the installation manifest
+hash from the extracted bundle as the README shows, then follow the documented
 root-owned staging and helper installation commands. A root helper upgrade
 also needs the matching downloaded CLI and gateway: update the operator's
 gateway LaunchAgent path and restart both services as described in Operations.

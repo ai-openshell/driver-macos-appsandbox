@@ -268,10 +268,10 @@ done
 stage=/private/var/root/openshell-appsandbox
 printf '%s\n' '' "Prepared $state." \
     'Next, an administrator installs and starts the root helper from a root-owned copy of helper-admin.sh.' \
-    'Replace the three placeholders with reviewed values; a release lists both SHA-256 values in its notes:' \
+    'Replace CANDIDATE_DIR with the signed candidate directory, which is installation/ in a release bundle.' \
+    'The last command computes the manifest SHA-256 from that directory; to pin the install, pass a reviewed value instead:' \
     "  sudo /usr/bin/install -d -o root -g wheel -m 0700 $stage" \
     "  sudo /usr/bin/install -o root -g wheel -m 0500 $(printf '%q' "$repo/scripts/helper-admin.sh") $stage/" \
-    "  echo 'REVIEWED_SCRIPT_SHA256  $stage/helper-admin.sh' | sudo /usr/bin/shasum -a 256 -c" \
-    "  sudo /bin/sh $stage/helper-admin.sh install --artifacts-dir CANDIDATE_DIR --expected-manifest-sha256 REVIEWED_MANIFEST_SHA256 --credentials-dir $(printf '%q' "$credentials") --operator-uid $uid --gateway-endpoint https://localhost:$port --bootstrap" \
+    "  sudo /bin/sh $stage/helper-admin.sh install --artifacts-dir CANDIDATE_DIR --expected-manifest-sha256 \"\$(shasum -a 256 CANDIDATE_DIR/artifacts-sha256.txt | cut -c 1-64)\" --credentials-dir $(printf '%q' "$credentials") --operator-uid $uid --gateway-endpoint https://localhost:$port --bootstrap" \
     'Then run:' \
     "  $(printf '%q' "$repo/scripts/setup-operator.sh") start"

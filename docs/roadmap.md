@@ -11,7 +11,7 @@ development bundle at OpenShell `ee006bb8` passed installed acceptance.
 | Work | Status |
 |---|---|
 | Alpha13 | Published November 29, 2026. The matched driver and gateway passed all 54 installed checks on macOS 26.7.3 (25G342). [Release readiness](release-readiness.md#published-alpha13-evidence) |
-| Development OpenShell pin | OpenShell `ee006bb8` supplies the typed integer converter and the URL and `curve25519-dalek` fixes. The matched bundle applies four patches and passed all 54 installed checks. [Pin qualification](release-readiness.md#development-pin-qualification) |
+| Development OpenShell pin | OpenShell `ee006bb8` supplies the typed integer converter and the URL and `curve25519-dalek` fixes. The matched bundle applies the patches in `patches/OpenShell` and passed all 54 installed checks. [Pin qualification](release-readiness.md#development-pin-qualification) |
 | Alpha12 | Published November 17, 2026 and installed on macOS 26.7.2 (25G332). Exact tagged-bundle qualification, lifecycle/terminal/network parity and cleanup passed without rebooting; see [release readiness](release-readiness.md). |
 | Pi and native C examples | Shipped in Alpha8. Pi uses one provider-generated explicit REST rule; [policy inspection](../examples/pi/README.md#inspect-the-policy-and-reconnect) explains the IP and application rules. |
 | Read-only operator status | Shipped in Alpha8; reads service identity, recorded qualification, sandbox inventory and account capacity. |
@@ -20,7 +20,7 @@ development bundle at OpenShell `ee006bb8` passed installed acceptance.
 | MCP example | Shipped in Alpha12. Its separate installed Alpha8 exercise passed allowed `read_status`, proxy-denied `echo`, full effective policy and cleanup. That MCP result retains its Alpha8 scope. |
 | Root-snapshot qualification | Shipped in Alpha12 at `1190ca26`. Same-descriptor kernel queries and explicit authenticated-root protection verify the booted root. Exact-bundle qualification and acceptance passed without rebooting; no security setting or qualification result was overridden. |
 | Release preparation | Alpha9, Alpha10 and Alpha11 remain unpublished candidates. Alpha12 includes the reviewed fixes, matched source and qualified Z3 pin; source CI, tagged build and artifact verification passed. |
-| Matched OpenShell | Alpha13 uses ten patches, including the `url` and `curve25519-dalek` advisory fixes. The pristine pin is unchanged. [Patch inventory](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md#published-and-development-sources) |
+| Matched OpenShell | Alpha13 uses ten patches, including the `url` and `curve25519-dalek` advisory fixes. The pristine pin is unchanged. [Release sources](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/HISTORY.md#alpha13) |
 | Gateway connection diagnostics | [OpenShell PR #5640](https://github.com/ai-openshell/openshell/pull/5640) is in review. Its required checks passed after the rebase. Alpha13 uses the earlier CLI diagnostic. |
 | Networked generated tools | A client built in a sandbox used the managed proxy from an approved installation path on Alpha12. The proxy denied the workspace copy and the disallowed MCP call. [Installed check](release-readiness.md#generated-client-on-alpha12) |
 
@@ -41,7 +41,7 @@ development bundle at OpenShell `ee006bb8` passed installed acceptance.
    [operator checks](operations.md#gateway-connection-failures) remain usable.
 2. **Reduce the OpenShell backports.** Coordinate the existing
    contract PRs. The development pin includes #5117 for integer driver
-   configuration. Nine of the original contract PRs remain open. Check
+   configuration. The other contract PRs remain open. Check
    lifecycle and effective-policy behavior when adopting more upstream
    changes. [Adoption status](https://github.com/ai-openshell/driver-macos-appsandbox/blob/v1alpha1/patches/OpenShell/README.md#adoption-status)
 

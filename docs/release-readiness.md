@@ -168,6 +168,6 @@ Alpha6 was a review candidate and was not published.
 | Host coverage | One physical Mac across the recorded OS builds. Hosted no-SIP checks do not establish installed lifecycle coverage. Additional physical coverage is deferred. |
 | Independent product security review | Not completed. Internal change review does not qualify production or multi-tenant trust claims. |
 | Developer ID/notarization | Bundles remain ad hoc signed. Private-entitlement acceptance and hardened-runtime behavior need evaluation before changing signing. |
-| Upstream adoption | Keep matched tools and eight patches until the required contracts are adopted and validated; see [OpenShell #5114](https://github.com/ai-openshell/openshell/issues/5114) and [adoption status](../patches/OpenShell/README.md#adoption-status). |
+| Upstream adoption | Keep matched tools and the backports until the required contracts are adopted and validated; see [OpenShell #5114](https://github.com/ai-openshell/openshell/issues/5114) and [adoption status](../patches/OpenShell/README.md#adoption-status). |
 | Host attachments | Host mappings/services need the documented explicit opt-in configuration; their older checks retain their recorded release scope. |
 | Account capacity | Every admitted create permanently consumes one of 1,000 UIDs. Safe recycling needs a separate design; see [account lifetime](operations.md#account-lifetime-limit). |

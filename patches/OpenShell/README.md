@@ -2,118 +2,104 @@
 
 # OpenShell compatibility patches
 
-The [App Sandbox driver](https://github.com/ai-openshell/driver-macos-appsandbox) applies temporary backports to the exact commit in [UPSTREAM_REVISION](../../UPSTREAM_REVISION). Adopt the required OpenShell changes, validate the driver against that source, then advance the pin and remove the covered patches. An open PR does not replace code in the pinned source.
+The [App Sandbox driver](https://github.com/ai-openshell/driver-macos-appsandbox) builds against one exact OpenShell commit, named in [UPSTREAM_REVISION](../../UPSTREAM_REVISION), with the patches in this directory applied. Each patch backports a change that the driver needs and that commit lacks. A patch goes away when the pin moves to a commit that contains its change. An open pull request does not replace code in the pinned source.
 
-The published release and development sources are distinguished below. [Adoption status](#adoption-status) tracks the newer OpenShell work; [upstream-status.json](upstream-status.json) retains exact source revisions and historical check evidence. Its `source_status` and `current_compatible_source` fields identify the current selection. The driver [roadmap](../../docs/roadmap.md) records priorities.
+## What is here
 
-## Published and development sources
+| File | Role |
+|---|---|
+| `NNNN-*.patch` | The patches. Preparation applies them in file-name order. |
+| [patchset.json](patchset.json) | The reviewed record: the pin, the digests of the pristine and patched trees, and each patch's digest, purpose, upstream pull requests and removal condition. |
+| [HISTORY.md](HISTORY.md) | Which OpenShell source each published release was built from. |
+| [upstream-status.json](upstream-status.json) | A dated ledger of source revisions and check evidence. `source_status` and `current_compatible_source` describe the current selection. Every other entry keeps the scope of the date it was recorded. |
 
-Alpha8's eight release patches are included in the complete compatible source at
-[a5809e00](https://github.com/ai-openshell/openshell/commit/a5809e004891d5dc2ef09d5d43e1dfcb0725adf9),
-published on [integration/appsandbox-alpha8/shiju-nv](https://github.com/ai-openshell/openshell/tree/integration/appsandbox-alpha8/shiju-nv).
-Its selected build files, modes and symlinks match this driver's dependency
-snapshot. The complete source also includes the dependency-audit policy,
-example/test workspace lockfiles and CLI guidance outside the binary selection.
-Patch `0007` backports [OpenShell #5204](https://github.com/ai-openshell/openshell/pull/5204)
-from `bfa68b208b3e8bf816f983326a4f19466dba0572`, retaining the matched source's
-async boxing and the upstream regression tests.
-Patch `0008` updates Hickory/rustix and keeps SQLx 0.9.0 Rust source unchanged
-while selecting patched bundled SQLite through a local manifest adjustment.
+[tests/test_openshell_patchset.py](../../tests/test_openshell_patchset.py) fails when `patchset.json` disagrees with the patch files, `UPSTREAM_REVISION`, the two preparation scripts, the workflows or a prepared tree.
 
-The post-Alpha8 driver changes through `165d915a` use the same matched source
-and eight patches. The supervisor path-authentication change is driver-local;
-it does not advance the OpenShell pin or remove a backport.
+## How the patches are applied
 
-Alpha12 selects [02c286ce](https://github.com/ai-openshell/openshell/commit/02c286ce55240a35b4f0ba389d8461abb3655ee6)
-on `integration/appsandbox-alpha10/shiju-nv`. Its only change from Alpha8's
-complete source is a reasoned exception for the informational unmaintained-chrono
-advisory RUSTSEC-2026-0543. The selected binary source, lockfiles and all eight
-patches are unchanged. Migrating the workspace and transitive SQLx/Kubernetes
-consumers is separate work; no patched chrono version is available. Alpha9's
-source audit refused this advisory, and that candidate remains unpublished.
+`scripts/prepare-upstream.sh` extracts the pinned commit into `.upstream/OpenShell` and checks its digest. `scripts/prepare-native-upstream.py` copies that tree, applies every patch with `git apply`, and leaves the result in `.upstream/OpenShell-native`. The driver, the gateway and the CLI are all built from the patched tree. Keep the three from the same build.
 
-Alpha13 used pristine pin `1d880c9a` and ten patches.
-Patch `0009` updates `url` to 2.5.9 and
-`form_urlencoded` to 1.2.3 for [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html).
-Patch `0010` updates `curve25519-dalek` to 5.1.0 for
-[RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html).
-The [matching OpenShell snapshot](https://github.com/ai-openshell/openshell/tree/1e391128f29f71a216b64e1641bc29538aaed462)
-includes both lockfile updates and retains the audit exception for RUSTSEC-2026-0600.
-The audit bans the affected `kube-client` feature, `openssl-tls`. The
-workspace uses `rustls-tls`.
+A release also needs a published OpenShell commit that holds exactly the patched tree. That is the compatibility commit, `OPENSHELL_COMPATIBILITY_COMMIT` in the workflows, and `scripts/package-release.py` refuses to package when the two differ. This decides what a patch edit costs:
 
-Development uses OpenShell [ee006bb8](https://github.com/ai-openshell/openshell/commit/ee006bb8015b1451b696021d6bddaa9d725bd306) and four patches. The pin includes the integer converter, the URL fix and the `curve25519-dalek` update. `0002` carries the remaining App Sandbox contracts across the newer gateway and supervisor APIs. It uses the v2 launch-policy capability for the changed Start request field and preserves the persisted launch-policy field. Keep the gateway, CLI and driver from the same build.
+- **The patched tree stays byte-identical.** Moving a hunk to another patch or splitting a patch are edits of this kind. Update the digests in `patchset.json` and nothing else.
+- **The patched tree changes.** This needs a new compatibility commit in OpenShell that holds the new tree, the new `native_snapshot_sha256` in `patchset.json`, the new commit in both workflows, and installed qualification of the resulting build.
 
-The release tag and each bundle's `source-manifest.json` identify its exact
-inputs. Historical Alpha7 retains the six-patch source
-[39d52ab7](https://github.com/ai-openshell/openshell/commit/39d52ab7804be50652f84e833fe311e1fe21ab54)
-on `integration/appsandbox-alpha6/shiju-nv`. Alpha5 retains
-[95351a9c](https://github.com/ai-openshell/openshell/commit/95351a9c153c66936d3d0877b90151e3bca1776d).
-Alpha.1 retains [27809392](https://github.com/ai-openshell/openshell/commit/278093921ccd2103baa8cc3d7feab501507aa2a0);
-[Alpha.2](https://github.com/ai-openshell/driver-macos-appsandbox/releases/tag/v0.1.0-alpha.2)
-retains [9ebca89b](https://github.com/ai-openshell/openshell/commit/9ebca89ba854c85fb22e927387d703d464bbd6d3).
-Follow the [installation guide](../../docs/install.md) for host qualification.
+Patch numbers are identifiers, not a sequence. A gap means the pin now contains that backport. Don't renumber the remaining patches, because [HISTORY.md](HISTORY.md) and the release notes refer to them by number.
 
-`UPSTREAM_REVISION` remains the unpatched base commit so preparation can apply the patches once. The newer contract integration below tracks future upstream adoption; it is not a drop-in replacement for the currently compatible source.
+## The patches
 
-## Upstream coverage
+[OpenShell #5114](https://github.com/ai-openshell/openshell/issues/5114) is the parent issue for the contracts below.
 
-[OpenShell #5114](https://github.com/ai-openshell/openshell/issues/5114) tracks admission, lifecycle and workload compatibility. The ten original contracts have implementation PRs. Filesystem status [#5041](https://github.com/ai-openshell/openshell/issues/5041), entrypoint failures [#3519](https://github.com/ai-openshell/openshell/issues/3519) and workload compatibility [#5201](https://github.com/ai-openshell/openshell/issues/5201) extend that coverage. Restart reliability is tracked in [#4932](https://github.com/ai-openshell/openshell/issues/4932) and [#4981](https://github.com/ai-openshell/openshell/issues/4981).
+### 0001: reserved proxy listeners and per-connection identity
 
-| Backport | Contract | OpenShell tracking | Adoption coverage |
+The supervisor's network proxy gains `ProxyListenerConfig`, which accepts a listener that the backend bound earlier and a `ProxyPeerIdentityResolver` that the proxy calls for each accepted connection. The pinned proxy binds its own socket and reads the caller's executable from procfs.
+
+The driver needs both. The root helper reserves the proxy port before the workload account can run, so the supervisor has to adopt that socket and can't bind a new one. macOS has no procfs, so `NativePeerResolver` in `src/network.rs` finds the process that owns each loopback connection and returns its executable and ancestors. The pin has no extension point for either.
+
+Tracking: [#4804](https://github.com/ai-openshell/openshell/issues/4804), [PR #4806](https://github.com/ai-openshell/openshell/pull/4806).
+
+### 0002: compute-driver contracts
+
+This patch combines separately scoped upstream changes and the resolutions needed to make them work together on this pin. Use the existing pull requests upstream. Don't publish the patch as one combined OpenShell pull request.
+
+| Contract | Tracking | What the driver uses it for | Needed by the driver |
 |---|---|---|---|
-| `0001` | Reserved proxy listeners and per-connection executable identity | [#4804](https://github.com/ai-openshell/openshell/issues/4804), [PR #4806](https://github.com/ai-openshell/openshell/pull/4806) | Preserves the launcher's socket reservation and identifies each proxy connection. |
-| `0002` | Report denied backend Attach | [#4739](https://github.com/ai-openshell/openshell/issues/4739), [PR #4791](https://github.com/ai-openshell/openshell/pull/4791) | Separates policy refusal from transport failure and protects concurrently authored policy revisions. |
-| Upstream | Integer driver configuration | [#5106](https://github.com/ai-openshell/openshell/issues/5106), [PR #5117](https://github.com/ai-openshell/openshell/pull/5117) | The current pin supplies the shared typed converter. |
-| `0002` | Bounded backend startup status | [#5107](https://github.com/ai-openshell/openshell/issues/5107), [PR #5118](https://github.com/ai-openshell/openshell/pull/5118) | Reports construction, attachment and confirmation failures; follows PR #4791. |
-| `0002` | Backend filesystem prerequisites and policy identity | [#5108](https://github.com/ai-openshell/openshell/issues/5108), [PR #5120](https://github.com/ai-openshell/openshell/pull/5120) | Uses the same effective policy and provider snapshot for admission, delivery and endpoint evidence. |
-| `0002` | Generation-bound launch policy | [#5109](https://github.com/ai-openshell/openshell/issues/5109), [PR #5121](https://github.com/ai-openshell/openshell/pull/5121) | Retains admitted input across retries and recovery; follows frozen-policy PR #4735. |
-| `0002` | Service-port admission | [#5110](https://github.com/ai-openshell/openshell/issues/5110), [PR #5116](https://github.com/ai-openshell/openshell/pull/5116) | Checks service exposure and forwarding before provisioning or opening client listeners. Coordinate with [#4310](https://github.com/ai-openshell/openshell/issues/4310); [RFC #4267](https://github.com/ai-openshell/openshell/pull/4267) provides design context. |
-| `0002` | Resource enforcement and sampled budgets | [#5111](https://github.com/ai-openshell/openshell/issues/5111), [PR #5119](https://github.com/ai-openshell/openshell/pull/5119) | Distinguishes hard limits, scheduler requests and sampled termination. [Typed CPU and memory proposal](../../docs/resource-api-proposal.md) |
-| `0002` | TCP target validation | [#5112](https://github.com/ai-openshell/openshell/issues/5112), [PR #5115](https://github.com/ai-openshell/openshell/pull/5115) | Rejects invalid targets before gateway lookup or local listener allocation. |
-| `0003` | Git version freshness and archive ownership | [#4186](https://github.com/ai-openshell/openshell/issues/4186), [PR #3844](https://github.com/ai-openshell/openshell/pull/3844) | Covers source-owned Git metadata and the nested archive guard. |
+| Report a denied backend Attach | [#4739](https://github.com/ai-openshell/openshell/issues/4739), [PR #4791](https://github.com/ai-openshell/openshell/pull/4791) | The supervisor linked into `appsandbox-supervisor` tells the gateway that the backend refused the policy, instead of only exiting. | For diagnosis. Without it a refused launch looks like a transport failure. |
+| Bounded backend startup status | [#5107](https://github.com/ai-openshell/openshell/issues/5107), [PR #5118](https://github.com/ai-openshell/openshell/pull/5118) | Names the stage that failed: construction, Attach or confirmation. The [operator guide](../../docs/operations.md) tells operators to look for this report. | For diagnosis. Follows PR #4791. |
+| Proxy filesystem baseline and policy identity | [#5108](https://github.com/ai-openshell/openshell/issues/5108), [PR #5120](https://github.com/ai-openshell/openshell/pull/5120) | `AppSandboxComputeDriver::capabilities` in `src/compute.rs` declares the paths the proxy needs, and the gateway admits them before launch. | Yes. The driver marks the capability as required. |
+| Generation-bound launch policy | [#5109](https://github.com/ai-openshell/openshell/issues/5109), [PR #5121](https://github.com/ai-openshell/openshell/pull/5121) | The gateway sends the admitted policy with each Start request, and `src/manager.rs` binds it to the launch generation. | Yes. Required capability. Follows frozen-policy [PR #4735](https://github.com/ai-openshell/openshell/pull/4735). |
+| Service-port admission | [#5110](https://github.com/ai-openshell/openshell/issues/5110), [PR #5116](https://github.com/ai-openshell/openshell/pull/5116) | `ingress_admission` in `src/manager.rs` accepts or refuses a service port before the gateway provisions a sandbox or a client opens a listener. | Yes. Required capability. |
+| Sampled resource budgets | [#5111](https://github.com/ai-openshell/openshell/issues/5111), [PR #5119](https://github.com/ai-openshell/openshell/pull/5119) | `src/resources.rs` advertises CPU-time and resident-memory budgets that the watchdog samples. The driver declines hard limits and scheduler requests. See the [resource API proposal](../../docs/resource-api-proposal.md). | Yes. Required capability. |
+| TCP target validation | [#5112](https://github.com/ai-openshell/openshell/issues/5112), [PR #5115](https://github.com/ai-openshell/openshell/pull/5115) | The CLI rejects an invalid forward target before it opens a local listener. | No. The pinned gateway and supervisor already reject these targets, and the backend enforces the rule again. It only makes the CLI fail earlier. |
 
-`0008` keeps the bundled SQLite update to 3.54.1 through `libsqlite3-sys` 0.39.1. The pinned SQLx 0.9.1 accepts this binding. The matched audit policy permits the driver's existing SHA-256 implementation for native launch and executable integrity checks.
+The patch also edits the in-tree Docker, Kubernetes, Podman, VM and MXC drivers, as the upstream changes do. The App Sandbox driver depends on none of those edits.
 
-`0002` combines separately scoped changes and their integration resolutions. Use the existing PRs; do not publish the backport as one combined OpenShell PR.
+### 0003: source version metadata
+
+`crates/openshell-core/build.rs` asks Git for the version. The pinned source is extracted inside this repository's checkout, so the unpatched script walks up into the driver's repository and stamps OpenShell with a version taken from the driver's history. The patch makes the script use Git metadata only when the OpenShell source root owns it, and fall back to the package version otherwise.
+
+Tracking: [#4186](https://github.com/ai-openshell/openshell/issues/4186), [PR #3844](https://github.com/ai-openshell/openshell/pull/3844).
+
+### 0008: SQLite binding
+
+The patch moves `libsqlite3-sys` from 0.39.0 to 0.39.1 in the OpenShell lockfile, so the gateway bundles SQLite 3.54.1. The pinned SQLx 0.9.1 accepts this binding. No OpenShell pull request carries this change yet, so the patch stays until the pin locks 0.39.1 or a later patched release.
+
+## Known differences from the upstream pull requests
+
+`0002` gives `ResourceRequirements.sampled_budget` field number 2 in `proto/openshell.proto` and `proto/compute_driver.proto`. PR #5119 gives it number 4, and the [resource API proposal](../../docs/resource-api-proposal.md) assigns number 2 to `cpu`. `SandboxSpec.resource_requirements` is stored, so a sandbox record written by the patched gateway keeps its budget under number 2. A gateway built from the pull request ignores that field and loses the budget, and a later `cpu = 2` would misread it. Moving the patch to number 4 changes the patched tree, so it needs a new compatibility commit and a decision about the sandbox records that already exist.
+
+The capability names and the remaining field numbers in `0002` are those of the pull requests at the time of the backport. Compare them with the merged change before you remove a contract from the patch.
 
 ## Adoption status
 
-As checked on November 26, 2026, [#5117](https://github.com/ai-openshell/openshell/pull/5117)
-merged into `main` at [`1a0f0fb6`](https://github.com/ai-openshell/openshell/commit/1a0f0fb66904b5d8469d9208cf3dfa576dfc4f11).
-Nine of the original contract PRs remain open. PRs #4806, #4791, #5115, #5116, #5119 and #5120
-conflict with `main`. PR #3844 is mergeable and awaits review. PR #5118 has
-failing checks and targets #4791. PR #5121 has passing checks on
-the open frozen-policy branch, which conflicts with `main`.
-[Frozen-policy PR #4735](https://github.com/ai-openshell/openshell/pull/4735)
-and [parent issue #5114](https://github.com/ai-openshell/openshell/issues/5114)
-remain open.
+Checked on December 5, 2026 against OpenShell `main` at `c42e506d`.
 
-The typed-resource PR [#3012](https://github.com/ai-openshell/openshell/pull/3012)
-closed without merging. #5119 targets `main` and treats the typed migration as
-separate work. The [resource API proposal](../../docs/resource-api-proposal.md)
-describes a migration for review.
+- Every contract pull request in the patch sections is open and waits for review. None has merged, so no patch can be dropped by moving the pin today.
+- [#3844](https://github.com/ai-openshell/openshell/pull/3844) and [#4791](https://github.com/ai-openshell/openshell/pull/4791) target `main` and merge cleanly. #5118 is stacked on #4791, and #5121 is stacked on the frozen-policy branch of #4735.
+- #4806, #5115, #5116, #5119, #5120 and the prerequisite #4735 conflict with `main` and need a rebase.
+- `main` still locks `libsqlite3-sys` 0.39.0 and still reads Git metadata without the ownership guard, so `0003` and `0008` are needed there too.
+- The pin already contains the integer driver configuration from [#5117](https://github.com/ai-openshell/openshell/pull/5117), the Completed-stop fix #4873, the stopped-watch fix #5204 and the dependency fixes #5122, #5123, #4924, #5026, #5030 and #6078.
 
-The development pin includes dependency fixes #5122, #5123, #4924, #5026, #5030 and #6078, the Completed-stop fix #4873 and stopped-watch fix #5204.
+The typed-resource [PR #3012](https://github.com/ai-openshell/openshell/pull/3012) closed without merging. #5119 targets `main` and treats the typed migration as separate work.
 
-The separately reviewed future-contract integration was recorded on 2026-11-03
-at [0cd51131](https://github.com/ai-openshell/openshell/commit/0cd511316bc023db2aba0f24175d07a87b04d0bd),
-on `integration/native-contracts-20261103/shiju-nv`. It combines the scoped
-changes with main [255e1683](https://github.com/ai-openshell/openshell/commit/255e1683ebef94ea131493af7ca57c7c31a37f97),
-including the additional workflow implementations above. This is a dated
-integration snapshot, not the installed Alpha8 source or current upstream main.
+The public API additions target the next minor OpenShell release. Maintainers must qualify that release. Don't backport these additions into the active `0.1.x` patch series. Use #5114 and its linked pull requests for the live state.
 
-The PR-head records in the JSON retain that dated snapshot. Use #5114 and its linked PRs for live adoption status. PR #5118 follows #4791, PR #5121 follows [#4735](https://github.com/ai-openshell/openshell/pull/4735), and PR #5116 and #5120 share the stopped-sandbox lifecycle fix. Other scoped PRs target OpenShell `main`; AppSandbox changes land on this repository's `v1alpha1`. The separate #4145/#4359 stack is historical context and needs a fresh state check before adoption.
+## Changing a patch
 
-The matching [qualification revision c31e56ee](https://github.com/ai-openshell/openshell/commit/c31e56eee01c0037dce1b47aa76fb68436e958c8) passed [Branch Checks](https://github.com/ai-openshell/openshell/actions/runs/41648227509) and [Core E2E](https://github.com/ai-openshell/openshell/actions/runs/41648236130). Driver adoption still requires adaptation and installed lifecycle qualification. Earlier check results apply to their recorded revisions. The published Alpha12 bundle has its own [installed evidence](../../docs/release-readiness.md#published-alpha12-evidence).
+1. Prepare a clean pristine tree with `scripts/prepare-upstream.sh` in a checkout that has no older `.upstream` directory.
+2. Edit the patch. Keep one upstream change per file section where the upstream changes allow it, and put a hunk in the patch whose upstream change it belongs to.
+3. Remove `.upstream/OpenShell-native` and prepare again. The script prints `native_snapshot_sha256`.
+4. If that digest equals the one in `patchset.json`, update only the patch digests there. If it differs, follow the second case under [How the patches are applied](#how-the-patches-are-applied).
+5. Run `scripts/test.sh`.
 
-The public API additions target the next minor OpenShell release. Maintainers must qualify that release; do not backport these additions into the active `0.1.x` patch series.
+`0002` is one file because its upstream changes edit the same functions, and `storage_proto.rs` pins the schema hashes of the combined result. Splitting it by pull request means an ordered series in which each layer regenerates those hashes. Do that when you replay the contracts onto a new pin, where the series can follow the order in which the pull requests merge.
 
 ## Removing the backports
 
-1. Follow the open contract PRs and preserve their integration fixes. Record which changes are present in the candidate upstream revision.
-2. After a parent or overlapping protobuf change lands, replay only the remaining layer onto actual `main`, regenerate shared schema identities and verify the resulting source.
-3. Advance `UPSTREAM_REVISION` only to a reviewed commit or release containing the required implementation. Remove only its covered patch or hunks.
-4. Prepare fresh pristine and patched snapshots in an isolated checkout. Update the reviewed source-digest pins in `scripts/prepare-upstream.sh` and `scripts/prepare-native-upstream.py`, preserving prior snapshots for inspection.
-5. Build the driver, CLI and gateway from the same source and run installed lifecycle/parity qualification. Recheck archive version fallback when adopting PR #3844, then publish the pin and backport reduction together.
-6. Once every required contract is upstream and validated, remove the remaining patches and derived-tree preparation path.
+1. Follow the open contract pull requests and keep their integration fixes. Record which changes the candidate upstream revision contains.
+2. After a parent or overlapping protobuf change lands, replay only the remaining layer onto actual `main`, regenerate the shared schema identities and verify the resulting source.
+3. Advance `UPSTREAM_REVISION` only to a reviewed commit or release that contains the required implementation. Remove only the patch or hunks it covers.
+4. Prepare fresh pristine and patched snapshots in an isolated checkout. Update the pristine digest in `scripts/prepare-upstream.sh` and `scripts/prepare-native-upstream.py`, and update `patchset.json`.
+5. Publish the compatibility commit for the new patched tree and set it in both workflows.
+6. Build the driver, CLI and gateway from the same source and run installed lifecycle and parity qualification. Recheck the archive version fallback when adopting PR #3844. Publish the pin and the backport reduction together.
+7. Once every required contract is upstream and validated, remove the remaining patches and the derived-tree preparation path.

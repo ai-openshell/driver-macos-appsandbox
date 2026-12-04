@@ -33,8 +33,10 @@ limits. [Driver capabilities](../src/resources.rs)
 
 Extend public `ResourceRequirements` with `cpu = 2` and `memory = 3`. Each
 axis has separate `optional string request = 1` and `optional string limit = 2`
-fields. Keep `gpu = 1` and preserve the sampled-budget tag 4 used by #5119 and
-the App Sandbox backport. Keep `SandboxWorkloadConfig.resources = 3` and its
+fields. Keep `gpu = 1` and preserve the sampled-budget tag 4 used by #5119.
+The App Sandbox backport still uses tag 2 for that field, so it must move to
+tag 4 before `cpu = 2` exists. [Known differences](../patches/OpenShell/README.md#known-differences-from-the-upstream-pull-requests)
+Keep `SandboxWorkloadConfig.resources = 3` and its
 existing JSON shape. Add `ResourceRequirements resource_requirements = 4` to
 named workloads so inline and named workloads can use the same typed shape.
 [Driver schema](https://github.com/ai-openshell/openshell/blob/9996a59e93f64576b0cfb67c266a042059f9d766/proto/compute_driver.proto#L370)

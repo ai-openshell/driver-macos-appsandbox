@@ -11,6 +11,7 @@
 
 use serde::Serialize;
 use std::io;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 /// First numeric UID/GID reserved by this driver for newly allocated accounts.
@@ -415,6 +416,48 @@ pub fn kill_own_uid_peers(uid: DedicatedUid) -> Result<KillOutcome, UidError> {
     {
         let _ = uid;
         Err(UidError::UnsupportedPlatform)
+    }
+}
+
+/// Signal this account's peers until a complete inventory finds none, or until
+/// `wait` has passed. Returns whether the account was seen empty.
+///
+/// One broadcast does not reach a child that is still being forked, so a
+/// workload that keeps forking outlives it; each further pass signals what the
+/// last one missed. An inventory that cannot settle because processes are
+/// still dying counts as not empty yet. A caller that retires the account must
+/// still make its own complete inspection afterwards.
+///
+/// # Errors
+/// Returns the credential or signal error of a broadcast, and any inspection
+/// error other than an unstable snapshot.
+pub fn sweep_own_uid_peers(uid: DedicatedUid, wait: Duration) -> Result<bool, UidError> {
+    sweep_until_empty(
+        wait,
+        || kill_own_uid_peers(uid),
+        || inspect_uid_processes_with_caller(uid, CallerHandling::ExcludeVerifiedCaller),
+        std::thread::sleep,
+    )
+}
+
+fn sweep_until_empty(
+    wait: Duration,
+    mut kill: impl FnMut() -> Result<KillOutcome, UidError>,
+    mut inspect: impl FnMut() -> Result<Vec<UidProcess>, UidError>,
+    mut pause: impl FnMut(Duration),
+) -> Result<bool, UidError> {
+    let deadline = Instant::now() + wait;
+    loop {
+        kill()?;
+        match inspect() {
+            Ok(remaining) if remaining.is_empty() => return Ok(true),
+            Ok(_) | Err(UidError::UnstableSnapshot) => {}
+            Err(error) => return Err(error),
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        pause(Duration::from_millis(10));
     }
 }
 
@@ -995,6 +1038,64 @@ mod tests {
             effective_gid: 62_010,
             saved_gid: 62_010,
         }
+    }
+
+    #[test]
+    fn sweep_repeats_the_broadcast_until_the_account_is_empty() -> Result<(), UidError> {
+        // A survivor, then an inventory that cannot settle, then none.
+        let mut inventories = VecDeque::from([
+            Ok(vec![record()]),
+            Err(UidError::UnstableSnapshot),
+            Ok(Vec::new()),
+        ]);
+        let mut broadcasts = 0;
+        let mut pauses = 0;
+        let emptied = sweep_until_empty(
+            Duration::from_secs(60),
+            || {
+                broadcasts += 1;
+                Ok(KillOutcome::SignalSent)
+            },
+            || inventories.pop_front().unwrap_or_else(|| Ok(Vec::new())),
+            |_| pauses += 1,
+        )?;
+        assert!(emptied);
+        assert_eq!((broadcasts, pauses), (3, 2));
+
+        // Out of time with a survivor left: not empty, and not an error.
+        let mut broadcasts = 0;
+        let emptied = sweep_until_empty(
+            Duration::ZERO,
+            || {
+                broadcasts += 1;
+                Ok(KillOutcome::SignalSent)
+            },
+            || Ok(vec![record()]),
+            |_| {},
+        )?;
+        assert!(!emptied);
+        assert_eq!(broadcasts, 1);
+
+        // Any other inspection failure, and a failed broadcast, end the sweep.
+        assert!(matches!(
+            sweep_until_empty(
+                Duration::from_secs(60),
+                || Ok(KillOutcome::NoPeers),
+                || Err(denied_read()),
+                |_| {},
+            ),
+            Err(UidError::System { .. })
+        ));
+        assert!(matches!(
+            sweep_until_empty(
+                Duration::from_secs(60),
+                || Err(UidError::NotRoot),
+                || Ok(Vec::new()),
+                |_| {},
+            ),
+            Err(UidError::NotRoot)
+        ));
+        Ok(())
     }
 
     #[test]

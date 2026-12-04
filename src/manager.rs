@@ -642,9 +642,23 @@ impl<H: HostRuntime + 'static> RuntimeManager<H> {
                     // supervisor that exits on its own before it attaches is a
                     // startup failure, also after an interrupted Provision call;
                     // after attaching (for example when the helper restarts) it
-                    // is a stop that `start` recovers. Starting may still show
-                    // the previous run, so it is not judged here.
+                    // is a stop that `start` recovers.
                     (Lifecycle::Running | Lifecycle::Provisioning, false) if !instance.attached => {
+                        Lifecycle::Failed
+                    }
+                    // Starting may still show the previous run, which this
+                    // record has observed before. A generation it has not
+                    // observed, not running and never attached, is a start the
+                    // helper consumed and then failed, after the launch epoch
+                    // was committed here. Reporting it as stopped lets the
+                    // gateway restore the identity from before the start, whose
+                    // next epoch this record already holds, and every later
+                    // start is then refused.
+                    (Lifecycle::Starting, false)
+                        if !instance.attached
+                            && record.observed_generation.as_deref()
+                                != Some(instance.generation_id.as_str()) =>
+                    {
                         Lifecycle::Failed
                     }
                     (_, false) => Lifecycle::Stopped,
@@ -2390,6 +2404,9 @@ mod tests {
         delete_error: Mutex<Option<Status>>,
         fail_stop: AtomicBool,
         fail_start: AtomicBool,
+        // Start fails as the helper's does after it consumed the generation:
+        // the lease moves to the new generation and nothing runs.
+        fail_start_after_generation: AtomicBool,
         fail_provision: AtomicBool,
         fail_inspect: Mutex<BTreeSet<String>>,
         exit_on_launch: AtomicBool,
@@ -2551,6 +2568,17 @@ mod tests {
             self.starts.fetch_add(1, Ordering::Relaxed);
             if self.fail_start.load(Ordering::Relaxed) {
                 return Err(Status::unavailable("test start not applied"));
+            }
+            if self.fail_start_after_generation.load(Ordering::Relaxed) {
+                if let Some(instance) = self.instances.lock().await.get_mut(&request.sandbox_id) {
+                    instance.generation_id = request.generation_id;
+                    instance.running = false;
+                    instance.pid = 0;
+                    instance.attached = false;
+                }
+                return Err(Status::failed_precondition(
+                    "test start failed after consuming its generation",
+                ));
             }
             self.launch(request).await
         }
@@ -4088,6 +4116,53 @@ mod tests {
             .start(start_request_at("generation-one", 3)?)
             .await?;
         assert_eq!(host.starts.load(Ordering::Relaxed), 2);
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Running));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn start_that_fails_after_consuming_its_generation_is_a_failure() -> Result<(), Status> {
+        let directory = temporary()?;
+        let host = Arc::new(FakeHost::default());
+        let manager = manager(directory.path(), Arc::clone(&host)).await?;
+        manager.create(sandbox("one")?).await?;
+        let stop = || StopSandboxRequest {
+            sandbox_id: "one".into(),
+            name: String::new(),
+        };
+        manager.stop(stop()).await?;
+        host.fail_start_after_generation
+            .store(true, Ordering::Relaxed);
+        assert!(
+            manager
+                .start(start_request_at("generation-two", 2)?)
+                .await
+                .is_err()
+        );
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Starting));
+        // The gateway reads the outcome with Get. Stopped would make it restore
+        // the identity of epoch 1 and mint epoch 2 again, which is refused.
+        let observed = manager
+            .get(GetSandboxRequest {
+                sandbox_id: "one".into(),
+                name: String::new(),
+            })
+            .await?;
+        assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Failed));
+        assert!(observed.status.is_some_and(|status| {
+            status
+                .conditions
+                .iter()
+                .any(|condition| condition.reason == "SupervisorExited")
+        }));
+        // The gateway keeps the rotated identity for an Error, so a stop and
+        // the next start carry a newer epoch and a new generation.
+        host.fail_start_after_generation
+            .store(false, Ordering::Relaxed);
+        manager.stop(stop()).await?;
+        manager
+            .start(start_request_at("generation-three", 3)?)
+            .await?;
         assert!(lifecycle(&manager, "one").await == Some(Lifecycle::Running));
         Ok(())
     }

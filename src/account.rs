@@ -889,6 +889,26 @@ fn read_identity_records(host: &impl AccountHost, records: &str) -> Result<Vec<R
     )
 }
 
+/// Every UUID that names the lease's user or group to the membership resolver.
+///
+/// membership.h synthesizes a UUID from a numeric ID and accepts it even after
+/// the record has an explicit UUID: the user prefix with the UID, and the
+/// group prefix with the GID. A second group prefix is rejected as well. All
+/// of them are identities to reject, so a numeric alias cannot add a grant or
+/// outlive a removed account. None substitutes for a missing field.
+fn lease_identities(lease: &AccountLease) -> Result<BTreeSet<Uuid>, uuid::Error> {
+    [
+        lease.generated_uid.clone(),
+        lease.group_generated_uid.clone(),
+        format!("FFFFEEEE-DDDD-CCCC-BBBB-AAAA{:08X}", lease.uid),
+        format!("ABCDEFAB-CDEF-ABCD-EFAB-CDEF{:08X}", lease.gid),
+        format!("AAAABBBB-CCCC-DDDD-EEEE-FFFF{:08X}", lease.gid),
+    ]
+    .iter()
+    .map(|value| Uuid::parse_str(value))
+    .collect()
+}
+
 fn verify_removed_principals(
     lease: &AccountLease,
     numeric_inventory: &[(String, u32)],
@@ -910,18 +930,8 @@ fn verify_removed_principals(
     {
         return Err(Status::already_exists("removed account name was reused"));
     }
-    // These synthesized UUID aliases are also forbidden by membership checks.
-    // They are rejection identities, never substitutes for a missing field.
-    let leased_ids = [
-        lease.generated_uid.clone(),
-        lease.group_generated_uid.clone(),
-        format!("FFFFEEEE-DDDD-CCCC-BBBB-AAAA{:08X}", lease.uid),
-        format!("AAAABBBB-CCCC-DDDD-EEEE-FFFF{:08X}", lease.gid),
-    ]
-    .iter()
-    .map(|value| Uuid::parse_str(value))
-    .collect::<Result<BTreeSet<_>, _>>()
-    .map_err(|_| Status::data_loss("leased UUID identity is invalid"))?;
+    let leased_ids = lease_identities(lease)
+        .map_err(|_| Status::data_loss("leased UUID identity is invalid"))?;
     let mut observed_names = BTreeSet::new();
     for record in records {
         let aliases = values(record, "RecordName")
@@ -1059,18 +1069,8 @@ fn verify_group_records(
         return Err(Status::data_loss("directory group inventory is ambiguous"));
     }
     let mut observed_names = BTreeSet::new();
-    // membership.h permits synthesized UUIDs even after a record acquires an
-    // explicit UUID. Reject both forms so a numeric alias cannot add a grant.
-    let identities = [
-        lease.generated_uid.clone(),
-        lease.group_generated_uid.clone(),
-        format!("FFFFEEEE-DDDD-CCCC-BBBB-AAAA{:08X}", lease.uid),
-        format!("AAAABBBB-CCCC-DDDD-EEEE-FFFF{:08X}", lease.gid),
-    ]
-    .iter()
-    .map(|value| Uuid::parse_str(value))
-    .collect::<Result<BTreeSet<_>, _>>()
-    .map_err(|_| Status::data_loss("lease membership identity is invalid"))?;
+    let identities = lease_identities(lease)
+        .map_err(|_| Status::data_loss("lease membership identity is invalid"))?;
     for group in groups {
         let names = values(group, "RecordName")
             .ok_or_else(|| Status::data_loss("directory group record has no name"))?;
@@ -1677,6 +1677,7 @@ mod tests {
             lease.generated_uid.to_ascii_lowercase(),
             lease.group_generated_uid.to_ascii_lowercase(),
             format!("FFFFEEEE-DDDD-CCCC-BBBB-AAAA{:08X}", lease.uid),
+            format!("ABCDEFAB-CDEF-ABCD-EFAB-CDEF{:08X}", lease.gid),
             format!("AAAABBBB-CCCC-DDDD-EEEE-FFFF{:08X}", lease.gid),
         ] {
             let (inventory, mut users, mut groups) = removed_principal_fixture();
@@ -1848,6 +1849,10 @@ mod tests {
             (
                 "GroupMembers",
                 format!("ffffeeee-dddd-cccc-bbbb-aaaa{:08x}", lease.uid),
+            ),
+            (
+                "NestedGroups",
+                format!("abcdefab-cdef-abcd-efab-cdef{:08x}", lease.gid),
             ),
             (
                 "NestedGroups",

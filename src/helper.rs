@@ -66,6 +66,17 @@ const OPERATOR_DOMAIN_WAIT: Duration = Duration::from_secs(600);
 const DOMAIN_REMOVAL_WAIT: Duration = Duration::from_secs(10);
 // How long cleanup waits for the dedicated UID's process inventory to empty.
 const CLEANUP_PROOF_WAIT: Duration = Duration::from_secs(5);
+// How long the cleanup worker repeats its broadcast. With the account check
+// before it, the worker stays well inside the limit of a fenced command.
+const CLEANUP_SWEEP_WAIT: Duration = Duration::from_secs(5);
+// A scheduler slot outlives a create that failed before it saved a lease, so
+// the bound is twice the number of dedicated accounts. A create on a full
+// installation then reaches `provision_capacity`, which explains the account
+// lifetime limit, instead of stopping at the registry.
+const MAX_LEASE_SLOTS: usize = 2 * (uid::MAX_DEDICATED_ID - uid::MIN_DEDICATED_ID + 1) as usize;
+// How long a new operation waits for a forked child of another helper thread
+// to exec and drop its copy of the previous operation's fence.
+const FENCE_HANDOVER_WAIT: Duration = Duration::from_millis(250);
 const CONTROL_SOCKET: &str = "/private/var/lib/os-asb/run/control.sock";
 const CONNECT_FAILURE: &str = "connect root helper";
 const INSTALL_ROOT: &str = "/Library/PrivilegedHelperTools/com.nvidia.openshell.appsandbox";
@@ -1429,13 +1440,16 @@ fn decode_lease(path: &Path, bytes: &[u8]) -> Result<Lease, Status> {
     Ok(lease)
 }
 
+/// Whether Delete may try to retire `lease` on proof that its account is
+/// already gone, without the Stop that needs a verified account.
+///
+/// Delete persists Quarantined before it removes the account, so a helper
+/// that stops between the removal and the Retired record leaves exactly this
+/// state, whether or not the sandbox ever launched. The launch history is
+/// not a gate: `verify_completed_removal` proves the records absent, no
+/// process of the UID left and the launch domain revoked for any lease.
 fn completed_removal_candidate(lease: &Lease, has_live_launcher: bool) -> bool {
-    lease.phase == Phase::Quarantined
-        && !has_live_launcher
-        && lease.descriptor.is_none()
-        && lease.cleanup.is_none()
-        && lease.test_nonce.is_none()
-        && lease.generations.is_empty()
+    lease.phase == Phase::Quarantined && !has_live_launcher
 }
 
 fn verify_completed_removal(
@@ -1556,8 +1570,27 @@ fn lock_fence_file(file: &File) -> Result<(), Status> {
     Ok(())
 }
 
+/// Lock the fence for a new operation of this helper.
+///
+/// A child that another helper thread forked holds a copy of every descriptor
+/// of this process until its exec closes them. That includes the fence of the
+/// operation that just ended for this sandbox, and the copy keeps the lock.
+/// The window lasts milliseconds, so wait for it before concluding that a
+/// root worker of an older generation still owns the fence.
+fn lock_new_fence_file(file: &File, wait: Duration) -> Result<(), Status> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match lock_fence_file(file) {
+            Err(_) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return result,
+        }
+    }
+}
+
 impl LeaseFence {
-    fn acquire(config: &HelperConfig, sandbox_id: &str) -> Result<Self, Status> {
+    fn acquire(config: &HelperConfig, sandbox_id: &str, wait: Duration) -> Result<Self, Status> {
         let path = lease_fence_path(config, sandbox_id)?;
         crate::account::protected_path(
             path.parent()
@@ -1577,7 +1610,8 @@ impl LeaseFence {
             file,
             sandbox_id: sandbox_id.to_owned(),
         };
-        fence.validate(config, sandbox_id)?;
+        fence.matches_installed(config, sandbox_id)?;
+        lock_new_fence_file(&fence.file, wait)?;
         Ok(fence)
     }
 
@@ -1607,6 +1641,12 @@ impl LeaseFence {
     }
 
     fn validate(&self, config: &HelperConfig, sandbox_id: &str) -> Result<(), Status> {
+        self.matches_installed(config, sandbox_id)?;
+        lock_fence_file(&self.file)
+    }
+
+    /// Check that the held descriptor is the protected fence of `sandbox_id`.
+    fn matches_installed(&self, config: &HelperConfig, sandbox_id: &str) -> Result<(), Status> {
         let path = lease_fence_path(config, sandbox_id)?;
         crate::account::protected_path(&path, false)?;
         let held = self
@@ -1627,7 +1667,7 @@ impl LeaseFence {
                 "generation fence does not match its protected lease inode",
             ));
         }
-        lock_fence_file(&self.file)
+        Ok(())
     }
 }
 
@@ -1723,9 +1763,10 @@ impl<T> LeaseScheduler<T> {
         if let Some(slot) = slots.get(id) {
             return Ok(slot.clone());
         }
-        if slots.len() >= 1000 {
+        if slots.len() >= MAX_LEASE_SLOTS {
             return Err(Status::resource_exhausted(
-                "lease registry capacity exhausted",
+                "lease registry capacity exhausted; restart the helper to drop the slots of \
+                 creates that failed",
             ));
         }
         let slot = Arc::new(LeaseSlot::new(create()));
@@ -4180,7 +4221,9 @@ impl Engine {
                 let _ = engine.remove_runtime(&lease);
                 continue;
             }
-            let Ok(fence) = LeaseFence::acquire(&engine.config, &id) else {
+            // Nothing else in this process forks before the registry exists,
+            // so a held fence here has a real owner and needs no wait.
+            let Ok(fence) = LeaseFence::acquire(&engine.config, &id, Duration::ZERO) else {
                 // A surviving root worker keeps the old operation unavailable.
                 // Do not advance or rewrite its lease while it holds the fence.
                 lease.phase = Phase::Quarantined;
@@ -4219,7 +4262,11 @@ impl Engine {
         if self.operation_fence.is_some() {
             return Err(Status::internal("nested lease operation fence"));
         }
-        self.operation_fence = Some(LeaseFence::acquire(&self.config, sandbox_id)?);
+        self.operation_fence = Some(LeaseFence::acquire(
+            &self.config,
+            sandbox_id,
+            FENCE_HANDOVER_WAIT,
+        )?);
         let result = operation(self);
         self.operation_fence = None;
         result
@@ -4297,8 +4344,12 @@ impl Engine {
                 Err(Status::internal("host-wide request is not a lease request"))
             }
             Request::Inspect(target) => {
+                // A lease without a descriptor never completed a platform
+                // launch, so it has no instance to report. An error here
+                // would fail the driver's List and end every Watch stream
+                // over one sandbox whose first launch failed.
                 let value = match self.target(&target)? {
-                    Some(lease) if lease.phase != Phase::Retired => {
+                    Some(lease) if lease.phase != Phase::Retired && lease.descriptor.is_some() => {
                         Some(self.snapshot(&lease)?.into())
                     }
                     _ => None,
@@ -4360,8 +4411,8 @@ impl Engine {
             return Ok(false);
         }
         // This exception applies only to Delete of an exact quarantined lease
-        // that never completed a platform launch. Stop, installed_lease, and
-        // cleanup workers still require an existing verified account.
+        // with no live launcher. Stop, installed_lease, and cleanup workers
+        // still require an existing verified account.
         let fence = self.fence()?;
         fence.validate(&self.config, &lease.sandbox_id)?;
         let uid = DedicatedUid::new(lease.account.uid, self.config.operator_uid)
@@ -4388,6 +4439,9 @@ impl Engine {
             self.fence()?.validate(&self.config, &lease.sandbox_id)?;
             lease.phase = Phase::Retired;
             persist(&self.config, &lease)?;
+            // No Stop runs on this path to release a socket kept for a failed
+            // cleanup, and no process of the UID is left to use it.
+            self.proxy_reservations.remove(&lease.sandbox_id);
             // Keep the home, immutable account identity, and reserved UID tombstone.
             self.leases.insert(lease.sandbox_id.clone(), lease);
             Ok(())
@@ -5840,7 +5894,13 @@ pub async fn serve(config: HelperConfig) -> Result<(), Status> {
     match std::fs::symlink_metadata(&socket) {
         Ok(metadata) => {
             use std::os::unix::fs::FileTypeExt;
-            if !metadata.file_type().is_socket() || metadata.uid() != operator_uid {
+            // The configuration check proved the parent root-owned and closed
+            // to other writers, so a socket here is this helper's own from an
+            // earlier run. Its owner is not checked: it is root's when that
+            // run stopped before assigning it, and a previous operator's after
+            // an upgrade changed the operator, and refusing either would fail
+            // every restart.
+            if !metadata.file_type().is_socket() {
                 return Err(Status::failed_precondition(
                     "unexpected control socket object",
                 ));
@@ -5883,10 +5943,17 @@ pub async fn serve(config: HelperConfig) -> Result<(), Status> {
     });
     let connections = Arc::new(tokio::sync::Semaphore::new(8));
     loop {
-        let (mut stream, _) = listener
-            .accept()
-            .await
-            .map_err(io_status("accept helper client"))?;
+        let mut stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(error) if transient_accept_error(&error) => {
+                // Returning ends the daemon, and every supervisor then exits
+                // on its liveness pipe. Descriptor and memory pressure pass.
+                tracing::error!(%error, "helper cannot accept a client; retrying");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            }
+            Err(error) => return Err(io_status("accept helper client")(error)),
+        };
         if authenticate_peer(&stream, operator_uid).is_err() {
             continue;
         }
@@ -5916,6 +5983,16 @@ pub async fn serve(config: HelperConfig) -> Result<(), Status> {
             let _ = write_frame(&mut stream, &response).await;
         });
     }
+}
+
+/// Whether an `accept` failure passes while the listener stays usable: the
+/// descriptor tables or socket buffers are full, or the client gave up
+/// before it was accepted.
+fn transient_accept_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM | libc::ECONNABORTED)
+    )
 }
 
 async fn read_request(stream: &mut UnixStream) -> Result<Request, Status> {
@@ -6420,14 +6497,29 @@ pub(crate) fn cleanup_lease_processes(
         .map_err(|_| Status::data_loss("invalid cleanup UID"))?;
     let step = std::time::Instant::now();
     await_no_uid_processes(CLEANUP_PROOF_WAIT, || {
-        uid::inspect_uid_processes(uid)
-            .map(|processes| processes.is_empty())
-            .map_err(|_| Status::failed_precondition("cannot prove cleanup completion"))
+        cleanup_inventory_empty(uid::inspect_uid_processes(uid))
     })?;
     log_cleanup_step(&authority.sandbox_id, "UID process proof", step);
     // An empty process set cannot compensate for failure to revoke a launch
     // source. Keep that uncertainty visible to the lease owner.
     domain_revocation.map(|_| ())
+}
+
+/// Whether a UID inventory taken after cleanup is complete and empty.
+///
+/// Processes that die between scans keep the inventory from settling. That is
+/// "not empty yet", and the wait repeats the inspection. Every other failure
+/// leaves the inventory incomplete and ends the wait.
+fn cleanup_inventory_empty(
+    inventory: Result<Vec<uid::UidProcess>, uid::UidError>,
+) -> Result<bool, Status> {
+    match inventory {
+        Ok(processes) => Ok(processes.is_empty()),
+        Err(uid::UidError::UnstableSnapshot) => Ok(false),
+        Err(_) => Err(Status::failed_precondition(
+            "cannot prove cleanup completion",
+        )),
+    }
 }
 
 /// Wait until `empty` reports a complete, empty UID process inventory.
@@ -6481,6 +6573,12 @@ pub fn cleanup(sandbox_id: &str, generation: &str, test_nonce: Option<&str>) -> 
     uid::drop_and_kill(uid, lease.account.gid).map_err(|error| {
         Status::failed_precondition(format!("dedicated cleanup failed: {error}"))
     })?;
+    // One broadcast does not reach a child that is still being forked, and
+    // the helper only inspects after this worker exits. Repeat the broadcast
+    // until the account is empty. The first broadcast above stays the
+    // requirement: the helper's own complete inventory decides the result, so
+    // a sweep that fails or runs out of time is not this worker's error.
+    let _ = uid::sweep_own_uid_peers(uid, CLEANUP_SWEEP_WAIT);
     drop(fence);
     Ok(())
 }
@@ -7146,16 +7244,26 @@ mod tests {
     /// its child execs and CLOEXEC closes it, so a released flock can stay
     /// held for that moment. Retry briefly instead of failing on that race.
     fn lock_after_concurrent_spawns(file: &File) -> bool {
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            if lock_fence_file(file).is_ok() {
-                return true;
-            }
-            if std::time::Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        lock_new_fence_file(file, Duration::from_secs(2)).is_ok()
+    }
+
+    #[test]
+    fn new_fence_lock_outlasts_a_brief_holder_only() -> Result<(), Box<dyn std::error::Error>> {
+        let (holder, path) = tempfile::NamedTempFile::new()?.into_parts();
+        lock_fence_file(&holder)?;
+        let next_operation = OpenOptions::new().read(true).write(true).open(&path)?;
+        // A holder that stays is a real owner, with or without a wait.
+        assert!(lock_new_fence_file(&next_operation, Duration::ZERO).is_err());
+        assert!(lock_new_fence_file(&next_operation, Duration::from_millis(30)).is_err());
+        // Closing the holder models the exec of a forked child's copy.
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(holder);
+        });
+        let locked = lock_new_fence_file(&next_operation, Duration::from_secs(2));
+        release.join().map_err(|_| "release thread panicked")?;
+        locked?;
+        Ok(())
     }
 
     #[test]
@@ -7954,7 +8062,26 @@ mod tests {
     }
 
     #[test]
-    fn completed_removal_candidate_keeps_launch_and_history_gates()
+    fn accept_loop_survives_resource_pressure_only() {
+        for code in [
+            libc::EMFILE,
+            libc::ENFILE,
+            libc::ENOBUFS,
+            libc::ENOMEM,
+            libc::ECONNABORTED,
+        ] {
+            let error = std::io::Error::from_raw_os_error(code);
+            assert!(transient_accept_error(&error));
+        }
+        for code in [libc::EBADF, libc::EINVAL, libc::ENOTSOCK] {
+            let error = std::io::Error::from_raw_os_error(code);
+            assert!(!transient_accept_error(&error));
+        }
+        assert!(!transient_accept_error(&std::io::Error::other("closed")));
+    }
+
+    #[test]
+    fn completed_removal_candidate_needs_quarantine_and_no_live_launcher()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut candidate = lease(Phase::Quarantined);
         candidate.generations.clear();
@@ -7971,18 +8098,15 @@ mod tests {
             changed.phase = phase;
             assert!(!completed_removal_candidate(&changed, false));
         }
-        let mut changed = candidate.clone();
-        changed.generations.insert("retained-generation".into());
-        assert!(!completed_removal_candidate(&changed, false));
-        changed = candidate.clone();
-        changed.test_nonce = Some("retained-nonce".into());
-        assert!(!completed_removal_candidate(&changed, false));
+        // Delete removes the account of a sandbox that has launched, so a
+        // helper stopped before the Retired record leaves launch history on
+        // the quarantined lease. It must stay recoverable.
         let (descriptor, receipt) = cleanup_fixture()?;
-        changed = candidate.clone();
-        changed.descriptor = Some(descriptor);
-        assert!(!completed_removal_candidate(&changed, false));
-        changed = candidate;
-        changed.cleanup = Some(HelperCleanupConfig {
+        let mut launched = candidate;
+        launched.generations.insert("retained-generation".into());
+        launched.test_nonce = Some("retained-nonce".into());
+        launched.descriptor = Some(descriptor);
+        launched.cleanup = Some(HelperCleanupConfig {
             socket: "/private/unused/cleanup.sock".into(),
             receipt_sha256: receipt.digest()?,
             helper: ProcessIdentity {
@@ -7993,7 +8117,8 @@ mod tests {
             },
             helper_audit_token: HelperAuditToken { words: [0; 8] },
         });
-        assert!(!completed_removal_candidate(&changed, false));
+        assert!(completed_removal_candidate(&launched, false));
+        assert!(!completed_removal_candidate(&launched, true));
         Ok(())
     }
 
@@ -9043,6 +9168,14 @@ mod tests {
             await_no_uid_processes(budget, || Err(Status::failed_precondition("incomplete")))
                 .is_err()
         );
+        // An inventory that has not settled is waited for like a nonempty
+        // one; any other inspection failure is an incomplete inventory.
+        assert!(matches!(cleanup_inventory_empty(Ok(Vec::new())), Ok(true)));
+        assert!(matches!(
+            cleanup_inventory_empty(Err(uid::UidError::UnstableSnapshot)),
+            Ok(false)
+        ));
+        assert!(cleanup_inventory_empty(Err(uid::UidError::NotRoot)).is_err());
         // The production budget makes at least the former 100 inspections.
         let mut backoff = Backoff::new(Duration::from_millis(5), Duration::from_millis(50));
         let mut remaining = CLEANUP_PROOF_WAIT;

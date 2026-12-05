@@ -68,15 +68,19 @@ The patch moves `libsqlite3-sys` from 0.39.0 to 0.39.1 in the OpenShell lockfile
 
 `0002` gives `ResourceRequirements.sampled_budget` field number 2 in `proto/openshell.proto` and `proto/compute_driver.proto`. PR #5119 gives it number 4, and the [resource API proposal](../../docs/resource-api-proposal.md) assigns number 2 to `cpu`. `SandboxSpec.resource_requirements` is stored, so a sandbox record written by the patched gateway keeps its budget under number 2. A gateway built from the pull request ignores that field and loses the budget, and a later `cpu = 2` would misread it. Moving the patch to number 4 changes the patched tree, so it needs a new compatibility commit and a decision about the sandbox records that already exist.
 
+`0002` carries the first shape of PR #4791 and the shape of PR #5118 that was built on it. The backport adds `ReportSandboxConfigurationRequest.refused_before_start` as field number 4 in `proto/openshell.proto`, treats a `BackendError::Denied` or `BackendError::Attach` from any startup stage as a backend refusal, and sends stage codes such as `openshell.backend.attach.denied` in the admission error. PR #4791 has changed since then. It adds no field to that request. A backend reports a policy refusal with `BackendError::AttachPolicyRefused` and one of two reasons (a workload user or group mismatch, or a policy that does not match the admitted profile), and the supervisor sends the reason to the gateway in the `openshell-attach-policy-refusal` gRPC metadata header. PR #5118 still uses the first shape. When the pin moves to a tree with the merged form, `validate_runtime_policy` and `validate_execution_policy` in `src/backend.rs` have to return `AttachPolicyRefused` with the matching reason. A plain `Denied` is then an ordinary startup failure, and the gateway does not report it as a policy refusal.
+
 The capability names and the remaining field numbers in `0002` are those of the pull requests at the time of the backport. Compare them with the merged change before you remove a contract from the patch.
 
 ## Adoption status
 
-Checked on December 5, 2026 against OpenShell `main` at `c42e506d`.
+Checked on December 5, 2026 against OpenShell `main` at `b7626bfb`.
 
 - Every contract pull request in the patch sections is open and waits for review. None has merged, so no patch can be dropped by moving the pin today.
-- [#3844](https://github.com/ai-openshell/openshell/pull/3844) and [#4791](https://github.com/ai-openshell/openshell/pull/4791) target `main` and merge cleanly. #5118 is stacked on #4791, and #5121 is stacked on the frozen-policy branch of #4735.
-- #4806, #5115, #5116, #5119, #5120 and the prerequisite #4735 conflict with `main` and need a rebase.
+- [#3844](https://github.com/ai-openshell/openshell/pull/3844) and [#4791](https://github.com/ai-openshell/openshell/pull/4791) target `main` and merge cleanly.
+- #4806, #5115, #5116, #5119, #5120 and the prerequisite #4735 include `main` at that commit and merge cleanly. #5115 no longer changes the TypeScript SDK, and #5119 no longer changes the TypeScript or Python SDK, because OpenShell moved those SDKs to their own repositories.
+- #5116 and #5119 also change the Docker, Podman and VM drivers, which OpenShell is moving to [ai-openshell/desktop](https://github.com/ai-openshell/desktop). The "Frozen Paths" check fails on both until the driver part is split out. [The migration tracker](https://github.com/ai-openshell/openshell/issues/6167) lists both.
+- #5118 is stacked on the first shape of #4791, and #5121 is stacked on an earlier #4735. Both parents changed after the children were published, so each child has to be ported to its parent's current form before it can land.
 - `main` still locks `libsqlite3-sys` 0.39.0 and still reads Git metadata without the ownership guard, so `0003` and `0008` are needed there too.
 - The pin already contains the integer driver configuration from [#5117](https://github.com/ai-openshell/openshell/pull/5117), the Completed-stop fix #4873, the stopped-watch fix #5204 and the dependency fixes #5122, #5123, #4924, #5026, #5030 and #6078.
 

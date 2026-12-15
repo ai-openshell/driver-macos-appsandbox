@@ -1,9 +1,9 @@
 {
   "format_version": 1,
-  "base_commit": "ee006bb8015b1451b696021d6bddaa9d725bd306",
-  "base_snapshot_sha256": "3946bafaf72373e2daf70193b23c97556ec2fc5e123f2ea57cb505f572662f39",
-  "native_snapshot_sha256": "866a26607690152839719ecba640c618950e039f03d4012d1ed60c4f29da7287",
-  "compatibility_commit": "4007fb9bcbfcb288dc60631775fcbb8848b0beb8",
+  "base_commit": "18fae6bd0f145b6dcff94069478f2f5163e4f3de",
+  "base_snapshot_sha256": "e8afdbaf5548004b7a92e325629c7ace24290c2c55aea0ba0b16721a16f2fe78",
+  "native_snapshot_sha256": "b24ce86b0b9e3a8f4c80a8fe998546772593902acb94c6a90569d8bfe747d2c6",
+  "compatibility_commit": "6adca6ff629b80665743eb535ec2e5df7acce4b7",
   "patches": [
     {
       "file": "0001-native-proxy-listeners.patch",
@@ -16,7 +16,7 @@
     },
     {
       "file": "0002-shared-compute-contracts.patch",
-      "sha256": "fcf06221b8a5642f458da55a82dcc47dbec9da9ee84b2a0f15afb0aeceab503f",
+      "sha256": "a4aadcfabb28d3a9c0a4d1415bc09c3af72909a22007749408ecc03ebbac613d",
       "purpose": "Carries the compute-driver contracts that the pin lacks: backend Attach refusal reporting, bounded startup status, the proxy filesystem baseline, the generation-bound launch policy, service-port admission, sampled resource budgets and TCP target validation. It also holds the resolutions needed to combine them on this pin.",
       "upstream": [
         "https://github.com/ai-openshell/openshell/pull/4791",

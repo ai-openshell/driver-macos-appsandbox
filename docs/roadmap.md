@@ -2,16 +2,14 @@
 
 # Roadmap
 
-Updated November 30, 2026. AppSandbox changes land on this repository's
-`v1alpha1` branch. Alpha13 is the newest published prerelease. The matched
-development bundle at OpenShell `ee006bb8` passed installed acceptance.
+Updated December 15, 2026. App Sandbox changes land on `v1alpha1`. Alpha13 is the newest published prerelease.
 
 ## Current state
 
 | Work | Status |
 |---|---|
 | Alpha13 | Published November 29, 2026. The matched driver and gateway passed all 54 installed checks on macOS 26.7.3 (25G342). [Release readiness](release-readiness.md#published-alpha13-evidence) |
-| Development OpenShell pin | OpenShell `ee006bb8` supplies the typed integer converter and the URL and `curve25519-dalek` fixes. The matched bundle applies the patches in `patches/OpenShell` and passed all 54 installed checks. [Pin qualification](release-readiness.md#development-pin-qualification) |
+| Development OpenShell pin | The driver, CLI and gateway use OpenShell `18fae6bd0` with the [native patches](../patches/OpenShell/README.md). Installed qualification is pending. |
 | Alpha12 | Published November 17, 2026 and installed on macOS 26.7.2 (25G332). Exact tagged-bundle qualification, lifecycle/terminal/network parity and cleanup passed without rebooting; see [release readiness](release-readiness.md). |
 | Pi and native C examples | Shipped in Alpha8. Pi uses one provider-generated explicit REST rule; [policy inspection](../examples/pi/README.md#inspect-the-policy-and-reconnect) explains the IP and application rules. |
 | Read-only operator status | Shipped in Alpha8; reads service identity, recorded qualification, sandbox inventory and account capacity. |

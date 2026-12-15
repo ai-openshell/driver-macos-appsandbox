@@ -663,6 +663,11 @@ impl AppSandboxBoundary {
                 Response::Terminated
             }
             Request::TerminateBoundary => self.terminate_boundary().await?,
+            Request::ReadProcessEvents { .. } => {
+                return Err(BackendError::Unsupported(
+                    "native App Sandbox does not retain process events".to_owned(),
+                ));
+            }
             Request::Exec { spec } => {
                 check_exec_deadline(envelope.exec_admission_deadline_unix_ms)?;
                 self.exec(spec).await?
@@ -1352,7 +1357,12 @@ impl IsolationBackend for Service {
         &self,
         request: RpcRequest<DescribeIsolationBackendRequest>,
     ) -> Result<RpcResponse<DescribeIsolationBackendResponse>, Status> {
-        let backend = isolation_protocol::metadata(BACKEND_NAME);
+        // The shared metadata includes optional features of the built-in runtime.
+        // Only advertise the base protocol implemented by this boundary.
+        let mut backend = isolation_protocol::metadata(BACKEND_NAME);
+        backend
+            .supported_capabilities
+            .retain(|capability| capability == isolation_protocol::SANDBOX_PROTOCOL_CAPABILITY);
         isolation_protocol::negotiate(&backend, request.into_inner().supervisor)?;
         self.boundary
             .update_connection(self.connection, |state| state.negotiated = true);
@@ -1738,6 +1748,32 @@ mod tests {
             Duration::from_secs(10),
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn describe_declines_optional_runtime_capabilities() -> TestResult {
+        let served = serve()?;
+        let service = Service {
+            boundary: Arc::clone(&served.boundary),
+            connection: SandboxConnectionId::new(),
+        };
+        for capability in [
+            isolation_protocol::PROCESS_EVENTS_CAPABILITY,
+            isolation_protocol::SUPERVISOR_TAKEOVER_CAPABILITY,
+        ] {
+            let mut supervisor = isolation_protocol::supervisor_metadata("openshell/supervisor");
+            supervisor.required_capabilities.push(capability.to_owned());
+            let result = service
+                .describe(RpcRequest::new(DescribeIsolationBackendRequest {
+                    supervisor: Some(supervisor),
+                }))
+                .await;
+            let error = result
+                .err()
+                .ok_or_else(|| format!("accepted {capability}"))?;
+            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        }
+        Ok(())
     }
 
     #[tokio::test]

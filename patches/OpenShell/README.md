@@ -52,7 +52,7 @@ This patch combines separately scoped upstream changes and the resolutions neede
 | Sampled resource budgets | [#5111](https://github.com/ai-openshell/openshell/issues/5111), [PR #5119](https://github.com/ai-openshell/openshell/pull/5119) | `src/resources.rs` advertises CPU-time and resident-memory budgets that the watchdog samples. The driver declines hard limits and scheduler requests. See the [resource API proposal](../../docs/resource-api-proposal.md). | Yes. Required capability. |
 | TCP target validation | [#5112](https://github.com/ai-openshell/openshell/issues/5112), [PR #5115](https://github.com/ai-openshell/openshell/pull/5115) | The CLI rejects an invalid forward target before it opens a local listener. | No. The pinned gateway and supervisor already reject these targets, and the backend enforces the rule again. It only makes the CLI fail earlier. |
 
-The patch also edits the in-tree Docker, Kubernetes, Podman, VM and MXC drivers, as the upstream changes do. The App Sandbox driver depends on none of those edits.
+The patch updates the Kubernetes and MXC drivers that still build in core. Docker, Podman and VM now live in [OpenShell Desktop](https://github.com/ai-openshell/desktop).
 
 ### 0003: source version metadata
 
@@ -74,15 +74,11 @@ The capability names and the remaining field numbers in `0002` are those of the 
 
 ## Adoption status
 
-Checked on December 5, 2026 against OpenShell `main` at `b7626bfb`.
+Checked on December 15, 2026 against [OpenShell `main` at `18fae6bd0`](https://github.com/ai-openshell/openshell/commit/18fae6bd0f145b6dcff94069478f2f5163e4f3de).
 
-- Every contract pull request in the patch sections is open and waits for review. None has merged, so no patch can be dropped by moving the pin today.
-- [#3844](https://github.com/ai-openshell/openshell/pull/3844) and [#4791](https://github.com/ai-openshell/openshell/pull/4791) target `main` and merge cleanly.
-- #4806, #5115, #5116, #5119, #5120 and the prerequisite #4735 include `main` at that commit and merge cleanly. #5115 no longer changes the TypeScript SDK, and #5119 no longer changes the TypeScript or Python SDK, because OpenShell moved those SDKs to their own repositories.
-- #5116 and #5119 also change the Docker, Podman and VM drivers, which OpenShell is moving to [ai-openshell/desktop](https://github.com/ai-openshell/desktop). The "Frozen Paths" check fails on both until the driver part is split out. [The migration tracker](https://github.com/ai-openshell/openshell/issues/6167) lists both.
-- #5118 is stacked on the first shape of #4791, and #5121 is stacked on an earlier #4735. Both parents changed after the children were published, so each child has to be ported to its parent's current form before it can land.
-- `main` still locks `libsqlite3-sys` 0.39.0 and still reads Git metadata without the ownership guard, so `0003` and `0008` are needed there too.
-- The pin already contains the integer driver configuration from [#5117](https://github.com/ai-openshell/openshell/pull/5117), the Completed-stop fix #4873, the stopped-watch fix #5204 and the dependency fixes #5122, #5123, #4924, #5026, #5030 and #6078.
+- The pin includes [#5117](https://github.com/ai-openshell/openshell/pull/5117) for integer driver configuration. The contract pull requests listed above and the prerequisite [#4735](https://github.com/ai-openshell/openshell/pull/4735) remain open.
+- OpenShell now lets a supervisor request process events from runtimes that retain them. App Sandbox advertises only the base Sandbox Protocol. It declines process event reads and supervisor takeover.
+- The pin still reads Git metadata from enclosing repositories and locks `libsqlite3-sys` 0.39.0, so the build still needs `0003` and `0008`.
 
 The typed-resource [PR #3012](https://github.com/ai-openshell/openshell/pull/3012) closed without merging. #5119 targets `main` and treats the typed migration as separate work.
 

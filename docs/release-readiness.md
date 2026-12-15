@@ -32,6 +32,8 @@ stayed stopped. [Installed acceptance receipt](https://github.com/ai-openshell/d
 
 ## Development pin qualification
 
+The current development pin, `18fae6bd0`, still needs installed qualification. The results below cover the previous pin.
+
 On November 30, 2026, the matched review bundle from driver `3b8054d7`
 and OpenShell `4007fb9b` passed qualification and all 54 installed checks on
 macOS 26.7.3 (25G342). The OpenShell source uses upstream `ee006bb8` plus four

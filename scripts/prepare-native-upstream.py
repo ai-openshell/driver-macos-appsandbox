@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 
 
-BASE_DIGEST = "3946bafaf72373e2daf70193b23c97556ec2fc5e123f2ea57cb505f572662f39"
+BASE_DIGEST = "e8afdbaf5548004b7a92e325629c7ace24290c2c55aea0ba0b16721a16f2fe78"
 
 
 def inventory(root):

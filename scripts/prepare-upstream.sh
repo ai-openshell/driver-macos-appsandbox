@@ -161,7 +161,7 @@ if len(sys.argv) == 3:
 # Updating the pin also requires reviewing this digest. It pins the extracted
 # files and modes, not tar header bytes, which vary between Git versions, and
 # still detects local Git attribute or filter rules that alter file contents.
-expected_source_sha256=3946bafaf72373e2daf70193b23c97556ec2fc5e123f2ea57cb505f572662f39
+expected_source_sha256=e8afdbaf5548004b7a92e325629c7ace24290c2c55aea0ba0b16721a16f2fe78
 source_inventory=$(uv --no-cache run --no-project --no-config --no-python-downloads --offline \
     --python /usr/bin/python3 python -c "$compare_program" "$expected") || exit 1
 source_sha256=$(printf '%s\n' "$source_inventory" | sed -n 's/^snapshot_sha256=//p')
